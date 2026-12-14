@@ -2,19 +2,24 @@ import type { z } from 'zod';
 import type {
   domainToolsCatalogSchema,
   publishedToolDescriptorSchema,
+  toolDispatcherActionSchema,
   toolDispatcherBodySchema,
   toolDispatcherCancelPayloadSchema,
   toolDispatcherCaptureVisiblePayloadSchema,
-  toolDispatcherClearConfirmationPayloadSchema,
+  toolDispatcherConfirmationDecisionPayloadSchema,
+  toolDispatcherConfirmationRequiredSchema,
+  toolDispatcherConfirmationResolvedSchema,
   toolDispatcherConfirmationResponseSchema,
-  toolDispatcherExecuteBatchPayloadSchema,
+  toolDispatcherDispatchTaskPayloadSchema,
+  toolDispatcherEnqueueToolPayloadSchema,
   toolDispatcherFailedSchema,
-  toolDispatcherGetSessionPayloadSchema,
-  toolDispatcherPublishConfirmationPayloadSchema,
   toolDispatcherRefreshToolsPayloadSchema,
-  toolDispatcherStepCompletedSchema,
-  toolDispatcherStepSchema,
+  toolDispatcherSealTaskPayloadSchema,
+  toolDispatcherSignalCommandSchema,
+  toolDispatcherStepResultSummarySchema,
   toolDispatcherStorageCallSchema,
+  toolDispatcherTaskCancelledSchema,
+  toolDispatcherTaskCompletedSchema,
   toolDispatcherToolsUpdatedSchema,
   toolDispatcherUserDataEventSchema,
   toolDispatcherVisualCaptureFailedSchema,
@@ -24,9 +29,16 @@ import type {
 
 export type PublishedToolDescriptor = z.infer<typeof publishedToolDescriptorSchema>;
 export type DomainToolsCatalog = z.infer<typeof domainToolsCatalogSchema>;
-export type ToolDispatcherStep = z.infer<typeof toolDispatcherStepSchema>;
-export type ToolDispatcherExecuteBatchPayload = z.infer<
-  typeof toolDispatcherExecuteBatchPayloadSchema
+export type ToolDispatcherAction = z.infer<typeof toolDispatcherActionSchema>;
+export type ToolDispatcherDispatchTaskPayload = z.infer<
+  typeof toolDispatcherDispatchTaskPayloadSchema
+>;
+export type ToolDispatcherEnqueueToolPayload = z.infer<
+  typeof toolDispatcherEnqueueToolPayloadSchema
+>;
+export type ToolDispatcherSealTaskPayload = z.infer<typeof toolDispatcherSealTaskPayloadSchema>;
+export type ToolDispatcherConfirmationDecisionPayload = z.infer<
+  typeof toolDispatcherConfirmationDecisionPayloadSchema
 >;
 export type ToolDispatcherCancelPayload = z.infer<typeof toolDispatcherCancelPayloadSchema>;
 export type ToolDispatcherRefreshToolsPayload = z.infer<
@@ -35,15 +47,17 @@ export type ToolDispatcherRefreshToolsPayload = z.infer<
 export type ToolDispatcherCaptureVisiblePayload = z.infer<
   typeof toolDispatcherCaptureVisiblePayloadSchema
 >;
-export type ToolDispatcherGetSessionPayload = z.infer<typeof toolDispatcherGetSessionPayloadSchema>;
-export type ToolDispatcherPublishConfirmationPayload = z.infer<
-  typeof toolDispatcherPublishConfirmationPayloadSchema
->;
-export type ToolDispatcherClearConfirmationPayload = z.infer<
-  typeof toolDispatcherClearConfirmationPayloadSchema
->;
 export type ToolDispatcherToolsUpdated = z.infer<typeof toolDispatcherToolsUpdatedSchema>;
-export type ToolDispatcherStepCompleted = z.infer<typeof toolDispatcherStepCompletedSchema>;
+export type ToolDispatcherConfirmationRequired = z.infer<
+  typeof toolDispatcherConfirmationRequiredSchema
+>;
+export type ToolDispatcherConfirmationResolved = z.infer<
+  typeof toolDispatcherConfirmationResolvedSchema
+>;
+export type ToolDispatcherStepResultSummary = z.infer<typeof toolDispatcherStepResultSummarySchema>;
+export type ToolDispatcherTaskCompleted = z.infer<typeof toolDispatcherTaskCompletedSchema>;
+export type ToolDispatcherTaskCancelled = z.infer<typeof toolDispatcherTaskCancelledSchema>;
+export type ToolDispatcherSignalCommand = z.infer<typeof toolDispatcherSignalCommandSchema>;
 export type ToolDispatcherVisualCaptured = z.infer<typeof toolDispatcherVisualCapturedSchema>;
 export type ToolDispatcherVisualCaptureFailed = z.infer<
   typeof toolDispatcherVisualCaptureFailedSchema

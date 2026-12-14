@@ -73,6 +73,8 @@ import type {
   PersonalityProfile,
 } from '../types.mjs';
 
+let hippocampusRequestSequence = 0;
+
 export class OffscreenHippocampusUca extends Uca<HippocampusBody> {
   public static readonly __ID__: string = HIPPOCAMPUS_UCA_ID;
   public static readonly AIM: string = HIPPOCAMPUS_AIM;
@@ -178,7 +180,7 @@ export class OffscreenHippocampusUca extends Uca<HippocampusBody> {
     let patch: Partial<HippocampusBody>;
     if (parsed.success) {
       const item = parsed.data;
-      const requestId = item.requestId ?? `hippo_mem_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const requestId = item.requestId ?? `hippo_mem_${Date.now()}_${++hippocampusRequestSequence}`;
       const tier1Set: readonly string[] = HIPPOCAMPUS_TIER1_DOMAINS;
       const pendingReq: PendingEmbedRequest = { requestId, kind: 'upsert', remember: { ...item, requestId } };
       patch = {
@@ -207,7 +209,7 @@ export class OffscreenHippocampusUca extends Uca<HippocampusBody> {
     let patch: Partial<HippocampusBody>;
     if (parsed.success) {
       const payload = parsed.data;
-      const requestId = payload.requestId ?? `hippo_recall_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const requestId = payload.requestId ?? `hippo_recall_${Date.now()}_${++hippocampusRequestSequence}`;
       const pendingEmbed: PendingEmbedRequest = { requestId, kind: 'recall', recall: { ...payload, requestId } };
       patch = {
         pendingEmbedRequests: [...current.pendingEmbedRequests, pendingEmbed],
@@ -232,7 +234,6 @@ export class OffscreenHippocampusUca extends Uca<HippocampusBody> {
       this.updateDisposition({
         embeddingsReady: true,
         embeddingsBackend: result.backend,
-        strategy: { backend: result.backend, modelId: result.modelId, dim: result.dim },
         lastReady: readyPayload,
       });
     }
@@ -367,7 +368,6 @@ export class OffscreenHippocampusUca extends Uca<HippocampusBody> {
       this.updateDisposition({
         isSynthesizing: false,
         pendingSynthInferPayload: null,
-        personalityProfile: profile,
         lastPersonalityUpdate: updateEvent,
       });
     }
@@ -387,7 +387,6 @@ export class OffscreenHippocampusUca extends Uca<HippocampusBody> {
       this.updateDisposition({
         isSynthesizing: false,
         pendingSynthInferPayload: null,
-        personalityProfile: profile,
         lastPersonalityUpdate: updateEvent,
       });
     }
@@ -428,7 +427,7 @@ export class OffscreenHippocampusUca extends Uca<HippocampusBody> {
         indicesNeedingVectors.push(index);
       }
     });
-    const batchReqId = payload.requestId ?? `hippo_batch_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const batchReqId = payload.requestId ?? `hippo_batch_${Date.now()}_${++hippocampusRequestSequence}`;
     let patch: Partial<HippocampusBody>;
     if (indicesNeedingVectors.length === 0) {
       patch = {
@@ -625,7 +624,6 @@ export class OffscreenHippocampusUca extends Uca<HippocampusBody> {
       patch = {
         lastTier1Hits: tier1Hits,
         lastTier1Fingerprint: fingerprint,
-        personalityProfile: emptyProfile,
         lastPersonalityUpdate: { profile: emptyProfile, directivesCount: 0, source: 'deterministic', timestamp: emptyProfile.updatedAt },
       };
     } else if (current.llmAvailable && !current.isSynthesizing) {
@@ -651,7 +649,6 @@ export class OffscreenHippocampusUca extends Uca<HippocampusBody> {
       patch = {
         lastTier1Hits: tier1Hits,
         lastTier1Fingerprint: fingerprint,
-        personalityProfile: detProfile,
         lastPersonalityUpdate: {
           profile: detProfile,
           directivesCount: detProfile.activeDirectives.length,

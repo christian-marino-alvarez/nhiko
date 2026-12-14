@@ -1,5 +1,4 @@
 import { z } from 'zod';
-import { streamStateUpdateSchema } from '@nhiko/capability-stream-transformer/schema';
 import {
   hasPromptOrStream,
   isReadableStreamLike,
@@ -166,7 +165,9 @@ export const llmStreamPayloadSchema = z
     omitResponseConstraintInput: z.boolean().optional(),
     useFreshClone: z.boolean().optional(),
     adoptDraftClone: z.boolean().optional(),
-    expectIntent: z.boolean().optional(),
+    imageDataUrl: z.string().optional(),
+    emitFields: z.boolean().optional(),
+    emitItemKeys: z.array(z.string().min(1)).optional(),
   })
   .refine(hasPromptOrStream, {
     message: 'Must provide prompt or stream',
@@ -224,35 +225,21 @@ export const llmResponseResultSchema = z.object({
   model: z.string().optional(),
 });
 
-export const llmStreamResultSchema = z.object({
-  chunk: z.string(),
-  accumulated: z.string(),
-  done: z.boolean(),
-});
-
 export const llmStreamedResultSchema = z.object({
-  stream: z.custom<ReadableStream<string>>(),
-  speechStream: z.custom<ReadableStream<string>>().optional(),
-  chatStream: z.custom<ReadableStream<string>>().optional(),
+  stream: z.custom<ReadableStream<unknown>>(),
   inferenceSource: z.enum(['on_device', 'in_cloud']).optional(),
   driver: llmDriverSchema.optional(),
 });
 
-export const llmIntentResultSchema = z.object({
-  speech: z.string().optional(),
-  brain: z.boolean().optional(),
-  navigation: z.boolean().optional(),
-  reasoning: z.boolean().optional(),
-  pipMode: z.enum(['compact', 'expand']).optional(),
-  navigationAim: z.union([z.null(), z.string()]).optional(),
-  dispatcherAim: z.union([z.null(), z.string()]).optional(),
-  brainAim: z.string().nullable().optional(),
-  stateUpdate: streamStateUpdateSchema,
+export const llmItemResultSchema = z.object({
+  key: z.string(),
+  item: z.unknown(),
+  index: z.number().int().nonnegative(),
+  streamId: z.string().optional(),
+  timestamp: z.number(),
 });
 
-export const llmTokensResultSchema = z.object({
-  usage: llmTokenUsageSchema,
-});
+export const llmFieldsResultSchema = z.record(z.string(), z.unknown());
 
 export const llmQuotaResultSchema = z.object({
   inputUsage: z.number(),
@@ -278,9 +265,9 @@ export const llmPendingStreamedSchema = llmStreamedResultSchema.extend({
   timestamp: z.number(),
 });
 
-export const llmPendingIntentSchema = llmIntentResultSchema.extend({
-  timestamp: z.number(),
-});
+export const llmPendingItemSchema = llmItemResultSchema;
+
+export const llmPendingFieldsSchema = z.record(z.string(), z.unknown());
 
 export const llmPendingErrorSchema = llmErrorDetailSchema.extend({
   timestamp: z.number(),
@@ -290,6 +277,67 @@ export const llmPendingPublishedStatusSchema = z.object({
   status: llmStatusSchema,
   driver: llmDriverSchema.optional(),
   provider: llmProviderSchema.optional(),
+  timestamp: z.number(),
+});
+
+export const llmPendingAppendFlushSchema = z.object({
+  content: z.string().min(1),
+  role: z.enum(['system', 'user', 'assistant']),
+  useFreshClone: z.boolean(),
+  resetDraftClone: z.boolean(),
+  seq: z.number().int().positive(),
+  timestamp: z.number(),
+});
+
+export const llmPendingAvailabilityCheckSchema = z.object({
+  seq: z.number().int().positive(),
+  timestamp: z.number(),
+});
+
+export const llmPendingPromptApiInferSchema = z.object({
+  seq: z.number().int().positive(),
+  payload: llmInferPayloadSchema,
+  timestamp: z.number(),
+});
+
+export const llmPendingPromptApiStreamSchema = z.object({
+  executionId: z.number().int().positive(),
+  prompt: z.string(),
+  fallbackPrompt: z.string().optional(),
+  useFreshClone: z.boolean(),
+  adoptDraftClone: z.boolean(),
+  timestamp: z.number(),
+});
+
+export const llmPendingSessionCreationSchema = z.object({
+  seq: z.number().int().positive(),
+  timestamp: z.number(),
+});
+
+export const llmPendingPromptApiCancelSchema = z.object({
+  seq: z.number().int().positive(),
+  timestamp: z.number(),
+});
+
+export const llmPendingFirebaseConfigureSchema = z.object({
+  seq: z.number().int().positive(),
+  timestamp: z.number(),
+});
+
+export const llmPendingFirebaseCancelSchema = z.object({
+  seq: z.number().int().positive(),
+  timestamp: z.number(),
+});
+
+export const llmPendingFirebaseInferSchema = z.object({
+  requestId: z.string().min(1),
+  payload: llmInferPayloadSchema,
+  timestamp: z.number(),
+});
+
+export const llmPendingFirebaseStreamSchema = z.object({
+  requestId: z.string().min(1),
+  prompt: z.string().min(1),
   timestamp: z.number(),
 });
 

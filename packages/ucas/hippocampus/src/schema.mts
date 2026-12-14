@@ -151,11 +151,9 @@ export const hippocampusBodySchema = z.object({
   pendingSynthInferPayload: llmInferPayloadSchema.nullable(),
   pendingConsolidationQueue: z.array(pendingConsolidationBatchSchema),
   lastTier1Hits: z.array(scoredMemoryHitSchema),
-  personalityProfile: personalityProfileSchema,
   lastReady: hippocampusReadyResultSchema.nullable(),
   lastRecalled: hippocampusRecalledResultSchema.nullable(),
   lastPersonalityUpdate: hippocampusPersonalityUpdatedSchema.nullable(),
   lastConsolidated: hippocampusConsolidatedResultSchema.nullable(),
   lastError: hippocampusErrorSchema.nullable(),
-  strategy: embeddingsStrategySchema.optional(),
 });

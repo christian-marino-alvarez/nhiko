@@ -9,7 +9,7 @@ import {
   Communication,
   SignalType as CommunicationSignalType,
 } from '@nhiko/capability-communication/engine/offscreen';
-import { onStorageChanged } from '@nhiko/capability-communication/decorators';
+import { dispatchStorageChanged, onStorageChanged } from '@nhiko/capability-communication/decorators';
 import {
   DataType as StorageDataType,
   SignalType as StorageSignalType,
@@ -61,6 +61,8 @@ import {
   type NavigationStorageWrite,
   type OffscreenNavigationBody,
 } from '../types.mts';
+
+let offscreenNavTokenSequence = 0;
 
 export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
   public static readonly __ID__: string = NAVIGATION_OFFSCREEN_UCA_ID;
@@ -342,8 +344,7 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
   }
 
   private handleCommunicationChanged(signal: Signal): void {
-    this.handleEngineResultFromStorage(signal as Signal<NavigationCallResultPayload>);
-    this.handleEngineEventFromStorage(signal as Signal<NavigationBrowserEventPayload>);
+    dispatchStorageChanged(this, signal);
   }
 
   private createEmptySession(): NavigationSessionData {
@@ -384,21 +385,21 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
 
   private createCommunicationRead(events: string[]): NavigationCommunicationRead {
     return {
-      token: `comm_read:${Date.now()}:${Math.random().toString(36).slice(2, 7)}`,
+      token: `comm_read:${Date.now()}:${++offscreenNavTokenSequence}`,
       events,
     };
   }
 
   private createStorageRead(keys: string[]): NavigationStorageRead {
     return {
-      token: `read:${Date.now()}:${Math.random().toString(36).slice(2, 7)}`,
+      token: `read:${Date.now()}:${++offscreenNavTokenSequence}`,
       keys,
     };
   }
 
   private createStorageWrite(key: string, value: unknown): NavigationStorageWrite {
     return {
-      token: `write:${key}:${Date.now()}:${Math.random().toString(36).slice(2, 7)}`,
+      token: `write:${key}:${Date.now()}:${++offscreenNavTokenSequence}`,
       entries: { [key]: value },
     };
   }
@@ -542,7 +543,7 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
     payload: NavigationExecutePayload,
     remainingQueue: NavigationExecutePayload[],
   ): Partial<OffscreenNavigationBody> {
-    const callId = `nav_call_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const callId = `nav_call_${Date.now()}_${++offscreenNavTokenSequence}`;
     return {
       activeExecute: payload,
       pendingExecuteQueue: remainingQueue,

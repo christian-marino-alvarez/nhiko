@@ -6,6 +6,7 @@ import {
   type Disposition,
   type Signal,
 } from '@christian-marino-alvarez/uca-core';
+import { dispatchStorageChanged } from '@nhiko/capability-communication/decorators';
 import {
   Communication,
   SignalType as CommunicationSignalType,
@@ -78,6 +79,8 @@ interface RawBrowserWindow {
   focused?: boolean;
   tabs?: RawBrowserTab[];
 }
+
+let navigationTokenSequence = 0;
 
 export class EngineNavigationUca extends Uca<EngineNavigationBody> {
   public static readonly __ID__: string = NAVIGATION_ENGINE_UCA_ID;
@@ -550,7 +553,7 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
   }
 
   private handleCommunicationChanged(signal: Signal): void {
-    this.handleNavigationCallFromStorage(signal as Signal<NavigationCallPayload>);
+    dispatchStorageChanged(this, signal);
   }
 
   private handleTabResult(signal: Signal): void {
@@ -971,7 +974,7 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
     payload: Record<string, unknown>,
   ): EngineNavigationPendingCommand {
     return {
-      token: `${signal}:${Date.now()}:${Math.random().toString(36).slice(2, 7)}`,
+      token: `${signal}:${Date.now()}:${++navigationTokenSequence}`,
       signal,
       payload,
     };

@@ -30,6 +30,16 @@ export const taskPlannerCommitPayloadSchema = z.object({
   steps: z.array(taskStepSchema),
 });
 
+export const taskPlannerEnqueuePayloadSchema = z.object({
+  taskId: z.string().min(1),
+  goal: z.string(),
+  step: taskStepSchema,
+});
+
+export const taskPlannerSealPayloadSchema = z.object({
+  taskId: z.string().min(1),
+});
+
 export const taskPlannerRecordResultPayloadSchema = z.object({
   taskId: z.string().min(1),
   stepId: z.string().min(1),
@@ -94,6 +104,8 @@ export const taskPlannerBodySchema = z.object({
   taskId: z.string().nullable(),
   goal: z.string().nullable(),
   phase: z.enum(['idle', 'executing', 'awaiting_confirmation', 'completed']),
+  streamOpen: z.boolean(),
+  activeConfirmation: taskPlannerConfirmationRequiredSchema.nullable(),
   inFlightSteps: z.array(taskStepSchema),
   pendingSteps: z.array(taskStepSchema),
   collectedResults: z.array(taskStepResultSchema),

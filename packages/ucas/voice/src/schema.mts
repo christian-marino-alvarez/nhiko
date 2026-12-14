@@ -93,8 +93,6 @@ export const voiceErrorPayloadSchema = z.object({
 
 export const voiceBodySchema = z.object({
   driver: voiceDriverSchema,
-  configured: z.boolean(),
-  selectedVoice: z.any().optional(),
   lang: z.string(),
   rate: z.number(),
   pitch: z.number(),

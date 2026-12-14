@@ -15,6 +15,7 @@ import { SignalType as PrefrontalSignalType } from '@nhiko/uca-prefrontal/consta
 import { SignalType as VoiceSignalType } from '@nhiko/uca-voice/constants';
 import { ASSISTANT_STORAGE_EVENTS, SignalType as AssistantSignalType } from '../src/constants.mjs';
 import { OffscreenAssistantUca } from '../src/engine/offscreen.mjs';
+import { PagesAssistantUca } from '../src/pages/index.mjs';
 import { createBargeInInspectorTransform } from '../src/engine/transforms/barge-in-inspector.mjs';
 
 function emitSignal(
@@ -991,4 +992,187 @@ test('brain.page-knowledge relays memoryKey (or canonicalUrl fallback) and visit
   assert.deepEqual(remembers[1].tags, ['portal.example', 'page_knowledge', 'visit_url']);
 
   assistant.denervate();
+});
+
+test('onUserSpeechStart aborts pre-speaking TTS when isVoiceSpeaking is true unless confirmation gate is active', async () => {
+  const assistant = createAssistant();
+  const voiceStops: Array<{ timestamp: number }> = [];
+  const speechStarts: Array<{ timestamp: number }> = [];
+
+  listenSignal<{ timestamp: number }>(assistant, VoiceSignalType.STOP, (v) => voiceStops.push(v));
+  listenSignal<{ timestamp: number }>(assistant, PrefrontalSignalType.USER_SPEECH_START, (v) =>
+    speechStarts.push(v),
+  );
+
+  let streamController: ReadableStreamDefaultController<TranscriptDelta> | null = null;
+  const hearingStream = new ReadableStream<TranscriptDelta>({
+    start(controller) {
+      streamController = controller;
+    },
+  });
+  emitSignal(
+    assistant,
+    HearingSignalType.STREAM,
+    { stream: hearingStream },
+    'offscreen-assistant:offscreen-hearing',
+  );
+
+  // 1) Pre-speaking window: speech-stream sets isVoiceSpeaking=true while status !== 'speaking'
+  const ttsStream = new ReadableStream<string>({
+    start(controller) {
+      controller.enqueue('Hola');
+    },
+  });
+  emitSignal(
+    assistant,
+    PrefrontalSignalType.SPEECH_STREAM,
+    { stream: ttsStream },
+    'offscreen-assistant:offscreen-prefrontal',
+  );
+  assert.equal(assistant.body?.isVoiceSpeaking, true);
+  assert.notEqual(assistant.body?.status, 'speaking');
+
+  streamController?.enqueue({
+    delta: 'busco piso',
+    accumulated: 'busco piso',
+    preview: 'busco piso',
+    isFinal: false,
+    bargeIn: false,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+
+  assert.equal(voiceStops.length, 1);
+  assert.equal(speechStarts.length, 1);
+  assert.equal(assistant.body?.isVoiceSpeaking, false);
+
+  // 2) Active confirmation gate: pre-speaking TTS must NOT emit voice.stop on user speech start
+  emitSignal(
+    assistant,
+    BrainSignalType.CONFIRMATION_REQUIRED,
+    {
+      taskId: 'task-conf',
+      confirmationId: 'conf-pre-speak',
+      title: 'Borrar historial',
+      summary: 'Eliminar historial',
+      voiceCommand: 'Confirmo borrar',
+      expiresAt: Date.now() + 60_000,
+      timestamp: Date.now(),
+    },
+    'offscreen-assistant:offscreen-brain',
+  );
+  // End previous user speech turn cleanly
+  streamController?.enqueue({
+    delta: '',
+    accumulated: 'busco piso',
+    preview: '',
+    isFinal: true,
+    bargeIn: false,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+
+  const ttsConfirmStream = new ReadableStream<string>({
+    start(controller) {
+      controller.enqueue('Para confirmar');
+    },
+  });
+  emitSignal(
+    assistant,
+    PrefrontalSignalType.SPEECH_STREAM,
+    { stream: ttsConfirmStream },
+    'offscreen-assistant:offscreen-prefrontal',
+  );
+  assert.equal(assistant.body?.isVoiceSpeaking, true);
+
+  streamController?.enqueue({
+    delta: 'Confirmo borrar',
+    accumulated: 'Confirmo borrar',
+    preview: 'Confirmo borrar',
+    isFinal: false,
+    bargeIn: false,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+
+  assert.equal(voiceStops.length, 1);
+  assert.equal(speechStarts.length, 2);
+  assert.equal(assistant.body?.isVoiceSpeaking, true);
+
+  streamController?.close();
+  assistant.denervate();
+});
+
+test('PagesAssistantUca dispatches unwrapped @onStorageChanged events via dispatchStorageChanged without manual switch', () => {
+  const pageAssistant = new PagesAssistantUca();
+  pageAssistant.innervate();
+
+  const availableEvents: Array<{ available: boolean; status: string }> = [];
+  const streamEvents: Array<{ chunk: string; accumulated: string; done: boolean }> = [];
+  const transcriptEvents: Array<{ delta: string; isFinal: boolean }> = [];
+
+  listenSignal<{ available: boolean; status: string }>(
+    pageAssistant,
+    AssistantSignalType.AVAILABLE,
+    (v) => availableEvents.push(v),
+  );
+  listenSignal<{ chunk: string; accumulated: string; done: boolean }>(
+    pageAssistant,
+    AssistantSignalType.STREAM,
+    (v) => streamEvents.push(v),
+  );
+  listenSignal<{ delta: string; isFinal: boolean }>(
+    pageAssistant,
+    AssistantSignalType.TRANSCRIPT,
+    (v) => transcriptEvents.push(v),
+  );
+
+  emitSignal(
+    pageAssistant,
+    CommunicationSignalType.CHANGED,
+    {
+      event: AssistantSignalType.AVAILABLE,
+      key: `signal::${AssistantSignalType.AVAILABLE}`,
+      value: { available: true, status: 'ready' },
+      timestamp: Date.now(),
+    },
+    'assistant:communication',
+  );
+  emitSignal(
+    pageAssistant,
+    CommunicationSignalType.CHANGED,
+    {
+      event: AssistantSignalType.STREAM,
+      key: `signal::${AssistantSignalType.STREAM}`,
+      value: { chunk: 'Hola', accumulated: 'Hola', done: false },
+      timestamp: Date.now(),
+    },
+    'assistant:communication',
+  );
+  emitSignal(
+    pageAssistant,
+    CommunicationSignalType.CHANGED,
+    {
+      event: AssistantSignalType.TRANSCRIPT,
+      key: `signal::${AssistantSignalType.TRANSCRIPT}`,
+      value: { delta: 'busco piso', isFinal: true },
+      timestamp: Date.now(),
+    },
+    'assistant:communication',
+  );
+  // Empty transcript value should not emit assistant.transcript
+  emitSignal(
+    pageAssistant,
+    CommunicationSignalType.CHANGED,
+    {
+      event: AssistantSignalType.TRANSCRIPT,
+      key: `signal::${AssistantSignalType.TRANSCRIPT}`,
+      value: undefined,
+      timestamp: Date.now(),
+    },
+    'assistant:communication',
+  );
+
+  assert.deepEqual(availableEvents, [{ available: true, status: 'ready' }]);
+  assert.deepEqual(streamEvents, [{ chunk: 'Hola', accumulated: 'Hola', done: false }]);
+  assert.deepEqual(transcriptEvents, [{ delta: 'busco piso', isFinal: true }]);
+
+  pageAssistant.denervate();
 });

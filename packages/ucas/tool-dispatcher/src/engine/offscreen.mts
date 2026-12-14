@@ -5,20 +5,31 @@ import {
   Uca,
   onDispositionPresent,
 } from '@christian-marino-alvarez/uca-core';
-import { onStorageChanged } from '@nhiko/capability-communication/decorators';
-import { pageEventSchema } from '@nhiko/capability-interaction-page/schema';
-import type { PageEvent } from '@nhiko/capability-interaction-page/types';
+import { dispatchStorageChanged, onStorageChanged } from '@nhiko/capability-communication/decorators';
 import {
   Communication,
   DataType as CommunicationDataType,
   SignalType as CommunicationSignalType,
 } from '@nhiko/capability-communication/engine/offscreen';
+import { pageEventSchema } from '@nhiko/capability-interaction-page/schema';
+import type { PageEvent } from '@nhiko/capability-interaction-page/types';
+import {
+  DataType as TaskPlannerDataType,
+  SignalType as TaskPlannerSignalType,
+} from '@nhiko/capability-task-planner/constants';
+import { OffscreenTaskPlanner } from '@nhiko/capability-task-planner/engine/offscreen';
+import type {
+  TaskPlannerCancelled,
+  TaskPlannerCompleted,
+  TaskPlannerConfirmationRequired,
+  TaskPlannerNextBatch,
+  TaskStep,
+} from '@nhiko/capability-task-planner/types';
 import {
   DataType as NavigationDataType,
   SignalType as NavigationSignalType,
 } from '@nhiko/uca-navigation/constants';
 import { OffscreenNavigationUca } from '@nhiko/uca-navigation/engine/offscreen';
-import { setSessionInputSchema } from '@nhiko/uca-navigation/schema';
 import type {
   NavigationCancelPayload,
   NavigationCancelledResult,
@@ -28,37 +39,56 @@ import type {
   NavigationPageChangedResult,
   NavigationSessionUpdatedResult,
   NavigationToolName,
-  SetSessionInput,
 } from '@nhiko/uca-navigation/types';
 import {
   DataType,
   SignalType,
   TOOL_DISPATCHER_AIM,
+  TOOL_DISPATCHER_DEFAULT_LANGUAGE,
   TOOL_DISPATCHER_DOMAIN_CALL_EVENT_MAP,
   TOOL_DISPATCHER_DOMAIN_TOOL_EVENTS,
+  TOOL_DISPATCHER_MAX_FLOW_STEPS,
+  TOOL_DISPATCHER_MAX_KNOWN_SEARCH_ORIGINS,
   TOOL_DISPATCHER_STORAGE_EVENTS,
   TOOL_DISPATCHER_UCA_ID,
 } from '../constants.mjs';
 import {
+  appendKnownSearchOrigin,
+  buildActionDedupeKey,
+  buildConfirmationRequiredRecord,
+  computeIsPureNonVisualData,
+  extractHttpOrigin,
+  mapActionToTaskStep,
+  mapActionsToTaskSteps,
+  resolvePrimaryDomain,
+} from '../helpers.mjs';
+import {
   domainToolsCatalogSchema,
   toolDispatcherCancelPayloadSchema,
   toolDispatcherCaptureVisiblePayloadSchema,
-  toolDispatcherClearConfirmationPayloadSchema,
+  toolDispatcherConfirmationDecisionPayloadSchema,
   toolDispatcherConfirmationResponseSchema,
-  toolDispatcherExecuteBatchPayloadSchema,
-  toolDispatcherGetSessionPayloadSchema,
-  toolDispatcherPublishConfirmationPayloadSchema,
+  toolDispatcherDispatchTaskPayloadSchema,
+  toolDispatcherEnqueueToolPayloadSchema,
+  toolDispatcherSealTaskPayloadSchema,
   toolDispatcherUserDataEventSchema,
   toolResultEnvelopeSchema,
 } from '../schema.mjs';
 import type {
   PublishedToolDescriptor,
   ToolDispatcherBody,
-  ToolDispatcherConfirmationResponse,
+  ToolDispatcherConfirmationDecisionPayload,
+  ToolDispatcherConfirmationRequired,
+  ToolDispatcherConfirmationResolved,
+  ToolDispatcherDispatchTaskPayload,
+  ToolDispatcherEnqueueToolPayload,
   ToolDispatcherFailed,
-  ToolDispatcherStep,
-  ToolDispatcherStepCompleted,
+  ToolDispatcherSealTaskPayload,
+  ToolDispatcherSignalCommand,
+  ToolDispatcherStepResultSummary,
   ToolDispatcherStorageCall,
+  ToolDispatcherTaskCancelled,
+  ToolDispatcherTaskCompleted,
   ToolDispatcherToolsUpdated,
   ToolDispatcherUserDataEvent,
   ToolDispatcherVisualCaptureFailed,
@@ -75,14 +105,17 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
       body: {} as ToolDispatcherBody,
     },
     reactTo: [
-      SignalType.EXECUTE_BATCH,
+      SignalType.DISPATCH_TASK,
+      SignalType.ENQUEUE_TOOL,
+      SignalType.SEAL_TASK,
+      SignalType.CONFIRMATION_DECISION,
       SignalType.CANCEL,
       SignalType.REFRESH_TOOLS,
       SignalType.CAPTURE_VISIBLE,
-      SignalType.GET_SESSION,
-      SignalType.SET_SESSION,
-      SignalType.PUBLISH_CONFIRMATION,
-      SignalType.CLEAR_CONFIRMATION,
+      TaskPlannerSignalType.NEXT_BATCH,
+      TaskPlannerSignalType.CONFIRMATION_REQUIRED,
+      TaskPlannerSignalType.COMPLETED,
+      TaskPlannerSignalType.CANCELLED,
       NavigationSignalType.COMPLETED,
       NavigationSignalType.PAGE_CHANGED,
       NavigationSignalType.SESSION_UPDATED,
@@ -92,17 +125,38 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
     ],
     inputs: [
       {
-        signal: SignalType.EXECUTE_BATCH,
-        type: DataType.EXECUTE_BATCH_PAYLOAD,
-        schema: toolDispatcherExecuteBatchPayloadSchema,
-        description: 'Execute a batch of navigation and cross-context tool steps',
-        handler: OffscreenToolDispatcherUca.prototype.handleExecuteBatch,
+        signal: SignalType.DISPATCH_TASK,
+        type: DataType.DISPATCH_TASK_PAYLOAD,
+        schema: toolDispatcherDispatchTaskPayloadSchema,
+        description: 'Map and commit a bounded task action sequence into TaskPlanner',
+        handler: OffscreenToolDispatcherUca.prototype.handleDispatchTask,
+      },
+      {
+        signal: SignalType.ENQUEUE_TOOL,
+        type: DataType.ENQUEUE_TOOL_PAYLOAD,
+        schema: toolDispatcherEnqueueToolPayloadSchema,
+        description: 'Incrementally validate, map, and enqueue a streamed tool into TaskPlanner',
+        handler: OffscreenToolDispatcherUca.prototype.handleEnqueueTool,
+      },
+      {
+        signal: SignalType.SEAL_TASK,
+        type: DataType.SEAL_TASK_PAYLOAD,
+        schema: toolDispatcherSealTaskPayloadSchema,
+        description: 'Seal an open streamed task in TaskPlanner or complete immediately if empty',
+        handler: OffscreenToolDispatcherUca.prototype.handleSealTask,
+      },
+      {
+        signal: SignalType.CONFIRMATION_DECISION,
+        type: DataType.CONFIRMATION_DECISION_PAYLOAD,
+        schema: toolDispatcherConfirmationDecisionPayloadSchema,
+        description: 'Apply a unified voice or UI confirmation decision against activeConfirmation',
+        handler: OffscreenToolDispatcherUca.prototype.handleConfirmationDecision,
       },
       {
         signal: SignalType.CANCEL,
         type: DataType.CANCEL_PAYLOAD,
         schema: toolDispatcherCancelPayloadSchema,
-        description: 'Cancel active tool, visual capture, or navigation executions',
+        description: 'Cancel active task, tool, visual capture, confirmation, or navigation',
         handler: OffscreenToolDispatcherUca.prototype.handleCancel,
       },
       {
@@ -119,32 +173,28 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
         handler: OffscreenToolDispatcherUca.prototype.handleCaptureVisible,
       },
       {
-        signal: SignalType.GET_SESSION,
-        type: DataType.GET_SESSION_PAYLOAD,
-        schema: toolDispatcherGetSessionPayloadSchema,
-        description: 'Request current NavigationSession from OffscreenNavigationUca',
-        handler: OffscreenToolDispatcherUca.prototype.handleGetSession,
+        signal: TaskPlannerSignalType.NEXT_BATCH,
+        type: TaskPlannerDataType.NEXT_BATCH_PAYLOAD,
+        description: 'Execute scheduled step batch emitted by OffscreenTaskPlanner',
+        handler: OffscreenToolDispatcherUca.prototype.handleTaskPlannerNextBatch,
       },
       {
-        signal: SignalType.SET_SESSION,
-        type: DataType.SET_SESSION_PAYLOAD,
-        schema: setSessionInputSchema,
-        description: 'Update NavigationSession',
-        handler: OffscreenToolDispatcherUca.prototype.handleSetSession,
+        signal: TaskPlannerSignalType.CONFIRMATION_REQUIRED,
+        type: TaskPlannerDataType.CONFIRMATION_REQUIRED_PAYLOAD,
+        description: 'Handle confirmation gate raised by OffscreenTaskPlanner',
+        handler: OffscreenToolDispatcherUca.prototype.handleTaskPlannerConfirmationRequired,
       },
       {
-        signal: SignalType.PUBLISH_CONFIRMATION,
-        type: DataType.PUBLISH_CONFIRMATION_PAYLOAD,
-        schema: toolDispatcherPublishConfirmationPayloadSchema,
-        description: 'Publish confirmation-required prompt to PiP UI via Communication',
-        handler: OffscreenToolDispatcherUca.prototype.handlePublishConfirmation,
+        signal: TaskPlannerSignalType.COMPLETED,
+        type: TaskPlannerDataType.COMPLETED_PAYLOAD,
+        description: 'Emit aggregated task completion when OffscreenTaskPlanner drains',
+        handler: OffscreenToolDispatcherUca.prototype.handleTaskPlannerCompleted,
       },
       {
-        signal: SignalType.CLEAR_CONFIRMATION,
-        type: DataType.CLEAR_CONFIRMATION_PAYLOAD,
-        schema: toolDispatcherClearConfirmationPayloadSchema,
-        description: 'Clear active confirmation-required prompt in PiP UI via Communication',
-        handler: OffscreenToolDispatcherUca.prototype.handleClearConfirmation,
+        signal: TaskPlannerSignalType.CANCELLED,
+        type: TaskPlannerDataType.CANCELLED_PAYLOAD,
+        description: 'Handle task cancellation or confirmation timeout from OffscreenTaskPlanner',
+        handler: OffscreenToolDispatcherUca.prototype.handleTaskPlannerCancelled,
       },
       {
         signal: NavigationSignalType.COMPLETED,
@@ -190,9 +240,24 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
         description: 'Emit discovered domainTools and flat toolsByName registry',
       },
       {
-        signal: SignalType.STEP_COMPLETED,
-        type: DataType.STEP_COMPLETED_RESULT,
-        description: 'Emit completed or failed tool step outcome',
+        signal: SignalType.TASK_COMPLETED,
+        type: DataType.TASK_COMPLETED_RESULT,
+        description: 'Emit aggregated TaskPlanner task completion with step summary',
+      },
+      {
+        signal: SignalType.TASK_CANCELLED,
+        type: DataType.TASK_CANCELLED_RESULT,
+        description: 'Emit TaskPlanner cancellation summary',
+      },
+      {
+        signal: SignalType.CONFIRMATION_REQUIRED,
+        type: DataType.CONFIRMATION_REQUIRED_RESULT,
+        description: 'Emit localized confirmation prompt to Brain/Assistant',
+      },
+      {
+        signal: SignalType.CONFIRMATION_RESOLVED,
+        type: DataType.CONFIRMATION_RESOLVED_RESULT,
+        description: 'Emit single confirmation resolution status (approved/rejected/expired/cancelled)',
       },
       {
         signal: SignalType.VISUAL_CAPTURED,
@@ -212,7 +277,7 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
       {
         signal: SignalType.PAGE_EVENT,
         type: DataType.PAGE_EVENT_RESULT,
-        description: 'Forward unified interaction.page.event trigger from active tab',
+        description: 'Forward unified interaction.page.event and user-data.event triggers',
       },
       {
         signal: SignalType.SESSION_UPDATED,
@@ -220,14 +285,44 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
         description: 'Forward NavigationSession snapshot updates',
       },
       {
-        signal: SignalType.CONFIRMATION_RESPONSE,
-        type: DataType.CONFIRMATION_RESPONSE_RESULT,
-        description: 'Forward user confirmation decision from PiP UI',
-      },
-      {
         signal: SignalType.FAILED,
         type: DataType.FAILED_RESULT,
         description: 'Emit unattached navigation failure notice',
+      },
+      {
+        signal: TaskPlannerSignalType.COMMIT,
+        type: TaskPlannerDataType.COMMIT_PAYLOAD,
+        description: 'Commit mapped task steps to OffscreenTaskPlanner',
+      },
+      {
+        signal: TaskPlannerSignalType.ENQUEUE,
+        type: TaskPlannerDataType.ENQUEUE_PAYLOAD,
+        description: 'Enqueue a streamed step into OffscreenTaskPlanner',
+      },
+      {
+        signal: TaskPlannerSignalType.SEAL,
+        type: TaskPlannerDataType.SEAL_PAYLOAD,
+        description: 'Seal an open streamed task in OffscreenTaskPlanner',
+      },
+      {
+        signal: TaskPlannerSignalType.RECORD_RESULT,
+        type: TaskPlannerDataType.RECORD_RESULT_PAYLOAD,
+        description: 'Report settled step execution result to OffscreenTaskPlanner',
+      },
+      {
+        signal: TaskPlannerSignalType.CANCEL,
+        type: TaskPlannerDataType.CANCEL_PAYLOAD,
+        description: 'Cancel active task inside OffscreenTaskPlanner',
+      },
+      {
+        signal: TaskPlannerSignalType.CONFIRM,
+        type: TaskPlannerDataType.CONFIRM_PAYLOAD,
+        description: 'Approve active confirmation gate in OffscreenTaskPlanner',
+      },
+      {
+        signal: TaskPlannerSignalType.REJECT,
+        type: TaskPlannerDataType.REJECT_PAYLOAD,
+        description: 'Reject active confirmation gate in OffscreenTaskPlanner',
       },
       {
         signal: NavigationSignalType.EXECUTE,
@@ -238,16 +333,6 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
         signal: NavigationSignalType.CANCEL,
         type: NavigationDataType.CANCEL_PAYLOAD,
         description: 'Cancel active Navigation command',
-      },
-      {
-        signal: NavigationSignalType.GET_SESSION,
-        type: NavigationDataType.GET_SESSION_PAYLOAD,
-        description: 'Fetch NavigationSession from OffscreenNavigationUca',
-      },
-      {
-        signal: NavigationSignalType.SET_SESSION,
-        type: NavigationDataType.SET_SESSION_PAYLOAD,
-        description: 'Persist NavigationSession updates via OffscreenNavigationUca',
       },
       {
         signal: CommunicationSignalType.GET,
@@ -272,140 +357,109 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
       this.addToCatalog(OffscreenNavigationUca, {
         source: `${this.id}:${OffscreenNavigationUca.__ID__}`,
       }),
+      this.addToCatalog(OffscreenTaskPlanner, {
+        source: `${this.id}:${OffscreenTaskPlanner.__ID__}`,
+      }),
     ];
   }
 
   protected override onReady(): void {
     const cleared = this.buildClearedPendingSlotsPatch();
-    this.updateDisposition({
+    const timestamp = Date.now();
+    const patch: Partial<ToolDispatcherBody> = {
       ...cleared,
       ready: true,
-      pendingToolsFetch: { events: [...TOOL_DISPATCHER_DOMAIN_TOOL_EVENTS], timestamp: Date.now() },
-    });
+      pendingToolsFetch: { events: [...TOOL_DISPATCHER_DOMAIN_TOOL_EVENTS], timestamp },
+    };
+    this.updateDisposition(patch);
   }
 
-  private handleExecuteBatch(signal: Signal): void {
-    const parsed = toolDispatcherExecuteBatchPayloadSchema.safeParse(signal?.value);
-    if (parsed.success && parsed.data.steps.length > 0) {
-      const patch = this.buildExecuteBatchPatch(parsed.data.taskId, parsed.data.steps);
+  private handleDispatchTask(signal: Signal): void {
+    const parsed = toolDispatcherDispatchTaskPayloadSchema.safeParse(signal?.value);
+    const patch = parsed.success ? this.buildDispatchTaskPatch(parsed.data) : null;
+    if (patch) {
+      this.updateDisposition(patch);
+    }
+  }
+
+  private handleEnqueueTool(signal: Signal): void {
+    const parsed = toolDispatcherEnqueueToolPayloadSchema.safeParse(signal?.value);
+    const patch = parsed.success ? this.buildEnqueueToolPatch(parsed.data) : null;
+    if (patch) {
+      this.updateDisposition(patch);
+    }
+  }
+
+  private handleSealTask(signal: Signal): void {
+    const parsed = toolDispatcherSealTaskPayloadSchema.safeParse(signal?.value);
+    const patch = parsed.success ? this.buildSealTaskPatch(parsed.data) : null;
+    if (patch) {
+      this.updateDisposition(patch);
+    }
+  }
+
+  private handleConfirmationDecision(signal: Signal): void {
+    const parsed = toolDispatcherConfirmationDecisionPayloadSchema.safeParse(signal?.value);
+    const patch = parsed.success ? this.buildConfirmationDecisionPatch(parsed.data) : null;
+    if (patch) {
       this.updateDisposition(patch);
     }
   }
 
   private handleCancel(signal: Signal): void {
-    const parsed = toolDispatcherCancelPayloadSchema.safeParse(signal?.value);
-    const reason = parsed.success ? (parsed.data?.reason ?? 'cancelled') : 'cancelled';
-    const keepPersistent = Boolean(parsed.success && parsed.data?.keepPersistent);
-    const activeStorage = this.body?.activeStorageCall ?? null;
-    const activeDesc = activeStorage ? this.body?.toolsByName?.[activeStorage.tool] : undefined;
-    const preserveActiveWrite = Boolean(
-      keepPersistent && activeStorage && activeDesc?.persistOnCancel === true,
-    );
-    const nextCancelledIds = preserveActiveWrite
-      ? (this.body?.cancelledCallIds ?? [])
-      : this.collectCancellableCallIds();
-    const cleared = this.buildClearedPendingSlotsPatch();
-    const patch: Partial<ToolDispatcherBody> = {
-      ...cleared,
-      activeTaskId: preserveActiveWrite ? (this.body?.activeTaskId ?? null) : null,
-      activeNavigationStep: null,
-      activeVisualCaptureCallId: null,
-      pendingNavigationCancel: { reason },
-      cancelledCallIds: nextCancelledIds,
-      ...(preserveActiveWrite
-        ? { pendingStorageQueue: [] }
-        : { activeStorageCall: null, pendingStorageQueue: [] }),
-    };
+    const patch = this.buildCancelPatch(signal?.value);
     this.updateDisposition(patch);
   }
 
   private handleRefreshTools(_signal: Signal): void {
     const cleared = this.buildClearedPendingSlotsPatch();
-    this.updateDisposition({
+    const timestamp = Date.now();
+    const patch: Partial<ToolDispatcherBody> = {
       ...cleared,
-      pendingToolsFetch: { events: [...TOOL_DISPATCHER_DOMAIN_TOOL_EVENTS], timestamp: Date.now() },
-    });
+      pendingToolsFetch: { events: [...TOOL_DISPATCHER_DOMAIN_TOOL_EVENTS], timestamp },
+    };
+    this.updateDisposition(patch);
   }
 
   private handleCaptureVisible(signal: Signal): void {
     const parsed = toolDispatcherCaptureVisiblePayloadSchema.safeParse(signal?.value);
-    if (parsed.success) {
-      const cleared = this.buildClearedPendingSlotsPatch();
-      this.updateDisposition({
-        ...cleared,
-        activeVisualCaptureCallId: parsed.data.callId,
-        pendingNavigationExecute: {
-          requestId: parsed.data.callId,
-          tool: 'capture_visible',
-          args: { format: 'jpeg', quality: 65 },
-        },
-      });
+    const patch = parsed.success ? this.buildCaptureVisiblePatch(parsed.data.callId) : null;
+    if (patch) {
+      this.updateDisposition(patch);
     }
   }
 
-  private handleGetSession(signal: Signal): void {
-    const parsed = toolDispatcherGetSessionPayloadSchema.safeParse(signal?.value);
-    const requestId = parsed.success ? parsed.data?.requestId : undefined;
-    const cleared = this.buildClearedPendingSlotsPatch();
-    this.updateDisposition({
-      ...cleared,
-      pendingNavigationGetSession: {
-        ...(requestId ? { requestId } : {}),
-        timestamp: Date.now(),
-      },
-    });
-  }
-
-  private handleSetSession(signal: Signal): void {
-    const parsed = setSessionInputSchema.safeParse(signal?.value);
-    if (parsed.success) {
-      const cleared = this.buildClearedPendingSlotsPatch();
-      this.updateDisposition({
-        ...cleared,
-        pendingNavigationSetSession: parsed.data,
-      });
+  private handleTaskPlannerNextBatch(signal: Signal): void {
+    const batch = signal?.value as TaskPlannerNextBatch | undefined;
+    const isActiveTask = Boolean(batch?.taskId && batch.taskId === this.body?.activeTaskId);
+    const patch =
+      isActiveTask && batch ? this.buildExecuteBatchPatch(batch.taskId, batch.steps) : null;
+    if (patch) {
+      this.updateDisposition(patch);
     }
   }
 
-  private handlePublishConfirmation(signal: Signal): void {
-    const parsed = toolDispatcherPublishConfirmationPayloadSchema.safeParse(signal?.value);
-    if (parsed.success) {
-      const cleared = this.buildClearedPendingSlotsPatch();
-      const value = {
-        taskId: parsed.data.taskId,
-        confirmationId: parsed.data.confirmationId,
-        title: parsed.data.title,
-        summary: parsed.data.summary,
-        voiceCommand: parsed.data.voiceCommand,
-        expiresAt: parsed.data.expiresAt,
-        timestamp: parsed.data.timestamp,
-      };
-      this.updateDisposition({
-        ...cleared,
-        pendingStorageDispatch: {
-          event: TOOL_DISPATCHER_STORAGE_EVENTS.CONFIRMATION_REQUIRED,
-          value,
-        },
-      });
+  private handleTaskPlannerConfirmationRequired(signal: Signal): void {
+    const required = signal?.value as TaskPlannerConfirmationRequired | undefined;
+    const patch = required ? this.buildTaskPlannerConfirmationRequiredPatch(required) : null;
+    if (patch) {
+      this.updateDisposition(patch);
     }
   }
 
-  private handleClearConfirmation(signal: Signal): void {
-    const parsed = toolDispatcherClearConfirmationPayloadSchema.safeParse(signal?.value);
-    if (parsed.success) {
-      const cleared = this.buildClearedPendingSlotsPatch();
-      const value: Record<string, unknown> = {
-        cleared: true,
-        ...(parsed.data.confirmationId ? { confirmationId: parsed.data.confirmationId } : {}),
-        timestamp: parsed.data.timestamp,
-      };
-      this.updateDisposition({
-        ...cleared,
-        pendingStorageDispatch: {
-          event: TOOL_DISPATCHER_STORAGE_EVENTS.CONFIRMATION_REQUIRED,
-          value,
-        },
-      });
+  private handleTaskPlannerCompleted(signal: Signal): void {
+    const completed = signal?.value as TaskPlannerCompleted | undefined;
+    const patch = completed ? this.buildTaskPlannerCompletedPatch(completed) : null;
+    if (patch) {
+      this.updateDisposition(patch);
+    }
+  }
+
+  private handleTaskPlannerCancelled(signal: Signal): void {
+    const cancelled = signal?.value as TaskPlannerCancelled | undefined;
+    const patch = cancelled ? this.buildTaskPlannerCancelledPatch(cancelled) : null;
+    if (patch) {
+      this.updateDisposition(patch);
     }
   }
 
@@ -421,11 +475,15 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
     const event = signal?.value as NavigationPageChangedResult | undefined;
     if (event) {
       const cleared = this.buildClearedPendingSlotsPatch();
-      this.updateDisposition({
+      const nextUrl = event.url || event.session?.currentUrl;
+      const searchOriginPatch = this.buildSearchOriginCapturePatch(nextUrl);
+      const patch: Partial<ToolDispatcherBody> = {
         ...cleared,
+        ...searchOriginPatch,
         ...(event.session ? { navigationSession: event.session } : {}),
         pendingPageChanged: event,
-      });
+      };
+      this.updateDisposition(patch);
     }
   }
 
@@ -433,11 +491,14 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
     const updated = signal?.value as NavigationSessionUpdatedResult | undefined;
     if (updated?.session) {
       const cleared = this.buildClearedPendingSlotsPatch();
-      this.updateDisposition({
+      const searchOriginPatch = this.buildSearchOriginCapturePatch(updated.session.currentUrl);
+      const patch: Partial<ToolDispatcherBody> = {
         ...cleared,
+        ...searchOriginPatch,
         navigationSession: updated.session,
         pendingSessionUpdated: updated,
-      });
+      };
+      this.updateDisposition(patch);
     }
   }
 
@@ -458,19 +519,7 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
   }
 
   private handleCommunicationChanged(signal: Signal): void {
-    this.onNavigationToolsChanged(signal);
-    this.onUserDataToolsChanged(signal);
-    this.onInteractionPageToolsChanged(signal);
-    this.onSidePanelToolsChanged(signal);
-    this.onUserDataResult(signal);
-    this.onUserDataEvent(signal);
-    this.onUserDataError(signal);
-    this.onInteractionPageResult(signal);
-    this.onInteractionPageEvent(signal);
-    this.onInteractionPageError(signal);
-    this.onSidePanelResult(signal);
-    this.onSidePanelError(signal);
-    this.onConfirmationResponse(signal);
+    dispatchStorageChanged(this, signal);
   }
 
   private buildClearedPendingSlotsPatch(): Partial<ToolDispatcherBody> {
@@ -479,16 +528,17 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
       pendingStorageDispatch: null,
       pendingNavigationExecute: null,
       pendingNavigationCancel: null,
-      pendingNavigationGetSession: null,
-      pendingNavigationSetSession: null,
+      pendingTaskPlannerCommand: null,
       pendingToolsUpdated: null,
-      pendingStepCompleted: null,
+      pendingTaskCompleted: null,
+      pendingTaskCancelled: null,
+      pendingConfirmationRequired: null,
+      pendingConfirmationResolved: null,
       pendingVisualCaptured: null,
       pendingVisualCaptureFailed: null,
       pendingPageChanged: null,
       pendingPageEvent: null,
       pendingSessionUpdated: null,
-      pendingConfirmationResponse: null,
       pendingFailed: null,
     };
   }
@@ -497,35 +547,318 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
     return desc?.domain === 'navigation' || desc?.executor === 'navigation';
   }
 
-  private buildExecuteBatchPatch(
-    taskId: string,
-    steps: ToolDispatcherStep[],
+  private buildCaptureVisiblePatch(callId: string): Partial<ToolDispatcherBody> {
+    const cleared = this.buildClearedPendingSlotsPatch();
+    return {
+      ...cleared,
+      activeVisualCaptureCallId: callId,
+      pendingNavigationExecute: {
+        requestId: callId,
+        tool: 'capture_visible',
+        args: { format: 'jpeg', quality: 65 },
+      },
+    };
+  }
+
+  private buildSearchOriginCapturePatch(rawUrl?: string | null): Partial<ToolDispatcherBody> {
+    const isAwaiting = this.body?.awaitingSearchOriginCapture === true;
+    const previousUrl = this.body?.navigationSession?.currentUrl?.trim() ?? '';
+    const candidateUrl = rawUrl?.trim() ?? '';
+    const origin = extractHttpOrigin(candidateUrl);
+    const isNewHttpUrl = Boolean(origin && candidateUrl !== previousUrl);
+    let patch: Partial<ToolDispatcherBody> = {};
+    if (isAwaiting && isNewHttpUrl && origin) {
+      const existing = this.body?.knownSearchEngineOrigins ?? [];
+      const nextOrigins = appendKnownSearchOrigin(
+        existing,
+        origin,
+        TOOL_DISPATCHER_MAX_KNOWN_SEARCH_ORIGINS,
+      );
+      patch = {
+        knownSearchEngineOrigins: nextOrigins,
+        awaitingSearchOriginCapture: false,
+      };
+    }
+    return patch;
+  }
+
+  private buildDispatchTaskPatch(
+    payload: ToolDispatcherDispatchTaskPayload,
   ): Partial<ToolDispatcherBody> {
     const toolsByName = this.body?.toolsByName ?? {};
-    const navStep = steps.find((step) => this.isNavigationDescriptor(toolsByName[step.tool]));
+    const activeLanguage = payload.language?.trim() || TOOL_DISPATCHER_DEFAULT_LANGUAGE;
+    const activeActionHash = payload.actionHash?.trim() || null;
+    const activeStepAim = payload.stepAim?.trim() || null;
+    const currentUrl = this.body?.navigationSession?.currentUrl ?? null;
+    const knownSearchEngineOrigins = this.body?.knownSearchEngineOrigins ?? [];
+    const mapped = mapActionsToTaskSteps({
+      taskId: payload.taskId,
+      goal: payload.goal,
+      stepAim: activeStepAim,
+      actionHash: activeActionHash,
+      actions: payload.actions,
+      toolsByName,
+      currentUrl,
+      knownSearchEngineOrigins,
+    });
+    const cleared = this.buildClearedPendingSlotsPatch();
+    return {
+      ...cleared,
+      activeTaskId: payload.taskId,
+      activeLanguage,
+      activeActionHash,
+      activeGoalText: payload.goal,
+      activeStepAim,
+      activeStepCounter: mapped.steps.length,
+      activeSeenIdempotentKeys: mapped.seenIdempotentKeys,
+      lastStepResult: null,
+      activeConfirmation: null,
+      pendingTaskPlannerCommand: {
+        signal: TaskPlannerSignalType.COMMIT,
+        payload: {
+          taskId: payload.taskId,
+          goal: payload.goal,
+          steps: mapped.steps,
+        },
+      },
+    };
+  }
+
+  private buildEnqueueToolPatch(
+    payload: ToolDispatcherEnqueueToolPayload,
+  ): Partial<ToolDispatcherBody> {
+    const isSameTask = payload.taskId === this.body?.activeTaskId;
+    const baseCounter = isSameTask ? (this.body?.activeStepCounter ?? 0) : 0;
+    const baseSeenKeys = isSameTask ? (this.body?.activeSeenIdempotentKeys ?? []) : [];
+    const activeLanguage =
+      payload.language?.trim() ||
+      (isSameTask ? this.body?.activeLanguage : undefined) ||
+      TOOL_DISPATCHER_DEFAULT_LANGUAGE;
+    const activeActionHash =
+      payload.actionHash?.trim() || (isSameTask ? (this.body?.activeActionHash ?? null) : null);
+    const activeGoalText =
+      payload.goal || (isSameTask ? (this.body?.activeGoalText ?? '') : '');
+    const activeStepAim =
+      payload.stepAim?.trim() || (isSameTask ? (this.body?.activeStepAim ?? null) : null);
+
+    const toolsByName = this.body?.toolsByName ?? {};
+    const desc = toolsByName[payload.tool];
+    const withinLimit = baseCounter < TOOL_DISPATCHER_MAX_FLOW_STEPS;
+    const dedupeKey =
+      desc?.dedupeInPlan === true ? buildActionDedupeKey(payload.tool, payload.args) : null;
+    const isDuplicate = Boolean(dedupeKey && baseSeenKeys.includes(dedupeKey));
+    const allowed = Boolean(desc) && withinLimit && !isDuplicate;
+
+    let nextCounter = baseCounter;
+    let nextSeenKeys = baseSeenKeys;
+    let plannerCommand: ToolDispatcherSignalCommand | null = null;
+    if (allowed && desc) {
+      nextCounter = baseCounter + 1;
+      nextSeenKeys = dedupeKey ? [...baseSeenKeys, dedupeKey] : baseSeenKeys;
+      const currentUrl = this.body?.navigationSession?.currentUrl ?? null;
+      const knownSearchEngineOrigins = this.body?.knownSearchEngineOrigins ?? [];
+      const step = mapActionToTaskStep({
+        taskId: payload.taskId,
+        stepNumber: nextCounter,
+        goal: activeGoalText,
+        stepAim: activeStepAim,
+        actionHash: activeActionHash,
+        action: { tool: payload.tool, args: payload.args },
+        desc,
+        currentUrl,
+        knownSearchEngineOrigins,
+      });
+      plannerCommand = {
+        signal: TaskPlannerSignalType.ENQUEUE,
+        payload: {
+          taskId: payload.taskId,
+          goal: activeGoalText,
+          step,
+        },
+      };
+    }
+
+    const cleared = this.buildClearedPendingSlotsPatch();
+    return {
+      ...cleared,
+      activeTaskId: payload.taskId,
+      activeLanguage,
+      activeActionHash,
+      activeGoalText,
+      activeStepAim,
+      activeStepCounter: nextCounter,
+      activeSeenIdempotentKeys: nextSeenKeys,
+      ...(isSameTask ? {} : { lastStepResult: null, activeConfirmation: null }),
+      ...(plannerCommand ? { pendingTaskPlannerCommand: plannerCommand } : {}),
+    };
+  }
+
+  private buildSealTaskPatch(
+    payload: ToolDispatcherSealTaskPayload,
+  ): Partial<ToolDispatcherBody> | null {
+    const isActiveTask = payload.taskId === this.body?.activeTaskId;
+    let patch: Partial<ToolDispatcherBody> | null = null;
+    if (isActiveTask) {
+      const stepCounter = this.body?.activeStepCounter ?? 0;
+      const cleared = this.buildClearedPendingSlotsPatch();
+      const timestamp = Date.now();
+      const goalText = payload.goal ?? this.body?.activeGoalText ?? '';
+      patch =
+        stepCounter === 0
+          ? {
+              ...cleared,
+              activeTaskId: null,
+              activeActionHash: null,
+              activeGoalText: null,
+              activeStepAim: null,
+              activeStepCounter: 0,
+              activeSeenIdempotentKeys: [],
+              lastStepResult: null,
+              activeConfirmation: null,
+              pendingTaskCompleted: {
+                taskId: payload.taskId,
+                goal: goalText,
+                status: 'empty',
+                results: [],
+                lastStepResult: null,
+                isPureNonVisualData: false,
+                timestamp,
+              },
+            }
+          : {
+              ...cleared,
+              pendingTaskPlannerCommand: {
+                signal: TaskPlannerSignalType.SEAL,
+                payload: { taskId: payload.taskId },
+              },
+            };
+    }
+    return patch;
+  }
+
+  private buildCancelConfirmationFields(
+    activeConf: ToolDispatcherConfirmationRequired,
+    reason: string,
+    timestamp: number,
+  ): Partial<ToolDispatcherBody> {
+    return {
+      activeConfirmation: null,
+      pendingStorageDispatch: {
+        event: TOOL_DISPATCHER_STORAGE_EVENTS.CONFIRMATION_REQUIRED,
+        value: {
+          cleared: true,
+          confirmationId: activeConf.confirmationId,
+          timestamp,
+        },
+      },
+      pendingConfirmationResolved: {
+        taskId: activeConf.taskId,
+        confirmationId: activeConf.confirmationId,
+        status: 'cancelled',
+        reason,
+        timestamp,
+      },
+    };
+  }
+
+  private buildCancelPatch(rawPayload: unknown): Partial<ToolDispatcherBody> {
+    const parsed = toolDispatcherCancelPayloadSchema.safeParse(rawPayload);
+    const reason = parsed.success ? (parsed.data?.reason ?? 'cancelled') : 'cancelled';
+    const keepPersistent = Boolean(parsed.success && parsed.data?.keepPersistent);
+    const activeTaskId = this.body?.activeTaskId ?? null;
+    const activeStorage = this.body?.activeStorageCall ?? null;
+    const activeDesc = activeStorage ? this.body?.toolsByName?.[activeStorage.tool] : undefined;
+    const preserveActiveWrite = Boolean(
+      keepPersistent && activeStorage && activeDesc?.persistOnCancel === true && activeTaskId,
+    );
+    const nextCancelledIds = preserveActiveWrite
+      ? (this.body?.cancelledCallIds ?? [])
+      : this.collectCancellableCallIds();
+    const activeConf = this.body?.activeConfirmation ?? null;
+    const timestamp = Date.now();
+    const cleared = this.buildClearedPendingSlotsPatch();
+    const confFields = activeConf
+      ? this.buildCancelConfirmationFields(activeConf, reason, timestamp)
+      : {};
+    const hasTaskInPlanner = Boolean(
+      this.body?.activeStepCounter ||
+        activeConf ||
+        activeStorage ||
+        this.body?.activeNavigationStep,
+    );
+    const clearOrphanTask =
+      !preserveActiveWrite && !hasTaskInPlanner
+        ? {
+            activeTaskId: null,
+            activeActionHash: null,
+            activeGoalText: null,
+            activeStepAim: null,
+            activeStepCounter: 0,
+            activeSeenIdempotentKeys: [],
+            lastStepResult: null,
+          }
+        : {};
+    const isCancellingSearch = this.body?.activeNavigationStep?.tool === 'search';
+    return {
+      ...cleared,
+      ...confFields,
+      ...clearOrphanTask,
+      ...(isCancellingSearch ? { awaitingSearchOriginCapture: false } : {}),
+      activeNavigationStep: null,
+      activeVisualCaptureCallId: null,
+      pendingNavigationCancel: { reason },
+      pendingTaskPlannerCommand: {
+        signal: TaskPlannerSignalType.CANCEL,
+        payload: {
+          ...(activeTaskId ? { taskId: activeTaskId } : {}),
+          reason,
+          keepPersistent: preserveActiveWrite,
+        },
+      },
+      cancelledCallIds: nextCancelledIds,
+      ...(preserveActiveWrite
+        ? { pendingStorageQueue: [] }
+        : { activeStorageCall: null, pendingStorageQueue: [] }),
+    };
+  }
+
+  private buildStorageCallFromStep(
+    taskId: string,
+    step: TaskStep,
+    desc: PublishedToolDescriptor | undefined,
+    sessionTabId: number | null | undefined,
+    timestamp: number,
+  ): ToolDispatcherStorageCall {
+    const domain = desc?.domain && desc.domain !== 'navigation' ? desc.domain : 'interaction-page';
+    const event = TOOL_DISPATCHER_DOMAIN_CALL_EVENT_MAP[domain];
+    const shouldInjectTab =
+      domain === 'interaction-page' &&
+      typeof step.args.tabId !== 'number' &&
+      typeof sessionTabId === 'number';
+    const resolvedArgs = shouldInjectTab ? { ...step.args, tabId: sessionTabId } : step.args;
+    return {
+      taskId,
+      callId: step.id,
+      stepId: step.id,
+      domain,
+      event,
+      tool: step.action,
+      args: resolvedArgs,
+      timestamp,
+    };
+  }
+
+  private buildExecuteBatchPatch(taskId: string, steps: TaskStep[]): Partial<ToolDispatcherBody> {
+    const toolsByName = this.body?.toolsByName ?? {};
+    const navStep = steps.find((step) => this.isNavigationDescriptor(toolsByName[step.action]));
     const sessionTabId = this.body?.navigationSession?.currentTabId;
+    const timestamp = Date.now();
     const storageDispatches: ToolDispatcherStorageCall[] = [];
     for (const step of steps) {
-      const desc = toolsByName[step.tool];
+      const desc = toolsByName[step.action];
       if (!this.isNavigationDescriptor(desc)) {
-        const domain =
-          desc?.domain && desc.domain !== 'navigation' ? desc.domain : 'interaction-page';
-        const event = TOOL_DISPATCHER_DOMAIN_CALL_EVENT_MAP[domain];
-        const resolvedArgs =
-          domain === 'interaction-page' &&
-          typeof step.args.tabId !== 'number' &&
-          typeof sessionTabId === 'number'
-            ? { ...step.args, tabId: sessionTabId }
-            : step.args;
-        storageDispatches.push({
-          callId: step.callId,
-          stepId: step.stepId,
-          domain,
-          event,
-          tool: step.tool,
-          args: resolvedArgs,
-          timestamp: Date.now(),
-        });
+        const call = this.buildStorageCallFromStep(taskId, step, desc, sessionTabId, timestamp);
+        storageDispatches.push(call);
       }
     }
     const activeStorage = this.body?.activeStorageCall ?? null;
@@ -538,15 +871,16 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
       activeTaskId: taskId,
       ...(navStep
         ? {
+            ...(navStep.action === 'search' ? { awaitingSearchOriginCapture: true } : {}),
             activeNavigationStep: {
               taskId,
-              stepId: navStep.stepId,
-              tool: navStep.tool,
+              stepId: navStep.id,
+              tool: navStep.action,
               args: navStep.args,
             },
             pendingNavigationExecute: {
-              requestId: navStep.stepId,
-              tool: navStep.tool as NavigationToolName,
+              requestId: navStep.id,
+              tool: navStep.action as NavigationToolName,
               args: navStep.args,
             },
           }
@@ -568,6 +902,212 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
           }
         : {}),
     };
+  }
+
+  private buildRecordResultCommand(params: {
+    taskId: string;
+    stepId: string;
+    action: string;
+    ok: boolean;
+    summary: string;
+    data: Record<string, unknown>;
+    hasPresentableOutput: boolean;
+  }): ToolDispatcherSignalCommand {
+    return {
+      signal: TaskPlannerSignalType.RECORD_RESULT,
+      payload: {
+        taskId: params.taskId,
+        stepId: params.stepId,
+        action: params.action,
+        ok: params.ok,
+        summary: params.summary,
+        data: params.data,
+        hasPresentableOutput: params.hasPresentableOutput,
+      },
+    };
+  }
+
+  private buildTaskPlannerConfirmationRequiredPatch(
+    required: TaskPlannerConfirmationRequired,
+  ): Partial<ToolDispatcherBody> | null {
+    const isActiveTask = Boolean(
+      this.body?.activeTaskId && required.taskId === this.body.activeTaskId,
+    );
+    let patch: Partial<ToolDispatcherBody> | null = null;
+    if (isActiveTask) {
+      const language = this.body?.activeLanguage || TOOL_DISPATCHER_DEFAULT_LANGUAGE;
+      const record = buildConfirmationRequiredRecord({
+        taskId: required.taskId,
+        confirmationId: required.confirmationId,
+        rawTitle: required.title,
+        rawSummary: required.summary,
+        goal: required.goal,
+        stepAim: this.body?.activeStepAim ?? null,
+        goalText: this.body?.activeGoalText ?? null,
+        language,
+        expiresAt: required.expiresAt,
+        timestamp: required.timestamp,
+      });
+      const cleared = this.buildClearedPendingSlotsPatch();
+      patch = {
+        ...cleared,
+        activeConfirmation: record,
+        pendingStorageDispatch: {
+          event: TOOL_DISPATCHER_STORAGE_EVENTS.CONFIRMATION_REQUIRED,
+          value: record as unknown as Record<string, unknown>,
+        },
+        pendingConfirmationRequired: record,
+      };
+    }
+    return patch;
+  }
+
+  private buildConfirmationDecisionPatch(
+    decision: ToolDispatcherConfirmationDecisionPayload,
+  ): Partial<ToolDispatcherBody> | null {
+    const activeConf = this.body?.activeConfirmation ?? null;
+    const matches = Boolean(
+      activeConf &&
+        activeConf.taskId === decision.taskId &&
+        activeConf.confirmationId === decision.confirmationId,
+    );
+    let patch: Partial<ToolDispatcherBody> | null = null;
+    if (matches) {
+      const timestamp = decision.timestamp ?? Date.now();
+      const cleared = this.buildClearedPendingSlotsPatch();
+      const plannerSignal = decision.approved
+        ? TaskPlannerSignalType.CONFIRM
+        : TaskPlannerSignalType.REJECT;
+      const plannerPayload: Record<string, unknown> = {
+        taskId: decision.taskId,
+        confirmationId: decision.confirmationId,
+        ...(!decision.approved && decision.reason ? { reason: decision.reason } : {}),
+      };
+      const resolvedStatus: ToolDispatcherConfirmationResolved['status'] = decision.approved
+        ? 'approved'
+        : 'rejected';
+      patch = {
+        ...cleared,
+        activeConfirmation: null,
+        pendingStorageDispatch: {
+          event: TOOL_DISPATCHER_STORAGE_EVENTS.CONFIRMATION_REQUIRED,
+          value: {
+            cleared: true,
+            confirmationId: decision.confirmationId,
+            timestamp,
+          },
+        },
+        pendingTaskPlannerCommand: {
+          signal: plannerSignal,
+          payload: plannerPayload,
+        },
+        pendingConfirmationResolved: {
+          taskId: decision.taskId,
+          confirmationId: decision.confirmationId,
+          status: resolvedStatus,
+          ...(decision.reason ? { reason: decision.reason } : {}),
+          timestamp,
+        },
+      };
+    }
+    return patch;
+  }
+
+  private buildTaskPlannerCompletedPatch(
+    completed: TaskPlannerCompleted,
+  ): Partial<ToolDispatcherBody> | null {
+    const isActiveTask = Boolean(
+      this.body?.activeTaskId && completed.taskId === this.body.activeTaskId,
+    );
+    let patch: Partial<ToolDispatcherBody> | null = null;
+    if (isActiveTask) {
+      const toolsByName = this.body?.toolsByName ?? {};
+      const lastStepResult = this.body?.lastStepResult ?? null;
+      const isPureNonVisualData = computeIsPureNonVisualData(completed.results, toolsByName);
+      const primaryDomain = resolvePrimaryDomain(lastStepResult, completed.results, toolsByName);
+      const cleared = this.buildClearedPendingSlotsPatch();
+      patch = {
+        ...cleared,
+        activeTaskId: null,
+        activeActionHash: null,
+        activeGoalText: null,
+        activeStepAim: null,
+        activeStepCounter: 0,
+        activeSeenIdempotentKeys: [],
+        lastStepResult: null,
+        activeConfirmation: null,
+        pendingTaskCompleted: {
+          taskId: completed.taskId,
+          goal: completed.goal,
+          status: completed.status,
+          results: completed.results,
+          lastStepResult,
+          isPureNonVisualData,
+          ...(primaryDomain ? { primaryDomain } : {}),
+          timestamp: completed.timestamp,
+        },
+      };
+    }
+    return patch;
+  }
+
+  private buildTaskPlannerCancelledPatch(
+    cancelled: TaskPlannerCancelled,
+  ): Partial<ToolDispatcherBody> | null {
+    const activeTaskId = this.body?.activeTaskId ?? null;
+    const activeConf = this.body?.activeConfirmation ?? null;
+    const matchesTask = Boolean(activeTaskId && cancelled.taskId === activeTaskId);
+    const matchesConf = Boolean(activeConf && cancelled.taskId === activeConf.taskId);
+    let patch: Partial<ToolDispatcherBody> | null = null;
+    if (matchesTask || matchesConf) {
+      const cleared = this.buildClearedPendingSlotsPatch();
+      const resolvedStatus: ToolDispatcherConfirmationResolved['status'] =
+        cancelled.reason === 'confirmation_timeout' ? 'expired' : 'cancelled';
+      const confCleanup = activeConf
+        ? {
+            activeConfirmation: null,
+            pendingStorageDispatch: {
+              event: TOOL_DISPATCHER_STORAGE_EVENTS.CONFIRMATION_REQUIRED,
+              value: {
+                cleared: true,
+                confirmationId: activeConf.confirmationId,
+                timestamp: cancelled.timestamp,
+              },
+            },
+            pendingConfirmationResolved: {
+              taskId: cancelled.taskId,
+              confirmationId: activeConf.confirmationId,
+              status: resolvedStatus,
+              ...(cancelled.reason ? { reason: cancelled.reason } : {}),
+              timestamp: cancelled.timestamp,
+            },
+          }
+        : {};
+      const clearTaskFields =
+        cancelled.retainedSteps.length === 0
+          ? {
+              activeTaskId: null,
+              activeActionHash: null,
+              activeGoalText: null,
+              activeStepAim: null,
+              activeStepCounter: 0,
+              activeSeenIdempotentKeys: [],
+              lastStepResult: null,
+            }
+          : {};
+      patch = {
+        ...cleared,
+        ...confCleanup,
+        ...clearTaskFields,
+        pendingTaskCancelled: {
+          taskId: cancelled.taskId,
+          ...(cancelled.reason ? { reason: cancelled.reason } : {}),
+          retainedStepsCount: cancelled.retainedSteps.length,
+          timestamp: cancelled.timestamp,
+        },
+      };
+    }
+    return patch;
   }
 
   private buildNavigationCompletedPatch(
@@ -597,6 +1137,7 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
     const url = typeof completed.data?.url === 'string' ? completed.data.url.trim() : undefined;
     const title = typeof completed.data?.title === 'string' ? completed.data.title.trim() : undefined;
     const cleared = this.buildClearedPendingSlotsPatch();
+    const timestamp = Date.now();
     let patch: Partial<ToolDispatcherBody>;
     if (imageDataUrl) {
       patch = {
@@ -607,7 +1148,7 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
           imageDataUrl,
           ...(url ? { url } : {}),
           ...(title ? { title } : {}),
-          timestamp: Date.now(),
+          timestamp,
         },
       };
     } else {
@@ -617,7 +1158,7 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
         pendingVisualCaptureFailed: {
           callId,
           message: 'Empty visual capture image.',
-          timestamp: Date.now(),
+          timestamp,
         },
       };
     }
@@ -629,47 +1170,36 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
     activeNav: NonNullable<ToolDispatcherBody['activeNavigationStep']>,
   ): Partial<ToolDispatcherBody> {
     const desc = this.body?.toolsByName?.[activeNav.tool];
+    const data = completed.data ?? {};
+    const isReadAnalysis = Boolean(desc?.readOnly);
+    const lastStepResult: ToolDispatcherStepResultSummary = {
+      tool: activeNav.tool,
+      args: activeNav.args,
+      result: data,
+      summary: completed.summary,
+      isReadAnalysis,
+      isNavigationAction: true,
+    };
+    const plannerCommand = this.buildRecordResultCommand({
+      taskId: activeNav.taskId,
+      stepId: activeNav.stepId,
+      action: activeNav.tool,
+      ok: true,
+      summary: completed.summary,
+      data,
+      hasPresentableOutput: isReadAnalysis,
+    });
+    const dataUrl = typeof data.url === 'string' ? data.url : undefined;
+    const candidateUrl = dataUrl || completed.session?.currentUrl;
+    const searchOriginPatch = this.buildSearchOriginCapturePatch(candidateUrl);
     const cleared = this.buildClearedPendingSlotsPatch();
     return {
       ...cleared,
+      ...searchOriginPatch,
       ...(completed.session ? { navigationSession: completed.session } : {}),
       activeNavigationStep: null,
-      pendingStepCompleted: {
-        taskId: activeNav.taskId,
-        callId: activeNav.stepId,
-        stepId: activeNav.stepId,
-        tool: activeNav.tool,
-        domain: desc?.domain ?? 'navigation',
-        args: activeNav.args,
-        ok: true,
-        summary: completed.summary,
-        data: completed.data ?? {},
-        readOnly: Boolean(desc?.readOnly),
-        isNavigationAction: true,
-        ...(completed.session ? { session: completed.session } : {}),
-        timestamp: Date.now(),
-      },
-    };
-  }
-
-  private buildCancelledNavStepPayload(
-    activeNav: NonNullable<ToolDispatcherBody['activeNavigationStep']>,
-    reason?: string,
-  ): ToolDispatcherStepCompleted {
-    const desc = this.body?.toolsByName?.[activeNav.tool];
-    return {
-      taskId: activeNav.taskId,
-      callId: activeNav.stepId,
-      stepId: activeNav.stepId,
-      tool: activeNav.tool,
-      domain: desc?.domain ?? 'navigation',
-      args: activeNav.args,
-      ok: false,
-      summary: reason ?? 'Navigation cancelled',
-      data: {},
-      readOnly: Boolean(desc?.readOnly),
-      isNavigationAction: true,
-      timestamp: Date.now(),
+      lastStepResult,
+      pendingTaskPlannerCommand: plannerCommand,
     };
   }
 
@@ -681,9 +1211,34 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
     let patch: Partial<ToolDispatcherBody> | null = null;
     if (activeCaptureId || activeNav) {
       const cleared = this.buildClearedPendingSlotsPatch();
-      const cancelledStep = activeNav
-        ? this.buildCancelledNavStepPayload(activeNav, cancelled.reason)
+      const timestamp = Date.now();
+      const navSummary = cancelled.reason ?? 'Navigation cancelled';
+      const navPlannerCommand = activeNav
+        ? this.buildRecordResultCommand({
+            taskId: activeNav.taskId,
+            stepId: activeNav.stepId,
+            action: activeNav.tool,
+            ok: false,
+            summary: navSummary,
+            data: {},
+            hasPresentableOutput: true,
+          })
         : null;
+      const navFields = activeNav
+        ? {
+            ...(activeNav.tool === 'search' ? { awaitingSearchOriginCapture: false } : {}),
+            activeNavigationStep: null,
+            lastStepResult: {
+              tool: activeNav.tool,
+              args: activeNav.args,
+              result: {},
+              summary: navSummary,
+              isReadAnalysis: true,
+              isNavigationAction: true,
+            },
+            ...(navPlannerCommand ? { pendingTaskPlannerCommand: navPlannerCommand } : {}),
+          }
+        : {};
       patch = {
         ...cleared,
         ...(activeCaptureId
@@ -691,17 +1246,12 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
               activeVisualCaptureCallId: null,
               pendingVisualCaptureFailed: {
                 callId: activeCaptureId,
-                message: cancelled.reason ?? 'Navigation cancelled',
-                timestamp: Date.now(),
+                message: navSummary,
+                timestamp,
               },
             }
           : {}),
-        ...(cancelledStep
-          ? {
-              activeNavigationStep: null,
-              pendingStepCompleted: cancelledStep,
-            }
-          : {}),
+        ...navFields,
       };
     }
     return patch;
@@ -711,6 +1261,7 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
     const activeCaptureId = this.body?.activeVisualCaptureCallId ?? null;
     const isCaptureFail = Boolean(activeCaptureId && failed.requestId === activeCaptureId);
     const cleared = this.buildClearedPendingSlotsPatch();
+    const timestamp = Date.now();
     let patch: Partial<ToolDispatcherBody>;
     if (isCaptureFail && activeCaptureId) {
       patch = {
@@ -719,7 +1270,7 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
         pendingVisualCaptureFailed: {
           callId: activeCaptureId,
           message: failed.message,
-          timestamp: Date.now(),
+          timestamp,
         },
       };
     } else {
@@ -734,24 +1285,29 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
     const cleared = this.buildClearedPendingSlotsPatch();
     let patch: Partial<ToolDispatcherBody>;
     if (isTurnNavFail && activeNav) {
-      const desc = this.body?.toolsByName?.[activeNav.tool];
+      const lastStepResult: ToolDispatcherStepResultSummary = {
+        tool: activeNav.tool,
+        args: activeNav.args,
+        result: {},
+        summary: failed.message,
+        isReadAnalysis: true,
+        isNavigationAction: true,
+      };
+      const plannerCommand = this.buildRecordResultCommand({
+        taskId: activeNav.taskId,
+        stepId: activeNav.stepId,
+        action: activeNav.tool,
+        ok: false,
+        summary: failed.message,
+        data: {},
+        hasPresentableOutput: true,
+      });
       patch = {
         ...cleared,
+        ...(activeNav.tool === 'search' ? { awaitingSearchOriginCapture: false } : {}),
         activeNavigationStep: null,
-        pendingStepCompleted: {
-          taskId: activeNav.taskId,
-          callId: activeNav.stepId,
-          stepId: activeNav.stepId,
-          tool: activeNav.tool,
-          domain: desc?.domain ?? 'navigation',
-          args: activeNav.args,
-          ok: false,
-          summary: failed.message,
-          data: {},
-          readOnly: Boolean(desc?.readOnly),
-          isNavigationAction: true,
-          timestamp: failed.timestamp,
-        },
+        lastStepResult,
+        pendingTaskPlannerCommand: plannerCommand,
       };
     } else {
       patch = {
@@ -783,16 +1339,18 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
       };
       const toolsByName = this.buildToolsByName(nextDomainTools);
       const cleared = this.buildClearedPendingSlotsPatch();
-      this.updateDisposition({
+      const timestamp = Date.now();
+      const patch: Partial<ToolDispatcherBody> = {
         ...cleared,
         domainTools: nextDomainTools,
         toolsByName,
         pendingToolsUpdated: {
           domainTools: nextDomainTools,
           toolsByName,
-          timestamp: Date.now(),
+          timestamp,
         },
-      });
+      };
+      this.updateDisposition(patch);
     }
   }
 
@@ -868,13 +1426,39 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
   ): Partial<ToolDispatcherBody> {
     const remainingQueue = [...(this.body?.pendingStorageQueue ?? [])];
     const nextCall = remainingQueue.shift() ?? null;
+    const belongsToActiveTask = activeCall.taskId === this.body?.activeTaskId;
     const desc = this.body?.toolsByName?.[activeCall.tool];
-    const taskId = this.body?.activeTaskId ?? '';
+    const isReadAnalysis = Boolean(desc?.readOnly) || !outcome.ok;
     const cleared = this.buildClearedPendingSlotsPatch();
+    let activeTaskFields: Partial<ToolDispatcherBody> = {};
+    if (belongsToActiveTask) {
+      const lastStepResult: ToolDispatcherStepResultSummary = {
+        tool: activeCall.tool,
+        args: activeCall.args,
+        result: outcome.data,
+        summary: outcome.summary,
+        isReadAnalysis,
+        isNavigationAction: false,
+      };
+      const plannerCommand = this.buildRecordResultCommand({
+        taskId: activeCall.taskId,
+        stepId: activeCall.stepId,
+        action: activeCall.tool,
+        ok: outcome.ok,
+        summary: outcome.summary,
+        data: outcome.data,
+        hasPresentableOutput: isReadAnalysis,
+      });
+      activeTaskFields = {
+        lastStepResult,
+        pendingTaskPlannerCommand: plannerCommand,
+      };
+    }
     return {
       ...cleared,
       activeStorageCall: nextCall,
       pendingStorageQueue: remainingQueue,
+      ...activeTaskFields,
       ...(nextCall
         ? {
             pendingStorageDispatch: {
@@ -888,27 +1472,13 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
             },
           }
         : {}),
-      pendingStepCompleted: {
-        taskId,
-        callId: activeCall.callId,
-        stepId: activeCall.stepId,
-        tool: activeCall.tool,
-        domain: activeCall.domain,
-        args: activeCall.args,
-        ok: outcome.ok,
-        summary: outcome.summary,
-        data: outcome.data,
-        readOnly: Boolean(desc?.readOnly),
-        isNavigationAction: false,
-        timestamp: Date.now(),
-      },
     };
   }
 
   private buildUserDataPageEvent(event: ToolDispatcherUserDataEvent): PageEvent {
     const session = this.body?.navigationSession;
-    const actionHash =
-      event.origin === 'assisted' ? (this.body?.activeTaskId || event.eventId) : event.eventId;
+    const assistedHash = this.body?.activeActionHash || this.body?.activeTaskId || event.eventId;
+    const actionHash = event.origin === 'assisted' ? assistedHash : event.eventId;
     return {
       eventId: event.eventId,
       eventType: 'storage',
@@ -951,10 +1521,11 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
     if (parsed.success) {
       const pageEvent = this.buildUserDataPageEvent(parsed.data);
       const cleared = this.buildClearedPendingSlotsPatch();
-      this.updateDisposition({
+      const patch: Partial<ToolDispatcherBody> = {
         ...cleared,
         pendingPageEvent: pageEvent,
-      });
+      };
+      this.updateDisposition(patch);
     }
   }
 
@@ -973,10 +1544,11 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
     const parsed = pageEventSchema.safeParse(signal?.value);
     if (parsed.success) {
       const cleared = this.buildClearedPendingSlotsPatch();
-      this.updateDisposition({
+      const patch: Partial<ToolDispatcherBody> = {
         ...cleared,
         pendingPageEvent: parsed.data,
-      });
+      };
+      this.updateDisposition(patch);
     }
   }
 
@@ -1018,12 +1590,11 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
   @onStorageChanged(TOOL_DISPATCHER_STORAGE_EVENTS.CONFIRMATION_RESPONSE)
   private onConfirmationResponse(signal: Signal): void {
     const parsed = toolDispatcherConfirmationResponseSchema.safeParse(signal?.value);
-    if (parsed.success) {
-      const cleared = this.buildClearedPendingSlotsPatch();
-      this.updateDisposition({
-        ...cleared,
-        pendingConfirmationResponse: parsed.data,
-      });
+    const patch = parsed.success
+      ? this.buildConfirmationDecisionPatch({ ...parsed.data, source: 'pip' })
+      : null;
+    if (patch) {
+      this.updateDisposition(patch);
     }
   }
 
@@ -1040,36 +1611,48 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
     this.pulse(CommunicationSignalType.SET, payload);
   }
 
-  @onDispositionPresent<NavigationExecutePayload>('pendingNavigationExecute')
-  private onPendingNavigationExecutePresent(payload: NavigationExecutePayload): void {
-    this.pulse(NavigationSignalType.EXECUTE, payload);
-  }
-
   @onDispositionPresent<NavigationCancelPayload>('pendingNavigationCancel')
   private onPendingNavigationCancelPresent(payload: NavigationCancelPayload): void {
     this.pulse(NavigationSignalType.CANCEL, payload);
   }
 
-  @onDispositionPresent<{ requestId?: string; timestamp: number }>('pendingNavigationGetSession')
-  private onPendingNavigationGetSessionPresent(payload: { requestId?: string }): void {
-    this.pulse(NavigationSignalType.GET_SESSION, {
-      ...(payload.requestId ? { requestId: payload.requestId } : {}),
-    });
+  @onDispositionPresent<NavigationExecutePayload>('pendingNavigationExecute')
+  private onPendingNavigationExecutePresent(payload: NavigationExecutePayload): void {
+    this.pulse(NavigationSignalType.EXECUTE, payload);
   }
 
-  @onDispositionPresent<SetSessionInput>('pendingNavigationSetSession')
-  private onPendingNavigationSetSessionPresent(payload: SetSessionInput): void {
-    this.pulse(NavigationSignalType.SET_SESSION, payload);
+  @onDispositionPresent<ToolDispatcherSignalCommand>('pendingTaskPlannerCommand')
+  private onPendingTaskPlannerCommandPresent(payload: ToolDispatcherSignalCommand): void {
+    this.pulse(payload.signal, payload.payload);
+  }
+
+  @onDispositionPresent<ToolDispatcherConfirmationResolved>('pendingConfirmationResolved')
+  private onPendingConfirmationResolvedPresent(
+    payload: ToolDispatcherConfirmationResolved,
+  ): void {
+    this.pulse(SignalType.CONFIRMATION_RESOLVED, payload);
+  }
+
+  @onDispositionPresent<ToolDispatcherTaskCancelled>('pendingTaskCancelled')
+  private onPendingTaskCancelledPresent(payload: ToolDispatcherTaskCancelled): void {
+    this.pulse(SignalType.TASK_CANCELLED, payload);
+  }
+
+  @onDispositionPresent<ToolDispatcherConfirmationRequired>('pendingConfirmationRequired')
+  private onPendingConfirmationRequiredPresent(
+    payload: ToolDispatcherConfirmationRequired,
+  ): void {
+    this.pulse(SignalType.CONFIRMATION_REQUIRED, payload);
+  }
+
+  @onDispositionPresent<ToolDispatcherTaskCompleted>('pendingTaskCompleted')
+  private onPendingTaskCompletedPresent(payload: ToolDispatcherTaskCompleted): void {
+    this.pulse(SignalType.TASK_COMPLETED, payload);
   }
 
   @onDispositionPresent<ToolDispatcherToolsUpdated>('pendingToolsUpdated')
   private onPendingToolsUpdatedPresent(payload: ToolDispatcherToolsUpdated): void {
     this.pulse(SignalType.TOOLS_UPDATED, payload);
-  }
-
-  @onDispositionPresent<ToolDispatcherStepCompleted>('pendingStepCompleted')
-  private onPendingStepCompletedPresent(payload: ToolDispatcherStepCompleted): void {
-    this.pulse(SignalType.STEP_COMPLETED, payload);
   }
 
   @onDispositionPresent<ToolDispatcherVisualCaptured>('pendingVisualCaptured')
@@ -1095,11 +1678,6 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
   @onDispositionPresent<NavigationSessionUpdatedResult>('pendingSessionUpdated')
   private onPendingSessionUpdatedPresent(payload: NavigationSessionUpdatedResult): void {
     this.pulse(SignalType.SESSION_UPDATED, payload);
-  }
-
-  @onDispositionPresent<ToolDispatcherConfirmationResponse>('pendingConfirmationResponse')
-  private onPendingConfirmationResponsePresent(payload: ToolDispatcherConfirmationResponse): void {
-    this.pulse(SignalType.CONFIRMATION_RESPONSE, payload);
   }
 
   @onDispositionPresent<ToolDispatcherFailed>('pendingFailed')

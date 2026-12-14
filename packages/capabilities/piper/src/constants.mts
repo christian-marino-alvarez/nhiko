@@ -61,13 +61,13 @@ export const DEFAULT_RATE = 1.0;
 export const DEFAULT_PITCH = 1.0;
 export const DEFAULT_VOLUME = 1.0;
 
-export const DEFAULT_VITS_NOISE_SCALE = 0.52;
+export const DEFAULT_VITS_NOISE_SCALE = 0.55;
 export const DEFAULT_VITS_LENGTH_SCALE = 1.11;
-export const DEFAULT_VITS_NOISE_W = 0.62;
+export const DEFAULT_VITS_NOISE_W = 0.66;
 
 /** Perfiles prosódicos adaptativos VITS [noiseScale, lengthScale, noiseW] por intención entonativa. */
-export const QUESTION_VITS_SCALES: readonly [number, number, number] = [0.5, 1.08, 0.68];
-export const NUMERIC_VITS_SCALES: readonly [number, number, number] = [0.5, 1.15, 0.58];
+export const QUESTION_VITS_SCALES: readonly [number, number, number] = [0.56, 1.08, 0.70];
+export const NUMERIC_VITS_SCALES: readonly [number, number, number] = [0.52, 1.15, 0.60];
 
 /** Pausas respiratorias prosódicas entre segmentos programados en AudioContext (segundos). */
 export const PROSODY_PAUSE_CLAUSE_SEC = 0.1;
@@ -287,13 +287,13 @@ export const NEURAL_VOICE_BY_SUBTAG: Readonly<
     onnxFile: 'nhiko-r.onnx',
     sampleRate: 22050,
     applyAllophoneMap: true,
-    noiseScale: 0.52,
+    noiseScale: 0.55,
     lengthScale: 1.11,
-    noiseW: 0.62,
+    noiseW: 0.66,
     shortPhonemeThreshold: 42,
-    shortNoiseScale: 0.52,
-    shortLengthScale: 1.16,
-    shortNoiseW: 0.60,
+    shortNoiseScale: 0.54,
+    shortLengthScale: 1.15,
+    shortNoiseW: 0.64,
   },
 } as const;
 

@@ -5,7 +5,7 @@ export type HearingLlmChunk = TranscriptDelta & {
   prompt?: string;
   responseConstraint?: Record<string, unknown>;
   systemInstruction?: string;
-  expectIntent?: boolean;
+  emitFields?: boolean;
 };
 
 export interface HearingLlmPromptTransformOptions {
@@ -92,7 +92,7 @@ export function createHearingLlmPromptTransform(
       accumulated: '',
       responseConstraint: options.resolveResponseConstraint(),
       systemInstruction: options.resolveContextualSystemInstruction(),
-      expectIntent: exploring,
+      emitFields: exploring,
     });
   };
 

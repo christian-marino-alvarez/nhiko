@@ -26,11 +26,11 @@ export const EXPLORE_STATUS_TEXT_BY_LANGUAGE: Record<
 } as const;
 
 export const INITIAL_SETUP_INTRO_SPEECH_BY_LANGUAGE: Record<SupportedLanguage, string> = {
-  es: 'Hola, soy Nhiko, tu asesor inmobiliario. Ahora mismo estoy cargando mi modelo en local dentro de tu navegador. Soy un asistente totalmente local y nunca comparto tu información con nadie, tu privacidad es mi máxima prioridad.',
-  en: 'Hi, I am Nhiko, your real-estate advisor. Right now I am loading my local model inside your browser. I work locally and never share your information with anyone; your privacy is my top priority.',
-  de: 'Hallo, ich bin Nhiko, dein Immobilienberater. Ich lade gerade mein lokales Modell direkt in deinem Browser. Ich arbeite vollständig lokal und teile deine Daten mit niemandem; deine Privatsphäre hat höchste Priorität.',
-  fr: 'Bonjour, je suis Nhiko, votre conseiller immobilier. Je charge actuellement mon modèle local directement dans votre navigateur. Je fonctionne localement et ne partage jamais vos informations ; votre vie privée est ma priorité absolue.',
-  ja: 'こんにちは、不動産アドバイザーのNhikoです。現在ブラウザ内でローカルモデルを読み込んでいます。完全にローカルで動作し、あなたの情報を外部と共有することは一切ありません。',
+  es: 'Hola, soy Nhiko. Dame un momentito que estoy terminando de dejarlo todo listo aquí en tu navegador para que tus datos no salgan de tu equipo.',
+  en: 'Hey, I am Nhiko. Give me just a moment while I finish getting everything ready right here in your browser so your data stays on your device.',
+  de: 'Hallo, ich bin Nhiko. Gib mir kurz einen Moment, ich mache hier direkt in deinem Browser alles fertig, damit deine Daten auf deinem Gerät bleiben.',
+  fr: 'Salut, je suis Nhiko. Laisse-moi juste un instant pour tout préparer ici dans ton navigateur afin que tes données restent sur ton appareil.',
+  ja: 'こんにちは、Nhikoです。あなたのデータが端末の外に出ないよう、ブラウザの中で準備を仕上げているので少しだけ待ってね。',
 } as const;
 
 export const AppAssistantAction = {
@@ -66,31 +66,31 @@ export const SETUP_STEP_DIRECTIVES: Record<
 > = {
   [AppAssistantAction.MODEL_READY]: {
     step: 'model',
-    goal: 'Without re-introducing yourself, warmly confirm in the active session language that local setup is complete inside the browser with full privacy and invite the user to click Continue to configure the microphone.',
+    goal: 'Without re-introducing yourself, confirm warmly in the active session language using relaxed first-person-singular colloquial speech and complete sentences that local setup inside the browser is ready and private, and invite the user to click Continue to set up their microphone.',
   },
   [AppAssistantAction.CONTINUE_STEP_2]: {
     step: 'mic',
-    goal: 'Guide the user into step 2 (microphone access) in the active session language: explain concisely why microphone access is required (so they can talk naturally in real time to search, filter, and navigate portals hands-free while browsing, with private local audio processing and without mentioning recording), reference the preselected default device from <context> if present, mention they can switch it in the selector, and invite them to click Allow Microphone.',
+    goal: 'Guide the user into step 2 (microphone access) in the active session language using relaxed first-person-singular colloquial speech and complete sentences: explain briefly why microphone permission is needed so they can talk with you naturally in real time while browsing, briefly reassure them in a complete everyday first-person clause that their audio stays strictly on their device (never mentioning recording), reference the preselected device from <context> if present, mention they can change it in the selector, and invite them warmly to click Allow Microphone.',
   },
   [AppAssistantAction.MIC_GRANTED]: {
     step: 'mic',
-    goal: 'Confirm warmly in the active session language that microphone permission is ready and invite the user to click Continue for a quick voice check that confirms the chosen microphone captures and transcribes their voice accurately.',
+    goal: 'Confirm warmly in the active session language using relaxed first-person-singular colloquial speech and complete sentences that the microphone is ready, and invite the user to click Continue for a quick voice check to make sure you hear and understand them clearly.',
   },
   [AppAssistantAction.CONTINUE_STEP_3]: {
     step: 'voice-check',
-    goal: 'Guide the user into step 3 (voice check) in the active session language: briefly explain why they are asked to pronounce the exact test phrase verbatim (to confirm in real time that the chosen microphone captures their voice clearly and that speech recognition transcribes their words accurately before starting), and ask them to read aloud the test phrase shown in <context> literally.',
+    goal: 'Guide the user into step 3 (voice check) in the active session language using relaxed first-person-singular colloquial speech and complete sentences: briefly explain that saying the exact test phrase verbatim lets you verify in real time that their chosen microphone picks up their voice cleanly and that their words transcribe accurately before starting, and ask them warmly to read aloud the test phrase shown in <context> literally.',
   },
   [AppAssistantAction.VOICE_VALIDATED]: {
     step: 'voice-check',
-    goal: 'Confirm warmly in the active session language that their voice was heard and transcribed clearly, and invite them to click Start Exploring to open the floating window.',
+    goal: 'Confirm warmly in the active session language using relaxed first-person-singular colloquial speech and complete sentences that you heard and understood them clearly, and invite them to click Start Exploring to open the floating window.',
   },
   [AppAssistantAction.MIC_ERROR]: {
     step: 'mic',
-    goal: 'Calmly remind the user in the active session language that microphone access is required so you can hear their voice instructions while browsing, and invite them to grant permission and click Retry Permission.',
+    goal: 'Reassure the user calmly in the active session language using relaxed first-person-singular colloquial speech and complete sentences that you need microphone permission to hear their voice while browsing, and invite them to allow access and click Retry Permission.',
   },
   [AppAssistantAction.MIC_CHANGED]: {
     step: 'mic',
-    goal: 'Confirm naturally in the active session language the selected microphone device from <context>; when micGranted is false, invite them to click Allow Microphone without mentioning recording.',
+    goal: 'Confirm naturally in the active session language using relaxed first-person-singular colloquial speech and complete sentences the microphone device selected in <context>; when micGranted is false, invite them warmly to click Allow Microphone without mentioning recording.',
   },
 } as const;
 

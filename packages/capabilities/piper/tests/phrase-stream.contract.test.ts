@@ -11,6 +11,7 @@ import {
   createPhraseTransformStream,
   resolveInterPhrasePauseSec,
   resolvePhraseVitsScales,
+  sanitizeForSpeech,
 } from '../src/phrase-stream.mjs';
 
 async function streamTokens(
@@ -221,10 +222,11 @@ test('resolveInterPhrasePauseSec uses calibrated v3 clause, sentence, and before
 });
 
 test('resolvePhraseVitsScales applies calibrated v3 lengthScales for questions, numeric phrases, and declarative text', () => {
-  const baseScales: readonly [number, number, number] = [0.52, 1.11, 0.62];
+  const baseScales: readonly [number, number, number] = [0.55, 1.11, 0.66];
 
   const questionScales = resolvePhraseVitsScales('¿Qué zona prefieres para buscar?', baseScales);
   assert.deepEqual(questionScales, QUESTION_VITS_SCALES);
+  assert.deepEqual(questionScales, [0.56, 1.08, 0.70]);
   assert.equal(questionScales[1], 1.08);
 
   const numericScales = resolvePhraseVitsScales(
@@ -232,6 +234,7 @@ test('resolvePhraseVitsScales applies calibrated v3 lengthScales for questions, 
     baseScales,
   );
   assert.deepEqual(numericScales, NUMERIC_VITS_SCALES);
+  assert.deepEqual(numericScales, [0.52, 1.15, 0.60]);
   assert.equal(numericScales[1], 1.15);
 
   const declarativeScales = resolvePhraseVitsScales(
@@ -239,4 +242,27 @@ test('resolvePhraseVitsScales applies calibrated v3 lengthScales for questions, 
     baseScales,
   );
   assert.deepEqual(declarativeScales, baseScales);
+});
+
+test('sanitizeForSpeech strips orphan opening ¡ without ! while preserving balanced ¡...!', () => {
+  assert.equal(
+    sanitizeForSpeech('¡Perfecto, ya tenemos acceso al micrófono.', 'es'),
+    'Perfecto, ya tenemos acceso al micrófono.',
+  );
+  assert.equal(
+    sanitizeForSpeech('¡Hola, qué tal?', 'es'),
+    'Hola, ¿qué tal?',
+  );
+  assert.equal(
+    sanitizeForSpeech('¡Qué tal?', 'es'),
+    '¿Qué tal?',
+  );
+  assert.equal(
+    sanitizeForSpeech('¡Hola! Ya tengo todo listo.', 'es', true),
+    '¡Hola! Ya tengo todo listo.',
+  );
+  assert.equal(
+    sanitizeForSpeech('¡Qué alegría verte por aquí! Ya tengo todo listo.', 'es'),
+    '¡Qué alegría verte por aquí! Ya tengo todo listo.',
+  );
 });

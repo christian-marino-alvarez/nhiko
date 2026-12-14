@@ -11,6 +11,7 @@ import { publishedToolDescriptorSchema } from '@nhiko/uca-tool-dispatcher/schema
 import {
   BRAIN_AIM_TRACE_STAGES,
   BRAIN_DEFAULT_LANGUAGE,
+  BRAIN_MAX_FLOW_STEPS,
   BRAIN_MAX_GOAL_ATTEMPTS,
 } from './constants.mjs';
 
@@ -45,13 +46,6 @@ export const brainTurnPayloadSchema = z.object({
   actionHash: z.string().min(1).optional(),
   actionHashExpiresAt: z.number().optional(),
   learnedMemories: z.string().optional(),
-  recalledMemoryIds: z.array(z.string()).optional(),
-  queryEmbedding: z
-    .object({
-      vector: z.array(z.number()).nullable(),
-      strategy: z.string(),
-    })
-    .optional(),
   timestamp: z.number(),
 });
 
@@ -63,36 +57,23 @@ export const brainCancelPayloadSchema = z
   })
   .optional();
 
-export const brainSetSyncPayloadSchema = z.object({
-  pendingAssistantInference: z.boolean(),
-  reason: z.string().optional(),
-});
-
-export const brainSyncUpdatedResultSchema = z.object({
-  sync: z.object({
-    pendingAssistantInference: z.boolean(),
-    reason: z.string().optional(),
-    updatedAt: z.number(),
-  }),
-  timestamp: z.number(),
-});
-
-export const brainGetSessionPayloadSchema = z
+export const brainResumePayloadSchema = z
   .object({
-    requestId: z.string().optional(),
+    reason: z.string().optional(),
+    timestamp: z.number().optional(),
   })
   .optional();
 
 export const brainMemorySyncedPayloadSchema = z.object({
   tier2Formatted: z.string().optional(),
   tier3Formatted: z.string().optional(),
-  recalledIds: z.array(z.string()).optional(),
   timestamp: z.number().optional(),
 });
 
 export const brainActionSchema = z.object({
   tool: z.string().min(1),
   args: z.record(z.string(), z.unknown()).default({}),
+  aim: z.string().min(1).optional(),
 });
 
 export const brainActiveGoalSchema = z.object({
@@ -124,10 +105,22 @@ export const brainCancelledResultSchema = navigationCancelledResultSchema.extend
   preemptedGoal: brainPreemptedGoalSchema.optional(),
 });
 
-export const brainPlannedActionsResponseSchema = z.union([
-  z.object({ actions: z.array(brainActionSchema) }),
-  brainActionSchema,
-]);
+export const brainPlannedActionItemSchema = z.object({
+  tool: z.string().min(1),
+  argsJson: z
+    .string()
+    .default('{}')
+    .describe('Valid JSON object string of arguments matching AuthorizedTOOLS schema for this tool.'),
+  aim: z
+    .string()
+    .min(1)
+    .optional()
+    .describe('Concrete sub-aim for this specific step in sessionLanguage.'),
+});
+
+export const brainPlanStreamResponseSchema = z.object({
+  actions: z.array(brainPlannedActionItemSchema).max(BRAIN_MAX_FLOW_STEPS).default([]),
+});
 
 export const brainCompletedResultSchema = z.object({
   callId: z.string().optional(),
@@ -373,7 +366,6 @@ export const brainBodySchema = z.object({
   ready: z.boolean().default(false),
   isSuspended: z.boolean().default(true),
   language: z.string().default(BRAIN_DEFAULT_LANGUAGE),
-  llmSessionReady: z.boolean().default(false),
   llmMode: z.enum(['idle', 'turn_plan', 'visual_event']).default('idle'),
   toolsByName: z.record(z.string(), publishedToolDescriptorSchema).default({}),
   navigationSession: navigationSessionDataSchema.nullable().default(null),
@@ -386,11 +378,13 @@ export const brainBodySchema = z.object({
   activeGoal: brainActiveGoalSchema.nullable().default(null),
   pausedGoal: brainActiveGoalSchema.nullable().default(null),
   pendingGoals: z.array(brainActiveGoalSchema).default([]),
-  activePersistentStepIds: z.array(z.string()).default([]),
+  streamedToolCount: z.number().int().nonnegative().default(0),
+  streamedActionsSummary: z.string().default(''),
+  streamedIdempotentKeys: z.array(z.string()).default([]),
+  turnSecurityDroppedCount: z.number().int().nonnegative().default(0),
+  activeTaskHasPersistentTool: z.boolean().default(false),
   lastStepResult: brainStepResultSummarySchema.nullable().default(null),
-  lastRequirements: z.record(z.string(), z.unknown()).nullable().default(null),
   learnedMemories: z.string().default(''),
-  recalledMemoryIds: z.array(z.string()).default([]),
   activeVisualFrame: frameWindowFrameReadySchema.nullable().default(null),
   queuedVisualFrame: frameWindowFrameReadySchema.nullable().default(null),
   lastVisualContext: brainVisualContextSchema.nullable().default(null),
@@ -403,7 +397,6 @@ export const brainBodySchema = z.object({
   pendingConfirmationRequired: brainConfirmationRequiredSchema.nullable().default(null),
   pendingConfirmationResolved: brainConfirmationResolvedSchema.nullable().default(null),
   pendingLlmCommand: brainSignalCommandSchema.nullable().default(null),
-  pendingTaskPlannerCommand: brainSignalCommandSchema.nullable().default(null),
   pendingToolCommand: brainSignalCommandSchema.nullable().default(null),
   pendingFrameWindowCommand: brainSignalCommandSchema.nullable().default(null),
   pendingCompletedResult: brainCompletedResultSchema.nullable().default(null),
@@ -414,7 +407,6 @@ export const brainBodySchema = z.object({
   pendingPageKnowledgeEvent: brainPageKnowledgeEventSchema.nullable().default(null),
   pendingPageChangedResult: navigationPageChangedResultSchema.nullable().default(null),
   pendingSessionUpdatedResult: navigationSessionUpdatedResultSchema.nullable().default(null),
-  pendingSyncUpdatedResult: brainSyncUpdatedResultSchema.nullable().default(null),
   pendingCancelledResult: brainCancelledResultSchema.nullable().default(null),
   pendingFailedResult: brainFailedResultSchema.nullable().default(null),
   activeActionHash: z.string().nullable().default(null),

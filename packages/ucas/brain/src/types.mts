@@ -15,18 +15,17 @@ import type {
   brainConfirmationResponseSchema,
   brainDialogEntrySchema,
   brainFailedResultSchema,
-  brainGetSessionPayloadSchema,
   brainMemorySyncedPayloadSchema,
   brainPageKnowledgeEventSchema,
   brainPageMemoryBandSchema,
   brainPageMemoryEntrySchema,
-  brainPlannedActionsResponseSchema,
+  brainPlannedActionItemSchema,
+  brainPlanStreamResponseSchema,
   brainPreemptedGoalSchema,
   brainPrePlanCaptureSchema,
-  brainSetSyncPayloadSchema,
+  brainResumePayloadSchema,
   brainSignalCommandSchema,
   brainStepResultSummarySchema,
-  brainSyncUpdatedResultSchema,
   brainTaskAimSchema,
   brainTaskLimitsSchema,
   brainTurnPayloadSchema,
@@ -38,9 +37,7 @@ import type {
 export type BrainDialogEntry = z.infer<typeof brainDialogEntrySchema>;
 export type BrainTurnPayload = z.infer<typeof brainTurnPayloadSchema>;
 export type BrainCancelPayload = z.infer<typeof brainCancelPayloadSchema>;
-export type BrainSetSyncPayload = z.infer<typeof brainSetSyncPayloadSchema>;
-export type BrainSyncUpdatedResult = z.infer<typeof brainSyncUpdatedResultSchema>;
-export type BrainGetSessionPayload = z.infer<typeof brainGetSessionPayloadSchema>;
+export type BrainResumePayload = z.infer<typeof brainResumePayloadSchema>;
 export type BrainMemorySyncedPayload = z.infer<typeof brainMemorySyncedPayloadSchema>;
 export type BrainAction = z.infer<typeof brainActionSchema>;
 export type BrainActiveGoal = z.infer<typeof brainActiveGoalSchema>;
@@ -50,7 +47,8 @@ export type BrainActionPendingResult = z.infer<typeof brainActionPendingResultSc
 export type BrainAimTraceEvent = z.infer<typeof brainAimTraceEventSchema>;
 export type BrainPreemptedGoal = z.infer<typeof brainPreemptedGoalSchema>;
 export type BrainCancelledResult = z.infer<typeof brainCancelledResultSchema>;
-export type BrainPlannedActionsResponse = z.infer<typeof brainPlannedActionsResponseSchema>;
+export type BrainPlannedActionItem = z.infer<typeof brainPlannedActionItemSchema>;
+export type BrainPlanStreamResponse = z.infer<typeof brainPlanStreamResponseSchema>;
 export type BrainCompletedResult = z.infer<typeof brainCompletedResultSchema>;
 export type BrainConfirmationRequired = z.infer<typeof brainConfirmationRequiredSchema>;
 export type BrainConfirmationResolved = z.infer<typeof brainConfirmationResolvedSchema>;

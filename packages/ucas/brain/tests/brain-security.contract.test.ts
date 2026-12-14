@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { LlmIntent, SignalType as LlmSignalType } from '@nhiko/uca-llm/constants';
 import { SignalType as FrameWindowSignalType } from '@nhiko/capability-frame-window/constants';
 import { SignalType as PrefrontalSignalType } from '@nhiko/uca-prefrontal/constants';
-import { SignalType as TaskPlannerSignalType } from '@nhiko/capability-task-planner/constants';
+import { CINGULATE_ANALYST_SYSTEM_PROMPT } from '@nhiko/uca-cingulate/constants';
 import { SignalType as ToolDispatcherSignalType } from '@nhiko/uca-tool-dispatcher/constants';
 import { fillAtPayloadSchema } from '../../../capabilities/interaction-page/src/schema.mjs';
 import { OffscreenAssistantUca } from '../../assistant/src/engine/offscreen.mjs';
@@ -18,6 +18,7 @@ import {
   BRAIN_PLAN_RULES,
   BRAIN_VISUAL_EVENT_PURPOSE,
   BRAIN_VISUAL_EVENT_RULES,
+  MAX_BRAIN_RECENT_DIALOGS,
   SignalType as BrainSignalType,
 } from '../src/constants.mjs';
 import { OffscreenBrainUca } from '../src/engine/offscreen.mjs';
@@ -34,11 +35,18 @@ import type {
 } from '../src/types.mjs';
 
 function emitSignal(
-  uca: { target?: EventTarget },
+  uca: { target?: EventTarget; registry?: Map<string, { updateDisposition?: (p: Record<string, unknown>) => void }> },
   property: string,
   value: unknown,
   source = 'test',
 ): void {
+  if (property === ToolDispatcherSignalType.TOOLS_UPDATED) {
+    const toolsByName = (value as { toolsByName?: Record<string, unknown> } | undefined)?.toolsByName;
+    const dispatcher = uca.registry?.get(source);
+    if (dispatcher?.updateDisposition && toolsByName) {
+      dispatcher.updateDisposition({ toolsByName });
+    }
+  }
   uca.target?.dispatchEvent(
     new CustomEvent(property, {
       detail: { source, property, value, timestamp: Date.now() },
@@ -82,17 +90,55 @@ function settlePrePlanCapture(
   return callId;
 }
 
+function emitPlanStream(
+  brain: OffscreenBrainUca,
+  actions: Array<{ tool: string; args?: Record<string, unknown>; aim?: string }>,
+): void {
+  const formatted = actions.map((item, index) => ({
+    key: 'actions',
+    index,
+    item: {
+      tool: item.tool,
+      argsJson: JSON.stringify(item.args ?? {}),
+      ...(item.aim ? { aim: item.aim } : {}),
+    },
+    timestamp: Date.now(),
+  }));
+  for (const chunk of formatted) {
+    emitSignal(brain, LlmSignalType.ITEM, chunk, 'offscreen-brain:offscreen-llm');
+  }
+  emitSignal(
+    brain,
+    LlmSignalType.FIELDS,
+    {
+      actions: formatted.map((chunk) => chunk.item),
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+}
+
 test('OffscreenBrainUca validates one-shot actionHash and never leaks it into LLM prompt', () => {
   const brain = new OffscreenBrainUca();
   brain.innervate();
 
   const capturedLlmPrompts: string[] = [];
-  let toolsPassedCount = -1;
-  listenSignal<{ prompt?: string; tools?: unknown[] }>(brain, LlmSignalType.INFER, (val) => {
+  let serializedToolsText = '';
+  listenSignal<{ prompt?: string; systemInstruction?: string }>(brain, LlmSignalType.INFER, (val) => {
     if (val?.prompt) {
       capturedLlmPrompts.push(val.prompt);
     }
-    toolsPassedCount = Array.isArray(val?.tools) ? val.tools.length : 0;
+    if (val?.systemInstruction) {
+      serializedToolsText = val.systemInstruction;
+    }
+  });
+  listenSignal<{ prompt?: string; systemInstruction?: string }>(brain, LlmSignalType.STREAM, (val) => {
+    if (val?.prompt) {
+      capturedLlmPrompts.push(val.prompt);
+    }
+    if (val?.systemInstruction) {
+      serializedToolsText = val.systemInstruction;
+    }
   });
 
   emitSignal(
@@ -132,7 +178,8 @@ test('OffscreenBrainUca validates one-shot actionHash and never leaks it into LL
   assert.equal(capturedLlmPrompts[0].includes(secretHash), false);
   assert.equal(capturedLlmPrompts[0].includes('actionHash'), false);
   assert.equal(capturedLlmPrompts[0].includes('Busca pisos en Madrid'), true);
-  assert.ok(toolsPassedCount >= 2);
+  assert.equal(serializedToolsText.includes('"name":"search"'), true);
+  assert.equal(serializedToolsText.includes('"name":"none"'), true);
   brain.denervate();
 });
 
@@ -140,9 +187,12 @@ test('OffscreenBrainUca drops tool calls when actionHash is expired or missing',
   const brain = new OffscreenBrainUca();
   brain.innervate();
 
-  let committedSteps = 0;
-  listenSignal(brain, TaskPlannerSignalType.COMMIT, () => {
-    committedSteps += 1;
+  let dispatchedOrEnqueued = 0;
+  listenSignal(brain, ToolDispatcherSignalType.ENQUEUE_TOOL, () => {
+    dispatchedOrEnqueued += 1;
+  });
+  listenSignal(brain, ToolDispatcherSignalType.DISPATCH_TASK, () => {
+    dispatchedOrEnqueued += 1;
   });
 
   emitSignal(
@@ -164,8 +214,7 @@ test('OffscreenBrainUca drops tool calls when actionHash is expired or missing',
   );
 
   const expiredAt = Date.now() - 10_000;
-  emitSignal(brain, BrainSignalType.SET_SYNC, {
-    pendingAssistantInference: false,
+  emitSignal(brain, BrainSignalType.RESUME, {
     reason: 'pip-opened',
   });
   emitSignal(brain, BrainSignalType.TURN, {
@@ -176,31 +225,28 @@ test('OffscreenBrainUca drops tool calls when actionHash is expired or missing',
     actionHashExpiresAt: expiredAt,
     timestamp: Date.now(),
   });
-  emitSignal(
-    brain,
-    LlmSignalType.RESPONSE,
-    { text: JSON.stringify({ tool: 'search', args: { query: 'pisos' } }) },
-    'offscreen-brain:offscreen-llm',
-  );
+  emitPlanStream(brain, [{ tool: 'search', args: { query: 'pisos' } }]);
 
-  assert.equal(committedSteps, 0);
+  assert.equal(dispatchedOrEnqueued, 0);
   brain.denervate();
 });
 
-test('OffscreenBrainUca derives requiresConfirmation declaratively from tool descriptors', () => {
+test('OffscreenBrainUca forwards streamed actions to ToolDispatcher which derives requiresConfirmation declaratively from tool descriptors', () => {
   const brain = new OffscreenBrainUca();
   brain.innervate();
 
-  const commits: Array<{
-    steps: Array<{
-      action: string;
-      requiresConfirmation?: boolean;
-      confirmationTitle?: string;
-      confirmationSummary?: string;
-    }>;
+  const enqueuedTools: Array<{
+    taskId: string;
+    goal: string;
+    tool: string;
+    args?: Record<string, unknown>;
   }> = [];
-  listenSignal<(typeof commits)[number]>(brain, TaskPlannerSignalType.COMMIT, (val) => {
-    commits.push(val);
+  const confirmationRequired: BrainConfirmationRequired[] = [];
+  listenSignal<(typeof enqueuedTools)[number]>(brain, ToolDispatcherSignalType.ENQUEUE_TOOL, (val) => {
+    enqueuedTools.push(val);
+  });
+  listenSignal<BrainConfirmationRequired>(brain, BrainSignalType.CONFIRMATION_REQUIRED, (val) => {
+    confirmationRequired.push(val);
   });
 
   emitSignal(
@@ -244,30 +290,22 @@ test('OffscreenBrainUca derives requiresConfirmation declaratively from tool des
     actionHashExpiresAt: Date.now() + 30_000,
     timestamp: Date.now(),
   });
-  emitSignal(
-    brain,
-    LlmSignalType.RESPONSE,
-    {
-      text: JSON.stringify({
-        actions: [
-          { tool: 'delete_user_data', args: { collection: 'requirements' } },
-          { tool: 'page.fill_at', args: { x: 400, y: 200, value: 'Madrid', submit: true } },
-          { tool: 'page.fill_at', args: { x: 400, y: 200, value: 'Madrid', submit: false } },
-          { tool: 'search', args: { query: 'pisos madrid' } },
-        ],
-      }),
-    },
-    'offscreen-brain:offscreen-llm',
-  );
+  emitPlanStream(brain, [
+    { tool: 'delete_user_data', args: { collection: 'requirements' } },
+    { tool: 'page.fill_at', args: { x: 400, y: 200, value: 'Madrid', submit: true } },
+    { tool: 'page.fill_at', args: { x: 400, y: 200, value: 'Madrid', submit: false } },
+    { tool: 'search', args: { query: 'pisos madrid' } },
+  ]);
 
-  assert.equal(commits.length, 1);
-  assert.equal(commits[0].steps[0].requiresConfirmation, true);
-  assert.equal(commits[0].steps[0].confirmationTitle, 'Borra mis datos y envía');
-  assert.equal(commits[0].steps[0].confirmationSummary, 'Borra mis datos y envía el formulario');
-  assert.equal(commits[0].steps[1].requiresConfirmation, true);
-  assert.equal(commits[0].steps[1].confirmationTitle, 'Borra mis datos y envía');
-  assert.equal(commits[0].steps[2].requiresConfirmation, undefined);
-  assert.equal(commits[0].steps[3].requiresConfirmation, undefined);
+  assert.equal(enqueuedTools.length, 4);
+  assert.equal(enqueuedTools[0].tool, 'delete_user_data');
+  assert.equal(enqueuedTools[1].tool, 'page.fill_at');
+  assert.equal(enqueuedTools[2].tool, 'page.fill_at');
+  assert.equal(enqueuedTools[3].tool, 'search');
+  assert.equal(confirmationRequired.length, 1);
+  assert.equal(confirmationRequired[0].title, 'Borra mis datos y envía');
+  assert.equal(confirmationRequired[0].summary, 'Borra mis datos y envía el formulario');
+  assert.equal(brain.body?.taskPhase, 'awaiting_confirmation');
   emitSignal(brain, BrainSignalType.CANCEL, { reason: 'test-cleanup' });
   brain.denervate();
 });
@@ -297,6 +335,7 @@ test('OffscreenBrainUca visual event pipeline captures screenshot, never leaks a
 
   listenSignal<{ callId: string }>(brain, ToolDispatcherSignalType.CAPTURE_VISIBLE, (val) => captures.push(val));
   listenSignal<{ prompt?: string; imageDataUrl?: string }>(brain, LlmSignalType.INFER, (val) => llmInfers.push(val));
+  listenSignal<{ prompt?: string; imageDataUrl?: string }>(brain, LlmSignalType.STREAM, (val) => llmInfers.push(val));
   listenSignal<{ purpose: string; summary: string; isReadAnalysis?: boolean; result: Record<string, unknown> }>(
     brain,
     BrainSignalType.COMPLETED,
@@ -304,8 +343,7 @@ test('OffscreenBrainUca visual event pipeline captures screenshot, never leaks a
   );
   listenSignal(brain, FrameWindowSignalType.INGEST, (val) => ingested.push(val));
 
-  emitSignal(brain, BrainSignalType.SET_SYNC, {
-    pendingAssistantInference: false,
+  emitSignal(brain, BrainSignalType.RESUME, {
     reason: 'pip-opened',
   });
 
@@ -394,13 +432,12 @@ test('OffscreenBrainUca visual event pipeline captures screenshot, never leaks a
 
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
+    LlmSignalType.FIELDS,
     {
-      text: JSON.stringify({
         targetDescription: 'Blue Apply filters button inside the search form',
         visualContext: 'Filtered apartment list showing 14 results in Madrid.',
         elements: [{ tag: 'a', text: 'Penthouse 320k', color: 'dark', x: 520, y: 420 }],
-      }),
+      timestamp: Date.now(),
     },
     'offscreen-brain:offscreen-llm',
   );
@@ -418,18 +455,21 @@ test('OffscreenBrainUca validates activeGoal visually and chains corrective retr
   const brain = new OffscreenBrainUca();
   brain.innervate();
 
-  const commits: Array<{ taskId: string; steps: Array<{ action: string; args: Record<string, unknown> }> }> = [];
+  const enqueues: Array<{ taskId: string; actionHash?: string; tool: string; args?: Record<string, unknown> }> = [];
+  const dispatches: Array<{ taskId: string; actionHash?: string; actions: Array<{ tool: string; args?: Record<string, unknown> }> }> = [];
   const registerActions: Array<{ actionHash: string; actionKey?: string }> = [];
   const captures: Array<{ callId: string }> = [];
   const llmInfers: Array<{ prompt?: string; imageDataUrl?: string }> = [];
   const completed: Array<{ purpose: string; summary: string; result: Record<string, unknown> }> = [];
 
-  listenSignal<(typeof commits)[number]>(brain, TaskPlannerSignalType.COMMIT, (v) => commits.push(v));
+  listenSignal<(typeof enqueues)[number]>(brain, ToolDispatcherSignalType.ENQUEUE_TOOL, (v) => enqueues.push(v));
+  listenSignal<(typeof dispatches)[number]>(brain, ToolDispatcherSignalType.DISPATCH_TASK, (v) => dispatches.push(v));
   listenSignal<(typeof registerActions)[number]>(brain, FrameWindowSignalType.REGISTER_ACTION, (v) =>
     registerActions.push(v),
   );
   listenSignal<(typeof captures)[number]>(brain, ToolDispatcherSignalType.CAPTURE_VISIBLE, (v) => captures.push(v));
   listenSignal<(typeof llmInfers)[number]>(brain, LlmSignalType.INFER, (v) => llmInfers.push(v));
+  listenSignal<(typeof llmInfers)[number]>(brain, LlmSignalType.STREAM, (v) => llmInfers.push(v));
   listenSignal<(typeof completed)[number]>(brain, BrainSignalType.COMPLETED, (v) => completed.push(v));
 
   emitSignal(
@@ -477,28 +517,25 @@ test('OffscreenBrainUca validates activeGoal visually and chains corrective retr
     timestamp: Date.now(),
   });
 
-  // Attempt 1 plan commit
-  emitSignal(
-    brain,
-    LlmSignalType.RESPONSE,
-    { text: JSON.stringify({ actions: [{ tool: 'page.scroll', args: { direction: 'down', amount: 450 } }] }) },
-    'offscreen-brain:offscreen-llm',
-  );
-  assert.equal(commits.length, 1);
+  // Attempt 1 plan stream -> enqueue-tool + seal-task
+  emitPlanStream(brain, [{ tool: 'page.scroll', args: { direction: 'down', amount: 450 } }]);
+  assert.equal(enqueues.length, 1);
   assert.equal(registerActions[0].actionHash, rootHash);
 
-  // TaskPlanner completes scroll without presentable text -> enters validating without premature brain.completed
+  // ToolDispatcher completes scroll without presentable text -> enters validating without premature brain.completed
   emitSignal(
     brain,
-    TaskPlannerSignalType.COMPLETED,
+    ToolDispatcherSignalType.TASK_COMPLETED,
     {
       taskId: 'turn_center_1',
       goal: 'Centra las imágenes del piso en pantalla',
       status: 'completed',
+      isPureNonVisualData: false,
+      primaryDomain: 'interaction-page',
       results: [{ stepId: 's1', action: 'page.scroll', ok: true, summary: 'Scrolled down', hasPresentableOutput: false }],
       timestamp: Date.now(),
     },
-    'offscreen-brain:offscreen-task-planner',
+    'offscreen-brain:offscreen-tool-dispatcher',
   );
   assert.equal(completed.length, 0);
 
@@ -557,39 +594,40 @@ test('OffscreenBrainUca validates activeGoal visually and chains corrective retr
   // LLM reports goal is still in_progress and proposes corrective micro-scroll
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
+    LlmSignalType.FIELDS,
     {
-      text: JSON.stringify({
         targetDescription: 'Viewport scrolled partway down',
         visualContext: 'Gallery images sit near the bottom edge of the viewport.',
         goalStatus: 'in_progress',
         nextActions: [{ tool: 'page.scroll', argsJson: JSON.stringify({ direction: 'down', amount: 220 }) }],
         elements: [{ tag: 'img', x: 500, y: 810 }],
-      }),
+      timestamp: Date.now(),
     },
     'offscreen-brain:offscreen-llm',
   );
 
-  // TaskPlanner.COMPLETED re-arms FrameWindow for validation; retry commit occurs under derived actionHash without premature brain.completed
-  assert.equal(commits.length, 2);
+  // TaskCompleted re-arms FrameWindow for validation; retry dispatches under derived actionHash without premature brain.completed
+  assert.equal(dispatches.length, 1);
   assert.equal(registerActions[1].actionHash, rootHash);
   assert.equal(registerActions[2].actionHash, `${rootHash}:try_2`);
-  assert.equal(commits[1].steps[0].args.amount, 220);
-  assert.equal(commits[1].steps[0].args.actionHash, `${rootHash}:try_2`);
+  assert.equal(dispatches[0].actionHash, `${rootHash}:try_2`);
+  assert.equal(dispatches[0].actions[0].args?.amount, 220);
   assert.equal(completed.length, 0);
 
   // Attempt 2 executes & validates -> achieved
   emitSignal(
     brain,
-    TaskPlannerSignalType.COMPLETED,
+    ToolDispatcherSignalType.TASK_COMPLETED,
     {
       taskId: 'turn_center_1_try_2',
       goal: 'Centra las imágenes del piso en pantalla',
       status: 'completed',
+      isPureNonVisualData: false,
+      primaryDomain: 'interaction-page',
       results: [{ stepId: 's2', action: 'page.scroll', ok: true, summary: 'Scrolled 220px', hasPresentableOutput: false }],
       timestamp: Date.now(),
     },
-    'offscreen-brain:offscreen-task-planner',
+    'offscreen-brain:offscreen-tool-dispatcher',
   );
 
   emitSignal(
@@ -627,15 +665,14 @@ test('OffscreenBrainUca validates activeGoal visually and chains corrective retr
 
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
+    LlmSignalType.FIELDS,
     {
-      text: JSON.stringify({
         targetDescription: 'Centered property gallery',
         visualContext: 'Las imágenes del piso están ahora perfectamente centradas en pantalla.',
         goalStatus: 'achieved',
         nextActions: [],
         elements: [{ tag: 'img', x: 500, y: 500 }],
-      }),
+      timestamp: Date.now(),
     },
     'offscreen-brain:offscreen-llm',
   );
@@ -700,23 +737,20 @@ test('OffscreenBrainUca triggers fallback capture validation when activeGoal clo
     actionHashExpiresAt: Date.now() + 30_000,
     timestamp: Date.now(),
   });
+  emitPlanStream(brain, [{ tool: 'page.scroll', args: { direction: 'down' } }]);
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
-    { text: JSON.stringify({ actions: [{ tool: 'page.scroll', args: { direction: 'down' } }] }) },
-    'offscreen-brain:offscreen-llm',
-  );
-  emitSignal(
-    brain,
-    TaskPlannerSignalType.COMPLETED,
+    ToolDispatcherSignalType.TASK_COMPLETED,
     {
       taskId: 'turn_empty_1',
       goal: 'Baja hasta ver el precio',
       status: 'completed',
+      isPureNonVisualData: false,
+      primaryDomain: 'interaction-page',
       results: [{ stepId: 's1', action: 'page.scroll', ok: true, summary: 'Scrolled', hasPresentableOutput: false }],
       timestamp: Date.now(),
     },
-    'offscreen-brain:offscreen-task-planner',
+    'offscreen-brain:offscreen-tool-dispatcher',
   );
 
   emitSignal(
@@ -758,6 +792,11 @@ test('OffscreenBrainUca pauses flow on barge-in without aborting in-flight visua
   );
   listenSignal(brain, BrainSignalType.COMPLETED, (v) => completed.push(v));
   listenSignal<{ prompt?: string }>(brain, LlmSignalType.INFER, (v) => {
+    if (v?.prompt) {
+      llmPrompts.push(v.prompt);
+    }
+  });
+  listenSignal<{ prompt?: string }>(brain, LlmSignalType.STREAM, (v) => {
     if (v?.prompt) {
       llmPrompts.push(v.prompt);
     }
@@ -808,23 +847,20 @@ test('OffscreenBrainUca pauses flow on barge-in without aborting in-flight visua
     actionHashExpiresAt: Date.now() + 30_000,
     timestamp: Date.now(),
   });
+  emitPlanStream(brain, [{ tool: 'page.scroll', args: { direction: 'down' } }]);
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
-    { text: JSON.stringify({ actions: [{ tool: 'page.scroll', args: { direction: 'down' } }] }) },
-    'offscreen-brain:offscreen-llm',
-  );
-  emitSignal(
-    brain,
-    TaskPlannerSignalType.COMPLETED,
+    ToolDispatcherSignalType.TASK_COMPLETED,
     {
       taskId: 'turn_pause_1',
       goal: 'Centra la galería de fotos',
       status: 'completed',
+      isPureNonVisualData: false,
+      primaryDomain: 'interaction-page',
       results: [{ stepId: 's1', action: 'page.scroll', ok: true, summary: 'Scrolled', hasPresentableOutput: false }],
       timestamp: Date.now(),
     },
-    'offscreen-brain:offscreen-task-planner',
+    'offscreen-brain:offscreen-tool-dispatcher',
   );
   emitSignal(
     brain,
@@ -884,15 +920,14 @@ test('OffscreenBrainUca pauses flow on barge-in without aborting in-flight visua
   // In-flight visual response completes silently (caches lastVisualContext without emitting brain.completed)
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
+    LlmSignalType.FIELDS,
     {
-      text: JSON.stringify({
         targetDescription: 'Listing gallery',
         visualContext: 'Se ve la galería ligeramente arriba tras el último scroll.',
         goalStatus: 'in_progress',
         nextActions: [{ tool: 'page.scroll', argsJson: JSON.stringify({ direction: 'up', amount: 150 }) }],
         elements: [{ tag: 'img', x: 500, y: 260 }],
-      }),
+      timestamp: Date.now(),
     },
     'offscreen-brain:offscreen-llm',
   );
@@ -922,6 +957,11 @@ test('OffscreenBrainUca forwards openTabs in prompt and cancels FrameWindow when
   const frameCancels: Array<{ reason?: string }> = [];
   const failedEvents: Array<{ message?: string }> = [];
   listenSignal<{ prompt?: string }>(brain, LlmSignalType.INFER, (v) => {
+    if (v?.prompt) {
+      llmPrompts.push(v.prompt);
+    }
+  });
+  listenSignal<{ prompt?: string }>(brain, LlmSignalType.STREAM, (v) => {
     if (v?.prompt) {
       llmPrompts.push(v.prompt);
     }
@@ -996,20 +1036,17 @@ test('OffscreenBrainUca forwards openTabs in prompt and cancels FrameWindow when
   assert.equal(serializedVisualSchema.includes('propertyNames'), false);
   assert.equal(serializedVisualSchema.includes('"additionalProperties":{}'), false);
 
-  emitSignal(
-    brain,
-    LlmSignalType.RESPONSE,
-    { text: JSON.stringify({ actions: [{ tool: 'focus_tab', args: { tabId: 42 } }] }) },
-    'offscreen-brain:offscreen-llm',
-  );
+  emitPlanStream(brain, [{ tool: 'focus_tab', args: { tabId: 42 } }]);
 
   emitSignal(
     brain,
-    TaskPlannerSignalType.COMPLETED,
+    ToolDispatcherSignalType.TASK_COMPLETED,
     {
       taskId: 'turn_open_tabs_1',
       goal: 'Vuelve a la pestaña de resultados',
       status: 'completed',
+      isPureNonVisualData: false,
+      primaryDomain: 'navigation',
       results: [
         {
           stepId: 'turn_open_tabs_1_step_1_focus_tab',
@@ -1021,7 +1058,7 @@ test('OffscreenBrainUca forwards openTabs in prompt and cancels FrameWindow when
       ],
       timestamp: Date.now(),
     },
-    'offscreen-brain:offscreen-task-planner',
+    'offscreen-brain:offscreen-tool-dispatcher',
   );
 
   assert.equal(failedEvents.length, 1);
@@ -1031,7 +1068,7 @@ test('OffscreenBrainUca forwards openTabs in prompt and cancels FrameWindow when
   brain.denervate();
 });
 
-test('OffscreenBrainUca fast-paths pure user-data plan in 0-LLM on TaskPlanner.COMPLETED and drops stray assisted storage events', () => {
+test('OffscreenBrainUca fast-paths pure user-data plan in 0-LLM on tool-dispatcher.task-completed and drops stray assisted storage events', () => {
   const brain = new OffscreenBrainUca();
   brain.innervate();
 
@@ -1058,6 +1095,7 @@ test('OffscreenBrainUca fast-paths pure user-data plan in 0-LLM on TaskPlanner.C
     captures.push(v),
   );
   listenSignal<(typeof llmInfers)[number]>(brain, LlmSignalType.INFER, (v) => llmInfers.push(v));
+  listenSignal<(typeof llmInfers)[number]>(brain, LlmSignalType.STREAM, (v) => llmInfers.push(v));
   listenSignal<(typeof completed)[number]>(brain, BrainSignalType.COMPLETED, (v) =>
     completed.push(v),
   );
@@ -1094,21 +1132,12 @@ test('OffscreenBrainUca fast-paths pure user-data plan in 0-LLM on TaskPlanner.C
     timestamp: Date.now(),
   });
 
-  emitSignal(
-    brain,
-    LlmSignalType.RESPONSE,
+  emitPlanStream(brain, [
     {
-      text: JSON.stringify({
-        actions: [
-          {
-            tool: 'save_user_data',
-            args: { collection: 'requirements', dataJson: JSON.stringify({ zones: ['Madrid'], maxPrice: 400000 }) },
-          },
-        ],
-      }),
+      tool: 'save_user_data',
+      args: { collection: 'requirements', dataJson: JSON.stringify({ zones: ['Madrid'], maxPrice: 400000 }) },
     },
-    'offscreen-brain:offscreen-llm',
-  );
+  ]);
 
   assert.equal(registerActions.length, 1);
   assert.equal(registerActions[0].actionHash, hash);
@@ -1116,30 +1145,21 @@ test('OffscreenBrainUca fast-paths pure user-data plan in 0-LLM on TaskPlanner.C
 
   emitSignal(
     brain,
-    ToolDispatcherSignalType.STEP_COMPLETED,
-    {
-      taskId: 'turn_ud_1',
-      stepId: 'turn_ud_1_step_1_save_user_data',
-      callId: 'turn_ud_1_step_1_save_user_data',
-      tool: 'save_user_data',
-      args: { collection: 'requirements' },
-      ok: true,
-      readOnly: false,
-      isNavigationAction: false,
-      summary: 'Saved to requirements.',
-      data: { ok: true, collection: 'requirements' },
-      timestamp: Date.now(),
-    },
-    'offscreen-brain:offscreen-tool-dispatcher',
-  );
-
-  emitSignal(
-    brain,
-    TaskPlannerSignalType.COMPLETED,
+    ToolDispatcherSignalType.TASK_COMPLETED,
     {
       taskId: 'turn_ud_1',
       goal: 'Guarda que busco piso en Madrid hasta 400k',
       status: 'completed',
+      isPureNonVisualData: true,
+      primaryDomain: 'user-data',
+      lastStepResult: {
+        tool: 'save_user_data',
+        args: { collection: 'requirements' },
+        result: { ok: true, collection: 'requirements' },
+        summary: 'Saved to requirements.',
+        isReadAnalysis: false,
+        isNavigationAction: false,
+      },
       results: [
         {
           stepId: 'turn_ud_1_step_1_save_user_data',
@@ -1151,7 +1171,7 @@ test('OffscreenBrainUca fast-paths pure user-data plan in 0-LLM on TaskPlanner.C
       ],
       timestamp: Date.now(),
     },
-    'offscreen-brain:offscreen-task-planner',
+    'offscreen-brain:offscreen-tool-dispatcher',
   );
 
   // Completed immediately in 0-LLM without waiting for FrameWindow or invoking a 2nd LLM inference
@@ -1221,13 +1241,15 @@ test('OffscreenBrainUca processes external user storage event through FrameWindo
   listenSignal<{ prompt?: string; imageDataUrl?: string }>(brain, LlmSignalType.INFER, (v) =>
     llmInfers.push(v),
   );
+  listenSignal<{ prompt?: string; imageDataUrl?: string }>(brain, LlmSignalType.STREAM, (v) =>
+    llmInfers.push(v),
+  );
   listenSignal<(typeof completed)[number]>(brain, BrainSignalType.COMPLETED, (v) =>
     completed.push(v),
   );
   listenSignal(brain, FrameWindowSignalType.INGEST, (v) => ingested.push(v));
 
-  emitSignal(brain, BrainSignalType.SET_SYNC, {
-    pendingAssistantInference: false,
+  emitSignal(brain, BrainSignalType.RESUME, {
     reason: 'pip-opened',
   });
 
@@ -1285,15 +1307,14 @@ test('OffscreenBrainUca processes external user storage event through FrameWindo
 
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
+    LlmSignalType.FIELDS,
     {
-      text: JSON.stringify({
         targetDescription: 'External update to requirements collection',
         visualContext: 'El usuario actualizó los requisitos directamente.',
         goalStatus: 'none',
         nextActions: [],
         elements: [],
-      }),
+      timestamp: Date.now(),
     },
     'offscreen-brain:offscreen-llm',
   );
@@ -1336,8 +1357,7 @@ test('OffscreenBrainUca ingests FrameWindow load PageEvent on tool-dispatcher.pa
     'offscreen-brain:offscreen-tool-dispatcher',
   );
 
-  emitSignal(brain, BrainSignalType.SET_SYNC, {
-    pendingAssistantInference: false,
+  emitSignal(brain, BrainSignalType.RESUME, {
     reason: 'pip-opened',
   });
 
@@ -1386,12 +1406,7 @@ test('OffscreenBrainUca ingests FrameWindow load PageEvent on tool-dispatcher.pa
     timestamp: Date.now(),
   });
   settlePrePlanCapture(brain);
-  emitSignal(
-    brain,
-    LlmSignalType.RESPONSE,
-    { text: JSON.stringify({ actions: [{ tool: 'open_tab', args: { url: 'https://listings.example/assisted' } }] }) },
-    'offscreen-brain:offscreen-llm',
-  );
+  emitPlanStream(brain, [{ tool: 'open_tab', args: { url: 'https://listings.example/assisted' } }]);
 
   const assistedTs = Date.now();
   emitSignal(
@@ -1440,11 +1455,12 @@ test('OffscreenBrainUca evaluates projected taskAim on origin user frames with s
 
   listenSignal<{ callId: string }>(brain, ToolDispatcherSignalType.CAPTURE_VISIBLE, (v) => captures.push(v));
   listenSignal<{ prompt?: string; imageDataUrl?: string }>(brain, LlmSignalType.INFER, (v) => llmInfers.push(v));
-  listenSignal<{ taskId: string }>(brain, TaskPlannerSignalType.COMMIT, (v) => commits.push(v));
+  listenSignal<{ prompt?: string; imageDataUrl?: string }>(brain, LlmSignalType.STREAM, (v) => llmInfers.push(v));
+  listenSignal<{ taskId: string }>(brain, ToolDispatcherSignalType.DISPATCH_TASK, (v) => commits.push(v));
+  listenSignal<{ taskId: string }>(brain, ToolDispatcherSignalType.ENQUEUE_TOOL, (v) => commits.push(v));
   listenSignal<(typeof completed)[number]>(brain, BrainSignalType.COMPLETED, (v) => completed.push(v));
 
-  emitSignal(brain, BrainSignalType.SET_SYNC, {
-    pendingAssistantInference: false,
+  emitSignal(brain, BrainSignalType.RESUME, {
     reason: 'pip-opened',
   });
 
@@ -1565,15 +1581,14 @@ test('OffscreenBrainUca evaluates projected taskAim on origin user frames with s
   // Even if LLM emits non-empty nextActions on origin === 'user', Brain must NEVER commit retries
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
+    LlmSignalType.FIELDS,
     {
-      text: JSON.stringify({
         targetDescription: 'Manual scroll midpoint on listing page',
         visualContext: 'Todavía no aparece el bloque de eficiencia energética; scroll al 50%.',
         goalStatus: 'in_progress',
         nextActions: [{ tool: 'page.scroll', argsJson: JSON.stringify({ direction: 'down' }) }],
         elements: [],
-      }),
+      timestamp: Date.now(),
     },
     'offscreen-brain:offscreen-llm',
   );
@@ -1604,12 +1619,14 @@ test('OffscreenBrainUca honors turn.limits.maxAttempts override and injects scro
   const llmInfers: Array<{ prompt?: string; imageDataUrl?: string }> = [];
   const completed: Array<{ purpose: string; result: Record<string, unknown> }> = [];
 
-  listenSignal<{ taskId: string }>(brain, TaskPlannerSignalType.COMMIT, (v) => commits.push(v));
+  listenSignal<{ taskId: string }>(brain, ToolDispatcherSignalType.DISPATCH_TASK, (v) => commits.push(v));
+  listenSignal<{ taskId: string }>(brain, ToolDispatcherSignalType.ENQUEUE_TOOL, (v) => commits.push(v));
   listenSignal<{ actionHash: string; origin: string }>(brain, FrameWindowSignalType.REGISTER_ACTION, (v) =>
     registerActions.push(v),
   );
   listenSignal<{ callId: string }>(brain, ToolDispatcherSignalType.CAPTURE_VISIBLE, (v) => captures.push(v));
   listenSignal<{ prompt?: string; imageDataUrl?: string }>(brain, LlmSignalType.INFER, (v) => llmInfers.push(v));
+  listenSignal<{ prompt?: string; imageDataUrl?: string }>(brain, LlmSignalType.STREAM, (v) => llmInfers.push(v));
   listenSignal<(typeof completed)[number]>(brain, BrainSignalType.COMPLETED, (v) => completed.push(v));
 
   emitSignal(
@@ -1676,25 +1693,22 @@ test('OffscreenBrainUca honors turn.limits.maxAttempts override and injects scro
   assert.ok(llmInfers[0].prompt?.includes('"maxAttempts": 2'));
   assert.ok(llmInfers[0].prompt?.includes('Localizar bloque de comentarios'));
 
-  emitSignal(
-    brain,
-    LlmSignalType.RESPONSE,
-    { text: JSON.stringify({ actions: [{ tool: 'page.scroll', args: { direction: 'down' } }] }) },
-    'offscreen-brain:offscreen-llm',
-  );
+  emitPlanStream(brain, [{ tool: 'page.scroll', args: { direction: 'down' } }]);
   assert.equal(commits.length, 1);
 
   emitSignal(
     brain,
-    TaskPlannerSignalType.COMPLETED,
+    ToolDispatcherSignalType.TASK_COMPLETED,
     {
       taskId: 'turn_limits_1',
       goal: 'Localizar bloque de comentarios',
       status: 'completed',
+      isPureNonVisualData: false,
+      primaryDomain: 'interaction-page',
       results: [{ stepId: 's1', action: 'page.scroll', ok: true, summary: 'Scrolled down', hasPresentableOutput: false }],
       timestamp: Date.now(),
     },
-    'offscreen-brain:offscreen-task-planner',
+    'offscreen-brain:offscreen-tool-dispatcher',
   );
 
   emitSignal(
@@ -1745,15 +1759,14 @@ test('OffscreenBrainUca honors turn.limits.maxAttempts override and injects scro
   // Attempt 1 < maxAttempts (2): retry commits under :try_2
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
+    LlmSignalType.FIELDS,
     {
-      text: JSON.stringify({
         targetDescription: 'Mid-page scroll',
         visualContext: 'A mitad de página, todavía sin comentarios.',
         goalStatus: 'in_progress',
         nextActions: [{ tool: 'page.scroll', argsJson: JSON.stringify({ direction: 'down' }) }],
         elements: [],
-      }),
+      timestamp: Date.now(),
     },
     'offscreen-brain:offscreen-llm',
   );
@@ -1763,15 +1776,17 @@ test('OffscreenBrainUca honors turn.limits.maxAttempts override and injects scro
 
   emitSignal(
     brain,
-    TaskPlannerSignalType.COMPLETED,
+    ToolDispatcherSignalType.TASK_COMPLETED,
     {
       taskId: 'turn_limits_1_retry_2',
       goal: 'Localizar bloque de comentarios',
       status: 'completed',
+      isPureNonVisualData: false,
+      primaryDomain: 'interaction-page',
       results: [{ stepId: 's2', action: 'page.scroll', ok: true, summary: 'Scrolled to bottom', hasPresentableOutput: false }],
       timestamp: Date.now(),
     },
-    'offscreen-brain:offscreen-task-planner',
+    'offscreen-brain:offscreen-tool-dispatcher',
   );
 
   emitSignal(
@@ -1827,15 +1842,14 @@ test('OffscreenBrainUca honors turn.limits.maxAttempts override and injects scro
   // Attempt 2 === maxAttempts (2): even if nextActions were returned, Brain MUST NOT commit attempt 3
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
+    LlmSignalType.FIELDS,
     {
-      text: JSON.stringify({
         targetDescription: 'Bottom of page reached',
         visualContext: 'Final de la página alcanzado sin bloque de comentarios.',
         goalStatus: 'blocked',
         nextActions: [{ tool: 'page.scroll', argsJson: JSON.stringify({ direction: 'down' }) }],
         elements: [],
-      }),
+      timestamp: Date.now(),
     },
     'offscreen-brain:offscreen-llm',
   );
@@ -1902,7 +1916,6 @@ test('OffscreenAssistantUca syncCatalog projects taskAim, taskLimits, and contex
   });
 
   assert.equal(brain.body?.ready, true);
-  assert.equal(brain.body?.llmSessionReady, true);
   assert.ok(brain.body?.toolsByName?.search);
   assert.equal(brain.body?.navigationSession?.currentTabId, 77);
 
@@ -1936,7 +1949,6 @@ test('OffscreenAssistantUca syncCatalog projects taskAim, taskLimits, and contex
   assert.ok(typeof brain.body?.context === 'string' && brain.body.context.length > 0);
   // Existing BrainBody fields must be preserved across syncCatalog()
   assert.equal(brain.body?.ready, true);
-  assert.equal(brain.body?.llmSessionReady, true);
   assert.ok(brain.body?.toolsByName?.search);
   assert.equal(brain.body?.navigationSession?.currentTabId, 77);
 
@@ -1954,7 +1966,6 @@ test('OffscreenAssistantUca syncCatalog projects taskAim, taskLimits, and contex
   assert.equal(brain.body?.taskAim, null);
   assert.equal(brain.body?.taskLimits, null);
   assert.equal(brain.body?.ready, true);
-  assert.equal(brain.body?.llmSessionReady, true);
   assert.ok(brain.body?.toolsByName?.search);
   assert.equal(brain.body?.navigationSession?.currentTabId, 77);
 
@@ -1969,9 +1980,9 @@ test('OffscreenBrainUca drives capture-visible via @onDispositionPresent(activeV
   const llmInfers: Array<{ prompt?: string; imageDataUrl?: string }> = [];
   listenSignal<{ callId: string }>(brain, ToolDispatcherSignalType.CAPTURE_VISIBLE, (v) => captures.push(v));
   listenSignal<{ prompt?: string; imageDataUrl?: string }>(brain, LlmSignalType.INFER, (v) => llmInfers.push(v));
+  listenSignal<{ prompt?: string; imageDataUrl?: string }>(brain, LlmSignalType.STREAM, (v) => llmInfers.push(v));
 
-  emitSignal(brain, BrainSignalType.SET_SYNC, {
-    pendingAssistantInference: false,
+  emitSignal(brain, BrainSignalType.RESUME, {
     reason: 'pip-opened',
   });
 
@@ -2064,15 +2075,14 @@ test('OffscreenBrainUca drives capture-visible via @onDispositionPresent(activeV
   // Complete the visual inference so Brain returns to idle
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
+    LlmSignalType.FIELDS,
     {
-      text: JSON.stringify({
         targetDescription: 'Clicked button',
         visualContext: 'Botón pulsado.',
         goalStatus: 'none',
         nextActions: [],
         elements: [],
-      }),
+      timestamp: Date.now(),
     },
     'offscreen-brain:offscreen-llm',
   );
@@ -2142,7 +2152,7 @@ test('OffscreenBrainUca drives capture-visible via @onDispositionPresent(activeV
   brain.denervate();
 });
 
-test('OffscreenBrainUca orders FrameWindow.REGISTER_ACTION before TaskPlanner.COMMIT via @onDispositionPresent(activeGoal) and skips re-arm when frame is in flight', () => {
+test('OffscreenBrainUca orders FrameWindow.REGISTER_ACTION before ToolDispatcher.ENQUEUE_TOOL via @onDispositionPresent(activeGoal) and skips re-arm when frame is in flight', () => {
   const brain = new OffscreenBrainUca();
   brain.innervate();
 
@@ -2152,8 +2162,8 @@ test('OffscreenBrainUca orders FrameWindow.REGISTER_ACTION before TaskPlanner.CO
     orderedSignals.push(FrameWindowSignalType.REGISTER_ACTION);
     registerActions.push(v);
   });
-  listenSignal(brain, TaskPlannerSignalType.COMMIT, () => {
-    orderedSignals.push(TaskPlannerSignalType.COMMIT);
+  listenSignal(brain, ToolDispatcherSignalType.ENQUEUE_TOOL, () => {
+    orderedSignals.push(ToolDispatcherSignalType.ENQUEUE_TOOL);
   });
 
   emitSignal(
@@ -2207,29 +2217,29 @@ test('OffscreenBrainUca orders FrameWindow.REGISTER_ACTION before TaskPlanner.CO
     timestamp: Date.now(),
   });
   settlePrePlanCapture(brain);
-  emitSignal(
-    brain,
-    LlmSignalType.RESPONSE,
-    { text: JSON.stringify({ actions: [{ tool: 'page.click_at', args: { x: 200, y: 300 } }] }) },
-    'offscreen-brain:offscreen-llm',
-  );
+  emitPlanStream(brain, [{ tool: 'page.click_at', args: { x: 200, y: 300 } }]);
 
-  assert.deepEqual(orderedSignals, [FrameWindowSignalType.REGISTER_ACTION, TaskPlannerSignalType.COMMIT]);
+  assert.deepEqual(orderedSignals, [
+    FrameWindowSignalType.REGISTER_ACTION,
+    ToolDispatcherSignalType.ENQUEUE_TOOL,
+  ]);
   assert.equal(registerActions[0].actionHash, hashA);
   assert.equal(registerActions[0].tabId, undefined);
   assert.equal(brain.body?.pendingFrameWindowCommand, null);
 
   emitSignal(
     brain,
-    TaskPlannerSignalType.COMPLETED,
+    ToolDispatcherSignalType.TASK_COMPLETED,
     {
       taskId: 'turn_order_A',
       goal: 'Pulsa el botón',
       status: 'completed',
+      isPureNonVisualData: false,
+      primaryDomain: 'interaction-page',
       results: [{ stepId: 's1', action: 'page.click_at', ok: true, summary: 'Clicked', hasPresentableOutput: false }],
       timestamp: Date.now(),
     },
-    'offscreen-brain:offscreen-task-planner',
+    'offscreen-brain:offscreen-tool-dispatcher',
   );
 
   assert.equal(registerActions.length, 2);
@@ -2251,12 +2261,7 @@ test('OffscreenBrainUca orders FrameWindow.REGISTER_ACTION before TaskPlanner.CO
     timestamp: Date.now(),
   });
   settlePrePlanCapture(brain);
-  emitSignal(
-    brain,
-    LlmSignalType.RESPONSE,
-    { text: JSON.stringify({ actions: [{ tool: 'page.click_at', args: { x: 210, y: 310 } }] }) },
-    'offscreen-brain:offscreen-llm',
-  );
+  emitPlanStream(brain, [{ tool: 'page.click_at', args: { x: 210, y: 310 } }]);
 
   assert.equal(registerActions.length, countBeforeB + 1);
 
@@ -2301,15 +2306,17 @@ test('OffscreenBrainUca orders FrameWindow.REGISTER_ACTION before TaskPlanner.CO
 
   emitSignal(
     brain,
-    TaskPlannerSignalType.COMPLETED,
+    ToolDispatcherSignalType.TASK_COMPLETED,
     {
       taskId: 'turn_order_B',
       goal: 'Pulsa el botón otra vez',
       status: 'completed',
+      isPureNonVisualData: false,
+      primaryDomain: 'interaction-page',
       results: [{ stepId: 's2', action: 'page.click_at', ok: true, summary: 'Clicked', hasPresentableOutput: false }],
       timestamp: Date.now(),
     },
-    'offscreen-brain:offscreen-task-planner',
+    'offscreen-brain:offscreen-tool-dispatcher',
   );
 
   // Must NOT re-arm REGISTER_ACTION while activeVisualFrame is in flight
@@ -2323,62 +2330,57 @@ test('OffscreenBrainUca clears all transient pending slots across sibling handle
   const brain = new OffscreenBrainUca();
   brain.innervate();
 
-  const getSessions: Array<{ requestId?: string }> = [];
-  const syncUpdated: unknown[] = [];
   const sessionUpdated: unknown[] = [];
-  listenSignal<{ requestId?: string }>(brain, ToolDispatcherSignalType.GET_SESSION, (v) => getSessions.push(v));
-  listenSignal(brain, BrainSignalType.SYNC_UPDATED, (v) => syncUpdated.push(v));
+  const pageChanged: unknown[] = [];
   listenSignal(brain, BrainSignalType.SESSION_UPDATED, (v) => sessionUpdated.push(v));
+  listenSignal(brain, BrainSignalType.PAGE_CHANGED, (v) => pageChanged.push(v));
 
-  // Identical payload brain.get-session -> session-updated -> brain.get-session must emit GET_SESSION twice
-  emitSignal(brain, BrainSignalType.GET_SESSION, { requestId: 'req_same' });
-  assert.equal(getSessions.length, 1);
-  assert.equal(brain.body?.pendingToolCommand, null);
+  const sessionSnapshot = {
+    currentWindowId: 1,
+    currentTabId: 99,
+    currentUrl: 'https://listings.example/p/99',
+    currentTitle: 'Listing 99',
+    isCurrentTabVisible: true,
+    openTabs: [],
+    history: [],
+    updatedAt: 1700000000000,
+  };
+
+  // Identical payload ToolDispatcherSignalType.SESSION_UPDATED cleared by sibling handler must emit SESSION_UPDATED twice (not suppressed by isValueEqual)
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.SESSION_UPDATED,
+    { session: sessionSnapshot, timestamp: 1700000000000 },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+  assert.equal(sessionUpdated.length, 1);
+
+  emitSignal(brain, BrainSignalType.RESUME, {
+    reason: 'pip-opened',
+  });
+  assert.equal(sessionUpdated.length, 1);
+  assert.equal(pageChanged.length, 0);
+  assert.equal(brain.body?.isSuspended, false);
+  assert.equal(brain.body?.pendingSessionUpdatedResult, null);
+  assert.equal(brain.body?.pendingPageChangedResult, null);
 
   emitSignal(
     brain,
     ToolDispatcherSignalType.SESSION_UPDATED,
-    {
-      session: {
-        currentWindowId: 1,
-        currentTabId: 99,
-        currentUrl: 'https://listings.example/p/99',
-        currentTitle: 'Listing 99',
-        isCurrentTabVisible: true,
-        openTabs: [],
-        history: [],
-        updatedAt: Date.now(),
-      },
-      timestamp: Date.now(),
-    },
+    { session: sessionSnapshot, timestamp: 1700000000000 },
     'offscreen-brain:offscreen-tool-dispatcher',
   );
-  assert.ok(sessionUpdated.length >= 1);
-  assert.equal(brain.body?.pendingToolCommand, null);
+  assert.equal(sessionUpdated.length, 2);
 
-  emitSignal(brain, BrainSignalType.GET_SESSION, { requestId: 'req_same' });
-  assert.equal(getSessions.length, 2);
-
-  // Unrelated sibling handlers (brain.set-sync, brain.memory-synced) must clear pending slots and never resurrect prior commands/results
-  const sessionCountBeforeSync = sessionUpdated.length;
-  emitSignal(brain, BrainSignalType.SET_SYNC, {
-    pendingAssistantInference: false,
-    reason: 'pip-opened',
-  });
-  assert.equal(syncUpdated.length, 1);
-  assert.equal(getSessions.length, 2);
-  assert.equal(sessionUpdated.length, sessionCountBeforeSync);
-  assert.equal(brain.body?.pendingToolCommand, null);
-  assert.equal(brain.body?.pendingSessionUpdatedResult, null);
-
+  // Unrelated sibling handler (brain.memory-synced) must clear pending slots and never resurrect prior results
   emitSignal(brain, BrainSignalType.MEMORY_SYNCED, {
     tier2Formatted: 'User prefers central neighborhoods.',
     timestamp: Date.now(),
   });
-  assert.equal(syncUpdated.length, 1);
-  assert.equal(getSessions.length, 2);
-  assert.equal(sessionUpdated.length, sessionCountBeforeSync);
-  assert.equal(brain.body?.pendingSyncUpdatedResult, null);
+  assert.equal(sessionUpdated.length, 2);
+  assert.equal(pageChanged.length, 0);
+  assert.equal(brain.body?.pendingSessionUpdatedResult, null);
+  assert.equal(brain.body?.pendingPageChangedResult, null);
 
   brain.denervate();
 });
@@ -2450,23 +2452,20 @@ test('OffscreenBrainUca silently drains stale pre-navigation frame without brain
   });
   settlePrePlanCapture(brain);
   captures.length = 0;
+  emitPlanStream(brain, [{ tool: 'page.click_at', args: { x: 300, y: 400 } }]);
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
-    { text: JSON.stringify({ actions: [{ tool: 'page.click_at', args: { x: 300, y: 400 } }] }) },
-    'offscreen-brain:offscreen-llm',
-  );
-  emitSignal(
-    brain,
-    TaskPlannerSignalType.COMPLETED,
+    ToolDispatcherSignalType.TASK_COMPLETED,
     {
       taskId: 'turn_nav_stale_1',
       goal: 'Abre el primer piso de la lista',
       status: 'completed',
+      isPureNonVisualData: false,
+      primaryDomain: 'interaction-page',
       results: [{ stepId: 's1', action: 'page.click_at', ok: true, summary: 'Clicked link', hasPresentableOutput: false }],
       timestamp: t1 + 100,
     },
-    'offscreen-brain:offscreen-task-planner',
+    'offscreen-brain:offscreen-tool-dispatcher',
   );
 
   // Pre-navigation frame arrives and enters visual_event LLM inference
@@ -2589,15 +2588,14 @@ test('OffscreenBrainUca silently drains stale pre-navigation frame without brain
   // Pre-navigation LLM finishes after navigation: stale frame drains into post-nav frame with ZERO brain.failed
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
+    LlmSignalType.FIELDS,
     {
-      text: JSON.stringify({
         targetDescription: 'Search result link',
         visualContext: 'Clic en el primer piso.',
         goalStatus: 'in_progress',
         nextActions: [],
         elements: [],
-      }),
+      timestamp: Date.now(),
     },
     'offscreen-brain:offscreen-llm',
   );
@@ -2625,15 +2623,14 @@ test('OffscreenBrainUca silently drains stale pre-navigation frame without brain
   );
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
+    LlmSignalType.FIELDS,
     {
-      text: JSON.stringify({
         targetDescription: 'Listing 777 detail page loaded',
         visualContext: 'Ya se muestra la ficha completa del piso 777.',
         goalStatus: 'achieved',
         nextActions: [],
         elements: [],
-      }),
+      timestamp: Date.now(),
     },
     'offscreen-brain:offscreen-llm',
   );
@@ -2718,23 +2715,20 @@ test('OffscreenBrainUca immediately triggers refresh_* capture on postUrl with z
   });
   settlePrePlanCapture(brain);
   captures.length = 0;
+  emitPlanStream(brain, [{ tool: 'page.click_at', args: { x: 300, y: 400 } }]);
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
-    { text: JSON.stringify({ actions: [{ tool: 'page.click_at', args: { x: 300, y: 400 } }] }) },
-    'offscreen-brain:offscreen-llm',
-  );
-  emitSignal(
-    brain,
-    TaskPlannerSignalType.COMPLETED,
+    ToolDispatcherSignalType.TASK_COMPLETED,
     {
       taskId: 'turn_same_tab_1',
       goal: 'Abre el primer piso de la lista',
       status: 'completed',
+      isPureNonVisualData: false,
+      primaryDomain: 'interaction-page',
       results: [{ stepId: 's1', action: 'page.click_at', ok: true, summary: 'Clicked link', hasPresentableOutput: false }],
       timestamp: t1 + 100,
     },
-    'offscreen-brain:offscreen-task-planner',
+    'offscreen-brain:offscreen-tool-dispatcher',
   );
 
   const registerCountBeforeFrame = registerActions.length;
@@ -2818,15 +2812,14 @@ test('OffscreenBrainUca immediately triggers refresh_* capture on postUrl with z
   // Pre-navigation LLM finishes after navigation: immediately triggers refresh_* capture on postUrl with ZERO brain.failed and NO redundant REGISTER_ACTION
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
+    LlmSignalType.FIELDS,
     {
-      text: JSON.stringify({
         targetDescription: 'Search result link',
         visualContext: 'Clic en el enlace del piso.',
         goalStatus: 'in_progress',
         nextActions: [],
         elements: [],
-      }),
+      timestamp: Date.now(),
     },
     'offscreen-brain:offscreen-llm',
   );
@@ -2857,15 +2850,14 @@ test('OffscreenBrainUca immediately triggers refresh_* capture on postUrl with z
   );
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
+    LlmSignalType.FIELDS,
     {
-      text: JSON.stringify({
         targetDescription: 'Listing 888 loaded',
         visualContext: 'Ficha del piso 888 cargada correctamente.',
         goalStatus: 'achieved',
         nextActions: [],
         elements: [],
-      }),
+      timestamp: Date.now(),
     },
     'offscreen-brain:offscreen-llm',
   );
@@ -2939,23 +2931,20 @@ test('OffscreenBrainUca re-validates live tab without false brain.failed when ta
   });
   settlePrePlanCapture(brain);
   captures.length = 0;
+  emitPlanStream(brain, [{ tool: 'page.click_at', args: { x: 100, y: 120 } }]);
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
-    { text: JSON.stringify({ actions: [{ tool: 'page.click_at', args: { x: 100, y: 120 } }] }) },
-    'offscreen-brain:offscreen-llm',
-  );
-  emitSignal(
-    brain,
-    TaskPlannerSignalType.COMPLETED,
+    ToolDispatcherSignalType.TASK_COMPLETED,
     {
       taskId: 'turn_diff_tab_1',
       goal: 'Pulsa el botón de contacto',
       status: 'completed',
+      isPureNonVisualData: false,
+      primaryDomain: 'interaction-page',
       results: [{ stepId: 's1', action: 'page.click_at', ok: true, summary: 'Clicked', hasPresentableOutput: false }],
       timestamp: t1 + 50,
     },
-    'offscreen-brain:offscreen-task-planner',
+    'offscreen-brain:offscreen-tool-dispatcher',
   );
 
   const evt = {
@@ -3085,6 +3074,7 @@ test('OffscreenBrainUca accumulates visualFindings across retry attempts, inject
 
   listenSignal<{ callId: string }>(brain, ToolDispatcherSignalType.CAPTURE_VISIBLE, (v) => captures.push(v));
   listenSignal<{ prompt?: string }>(brain, LlmSignalType.INFER, (v) => llmInfers.push(v));
+  listenSignal<{ prompt?: string }>(brain, LlmSignalType.STREAM, (v) => llmInfers.push(v));
   listenSignal<(typeof completed)[number]>(brain, BrainSignalType.COMPLETED, (v) => completed.push(v));
 
   emitSignal(
@@ -3142,23 +3132,20 @@ test('OffscreenBrainUca accumulates visualFindings across retry attempts, inject
   });
   settlePrePlanCapture(brain);
   captures.length = 0;
+  emitPlanStream(brain, [{ tool: 'page.scroll', args: { direction: 'down' } }]);
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
-    { text: JSON.stringify({ actions: [{ tool: 'page.scroll', args: { direction: 'down' } }] }) },
-    'offscreen-brain:offscreen-llm',
-  );
-  emitSignal(
-    brain,
-    TaskPlannerSignalType.COMPLETED,
+    ToolDispatcherSignalType.TASK_COMPLETED,
     {
       taskId: 'turn_findings_1',
       goal: 'Extraer precio y metros cuadrados del anuncio',
       status: 'completed',
+      isPureNonVisualData: false,
+      primaryDomain: 'interaction-page',
       results: [{ stepId: 's1', action: 'page.scroll', ok: true, summary: 'Scrolled', hasPresentableOutput: false }],
       timestamp: Date.now(),
     },
-    'offscreen-brain:offscreen-task-planner',
+    'offscreen-brain:offscreen-tool-dispatcher',
   );
 
   const evt1 = {
@@ -3209,15 +3196,14 @@ test('OffscreenBrainUca accumulates visualFindings across retry attempts, inject
   // Attempt 1 finds price but still needs area -> triggers :try_2
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
+    LlmSignalType.FIELDS,
     {
-      text: JSON.stringify({
         targetDescription: 'Price banner',
         visualContext: 'Precio visible: 350.000 euros.',
         goalStatus: 'in_progress',
         nextActions: [{ tool: 'page.scroll', argsJson: JSON.stringify({ direction: 'down' }) }],
         elements: [],
-      }),
+      timestamp: Date.now(),
     },
     'offscreen-brain:offscreen-llm',
   );
@@ -3226,15 +3212,17 @@ test('OffscreenBrainUca accumulates visualFindings across retry attempts, inject
 
   emitSignal(
     brain,
-    TaskPlannerSignalType.COMPLETED,
+    ToolDispatcherSignalType.TASK_COMPLETED,
     {
       taskId: 'turn_findings_1_try_2',
       goal: 'Extraer precio y metros cuadrados del anuncio',
       status: 'completed',
+      isPureNonVisualData: false,
+      primaryDomain: 'interaction-page',
       results: [{ stepId: 's2', action: 'page.scroll', ok: true, summary: 'Scrolled', hasPresentableOutput: false }],
       timestamp: Date.now(),
     },
-    'offscreen-brain:offscreen-task-planner',
+    'offscreen-brain:offscreen-tool-dispatcher',
   );
 
   const evt2 = {
@@ -3288,15 +3276,14 @@ test('OffscreenBrainUca accumulates visualFindings across retry attempts, inject
   // Attempt 2 completes with surface area without repeating price -> summary merges both
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
+    LlmSignalType.FIELDS,
     {
-      text: JSON.stringify({
         targetDescription: 'Details grid',
         visualContext: 'Superficie: 95 m² construidos.',
         goalStatus: 'achieved',
         nextActions: [],
         elements: [],
-      }),
+      timestamp: Date.now(),
     },
     'offscreen-brain:offscreen-llm',
   );
@@ -3373,23 +3360,20 @@ test('OffscreenBrainUca discards same-URL queuedVisualFrame on achieved goal and
   });
   settlePrePlanCapture(brain);
   captures.length = 0;
+  emitPlanStream(brain, [{ tool: 'page.scroll', args: { direction: 'down' } }]);
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
-    { text: JSON.stringify({ actions: [{ tool: 'page.scroll', args: { direction: 'down' } }] }) },
-    'offscreen-brain:offscreen-llm',
-  );
-  emitSignal(
-    brain,
-    TaskPlannerSignalType.COMPLETED,
+    ToolDispatcherSignalType.TASK_COMPLETED,
     {
       taskId: 'turn_drop_same_1',
       goal: 'Comprueba la foto principal',
       status: 'completed',
+      isPureNonVisualData: false,
+      primaryDomain: 'interaction-page',
       results: [{ stepId: 's1', action: 'page.scroll', ok: true, summary: 'Scrolled', hasPresentableOutput: false }],
       timestamp: Date.now(),
     },
-    'offscreen-brain:offscreen-task-planner',
+    'offscreen-brain:offscreen-tool-dispatcher',
   );
 
   const assistedEvt = {
@@ -3466,15 +3450,14 @@ test('OffscreenBrainUca discards same-URL queuedVisualFrame on achieved goal and
 
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
+    LlmSignalType.FIELDS,
     {
-      text: JSON.stringify({
         targetDescription: 'Hero photo visible',
         visualContext: 'Se ve la foto principal del anuncio.',
         goalStatus: 'achieved',
         nextActions: [],
         elements: [],
-      }),
+      timestamp: Date.now(),
     },
     'offscreen-brain:offscreen-llm',
   );
@@ -3494,23 +3477,20 @@ test('OffscreenBrainUca discards same-URL queuedVisualFrame on achieved goal and
     actionHashExpiresAt: Date.now() + 45_000,
     timestamp: Date.now(),
   });
+  emitPlanStream(brain, [{ tool: 'page.scroll', args: { direction: 'down' } }]);
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
-    { text: JSON.stringify({ actions: [{ tool: 'page.scroll', args: { direction: 'down' } }] }) },
-    'offscreen-brain:offscreen-llm',
-  );
-  emitSignal(
-    brain,
-    TaskPlannerSignalType.COMPLETED,
+    ToolDispatcherSignalType.TASK_COMPLETED,
     {
       taskId: 'turn_diff_url_2',
       goal: 'Comprueba la foto otra vez',
       status: 'completed',
+      isPureNonVisualData: false,
+      primaryDomain: 'interaction-page',
       results: [{ stepId: 's2', action: 'page.scroll', ok: true, summary: 'Scrolled', hasPresentableOutput: false }],
       timestamp: Date.now(),
     },
-    'offscreen-brain:offscreen-task-planner',
+    'offscreen-brain:offscreen-tool-dispatcher',
   );
   emitSignal(
     brain,
@@ -3574,15 +3554,14 @@ test('OffscreenBrainUca discards same-URL queuedVisualFrame on achieved goal and
 
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
+    LlmSignalType.FIELDS,
     {
-      text: JSON.stringify({
         targetDescription: 'Hero photo verified',
         visualContext: 'Foto confirmada.',
         goalStatus: 'achieved',
         nextActions: [],
         elements: [],
-      }),
+      timestamp: Date.now(),
     },
     'offscreen-brain:offscreen-llm',
   );
@@ -3604,8 +3583,7 @@ test('OffscreenBrainUca dedupes passive user focus frames on the same URL within
   listenSignal(brain, BrainSignalType.COMPLETED, (v) => completed.push(v));
 
   const targetUrl = 'https://listings.example/p/601';
-  emitSignal(brain, BrainSignalType.SET_SYNC, {
-    pendingAssistantInference: false,
+  emitSignal(brain, BrainSignalType.RESUME, {
     reason: 'pip-opened',
   });
   emitSignal(
@@ -3679,15 +3657,14 @@ test('OffscreenBrainUca dedupes passive user focus frames on the same URL within
   );
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
+    LlmSignalType.FIELDS,
     {
-      text: JSON.stringify({
         targetDescription: 'Seed click',
         visualContext: 'Pantalla inicial analizada.',
         goalStatus: 'none',
         nextActions: [],
         elements: [],
-      }),
+      timestamp: Date.now(),
     },
     'offscreen-brain:offscreen-llm',
   );
@@ -3739,6 +3716,7 @@ test('OffscreenBrainUca dispatches direct multimodal llm.infer + FrameWindow.CAN
 
   listenSignal<{ callId: string }>(brain, ToolDispatcherSignalType.CAPTURE_VISIBLE, (v) => captures.push(v));
   listenSignal<{ prompt?: string; imageDataUrl?: string }>(brain, LlmSignalType.INFER, (v) => llmInfers.push(v));
+  listenSignal<{ prompt?: string; imageDataUrl?: string }>(brain, LlmSignalType.STREAM, (v) => llmInfers.push(v));
   listenSignal<{ reason?: string }>(brain, FrameWindowSignalType.CANCEL, (v) => frameCancels.push(v));
   listenSignal<(typeof completed)[number]>(brain, BrainSignalType.COMPLETED, (v) => completed.push(v));
 
@@ -3796,52 +3774,39 @@ test('OffscreenBrainUca dispatches direct multimodal llm.infer + FrameWindow.CAN
   captures.length = 0;
   assert.equal(llmInfers.length, 1);
 
-  emitSignal(
-    brain,
-    LlmSignalType.RESPONSE,
-    { text: JSON.stringify({ actions: [{ tool: 'capture_visible', args: {} }] }) },
-    'offscreen-brain:offscreen-llm',
-  );
+  emitPlanStream(brain, [{ tool: 'capture_visible', args: {} }]);
 
   const preCapturedDataUrl = 'data:image/png;base64,PRECAPTURED_PNG_DATA';
   emitSignal(
     brain,
-    ToolDispatcherSignalType.STEP_COMPLETED,
-    {
-      taskId: 'turn_precaptured_1',
-      stepId: 'turn_precaptured_1_step_1_capture_visible',
-      callId: 'turn_precaptured_1_step_1_capture_visible',
-      tool: 'capture_visible',
-      args: {},
-      ok: true,
-      readOnly: false,
-      isNavigationAction: false,
-      summary: 'Viewport captured.',
-      data: { ok: true, imageDataUrl: preCapturedDataUrl },
-      timestamp: Date.now(),
-    },
-    'offscreen-brain:offscreen-tool-dispatcher',
-  );
-
-  emitSignal(
-    brain,
-    TaskPlannerSignalType.COMPLETED,
+    ToolDispatcherSignalType.TASK_COMPLETED,
     {
       taskId: 'turn_precaptured_1',
       goal: 'Inspeccionar qué aparece en la pantalla actual',
       status: 'completed',
+      isPureNonVisualData: false,
+      primaryDomain: 'navigation',
+      lastStepResult: {
+        tool: 'capture_visible',
+        args: {},
+        result: { ok: true, imageDataUrl: preCapturedDataUrl },
+        summary: 'Viewport captured.',
+        isReadAnalysis: false,
+        isNavigationAction: false,
+      },
       results: [
         {
           stepId: 'turn_precaptured_1_step_1_capture_visible',
           action: 'capture_visible',
           ok: true,
           summary: 'Viewport captured.',
+          data: { ok: true, imageDataUrl: preCapturedDataUrl },
           hasPresentableOutput: false,
         },
       ],
       timestamp: Date.now(),
     },
-    'offscreen-brain:offscreen-task-planner',
+    'offscreen-brain:offscreen-tool-dispatcher',
   );
 
   assert.equal(captures.length, 0);
@@ -3852,15 +3817,14 @@ test('OffscreenBrainUca dispatches direct multimodal llm.infer + FrameWindow.CAN
 
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
+    LlmSignalType.FIELDS,
     {
-      text: JSON.stringify({
         targetDescription: 'Viewport capture inspection',
         visualContext: 'Se muestran 3 pisos destacados en el listado.',
         goalStatus: 'achieved',
         nextActions: [],
         elements: [],
-      }),
+      timestamp: Date.now(),
     },
     'offscreen-brain:offscreen-llm',
   );
@@ -3901,7 +3865,8 @@ test('OffscreenBrainUca forwards slot-waiting -> brain.action-waiting, holds Win
   listenSignal<{ actionHash: string; aim: string }>(brain, FrameWindowSignalType.REGISTER_ACTION, (v) =>
     registeredActions.push(v),
   );
-  listenSignal<{ taskId: string }>(brain, TaskPlannerSignalType.COMMIT, (v) => commits.push(v));
+  listenSignal<{ taskId: string }>(brain, ToolDispatcherSignalType.DISPATCH_TASK, (v) => commits.push(v));
+  listenSignal<{ taskId: string }>(brain, ToolDispatcherSignalType.ENQUEUE_TOOL, (v) => commits.push(v));
 
   emitSignal(
     brain,
@@ -3958,26 +3923,23 @@ test('OffscreenBrainUca forwards slot-waiting -> brain.action-waiting, holds Win
   });
   settlePrePlanCapture(brain);
   captures.length = 0;
-  emitSignal(
-    brain,
-    LlmSignalType.RESPONSE,
-    { text: JSON.stringify({ actions: [{ tool: 'page.click_at', args: { x: 250, y: 300 } }] }) },
-    'offscreen-brain:offscreen-llm',
-  );
+  emitPlanStream(brain, [{ tool: 'page.click_at', args: { x: 250, y: 300 } }]);
   assert.equal(registeredActions.length, 1);
   assert.equal(registeredActions[0].aim, 'Abrir y mostrar detalles del primer piso');
 
   emitSignal(
     brain,
-    TaskPlannerSignalType.COMPLETED,
+    ToolDispatcherSignalType.TASK_COMPLETED,
     {
       taskId: 'turn_wait_1',
       goal: 'Abrir y mostrar detalles del primer piso',
       status: 'completed',
+      isPureNonVisualData: false,
+      primaryDomain: 'interaction-page',
       results: [{ stepId: 's1', action: 'page.click_at', ok: true, summary: 'Clicked', hasPresentableOutput: false }],
       timestamp: Date.now(),
     },
-    'offscreen-brain:offscreen-task-planner',
+    'offscreen-brain:offscreen-tool-dispatcher',
   );
 
   // Window 1 empty -> slot-waiting emits brain.action-waiting without clearing activeGoal
@@ -4047,15 +4009,14 @@ test('OffscreenBrainUca forwards slot-waiting -> brain.action-waiting, holds Win
   );
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
+    LlmSignalType.FIELDS,
     {
-      text: JSON.stringify({
         targetDescription: 'Clicked listing link',
         visualContext: 'Se pulsó el enlace del primer piso; aún cargando la vista.',
         goalStatus: 'in_progress',
         nextActions: [],
         elements: [],
-      }),
+      timestamp: Date.now(),
     },
     'offscreen-brain:offscreen-llm',
   );
@@ -4101,15 +4062,14 @@ test('OffscreenBrainUca forwards slot-waiting -> brain.action-waiting, holds Win
   );
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
+    LlmSignalType.FIELDS,
     {
-      text: JSON.stringify({
         targetDescription: 'Still loading listing details',
         visualContext: 'Sigue cargando la ficha del piso sin mostrar el detalle aún.',
         goalStatus: 'in_progress',
         nextActions: [],
         elements: [],
-      }),
+      timestamp: Date.now(),
     },
     'offscreen-brain:offscreen-llm',
   );
@@ -4183,15 +4143,14 @@ test('OffscreenBrainUca forwards slot-waiting -> brain.action-waiting, holds Win
   assert.equal(captures.length, capturesBeforePendingResolution);
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
+    LlmSignalType.FIELDS,
     {
-      text: JSON.stringify({
         targetDescription: 'Piso en Salamanca cargado en segundo plano',
         visualContext: 'La ficha del piso en Salamanca ya terminó de cargar con los detalles completos.',
         goalStatus: 'achieved',
         nextActions: [],
         elements: [],
-      }),
+      timestamp: Date.now(),
     },
     'offscreen-brain:offscreen-llm',
   );
@@ -4212,12 +4171,7 @@ test('OffscreenBrainUca forwards slot-waiting -> brain.action-waiting, holds Win
     timestamp: Date.now(),
   });
   settlePrePlanCapture(brain);
-  emitSignal(
-    brain,
-    LlmSignalType.RESPONSE,
-    { text: JSON.stringify({ actions: [{ tool: 'open_tab', args: { url: 'https://example.com' } }] }) },
-    'offscreen-brain:offscreen-llm',
-  );
+  emitPlanStream(brain, [{ tool: 'open_tab', args: { url: 'https://example.com' } }]);
   assert.equal(commits.length, 2);
   assert.equal(commits[1].taskId, 'turn_after_pending');
 
@@ -4238,12 +4192,20 @@ test('OffscreenBrainUca emits bounded brain.aim-trace lifecycle events with rese
       prompts.push(val.prompt);
     }
   });
+  listenSignal<{ prompt?: string }>(brain, LlmSignalType.STREAM, (val) => {
+    if (val?.prompt) {
+      prompts.push(val.prompt);
+    }
+  });
   listenSignal<BrainAimTraceEvent>(brain, BrainSignalType.AIM_TRACE, (val) => {
     traces.push(val);
     eventOrder.push(`aim-trace:${val.stage}`);
   });
-  listenSignal(brain, TaskPlannerSignalType.COMMIT, () => {
-    eventOrder.push('task-planner.commit');
+  listenSignal(brain, ToolDispatcherSignalType.ENQUEUE_TOOL, () => {
+    eventOrder.push('tool-dispatcher.enqueue-tool');
+  });
+  listenSignal(brain, ToolDispatcherSignalType.DISPATCH_TASK, () => {
+    eventOrder.push('tool-dispatcher.dispatch-task');
   });
   listenSignal(brain, BrainSignalType.ACTION_WAITING, () => {
     eventOrder.push('brain.action-waiting');
@@ -4301,12 +4263,7 @@ test('OffscreenBrainUca emits bounded brain.aim-trace lifecycle events with rese
   });
 
   // Attempt 1 commit -> stage: 'started', reset: true
-  emitSignal(
-    brain,
-    LlmSignalType.RESPONSE,
-    { text: JSON.stringify({ actions: [{ tool: 'page.scroll', args: { direction: 'down', amount: 400 } }] }) },
-    'offscreen-brain:offscreen-llm',
-  );
+  emitPlanStream(brain, [{ tool: 'page.scroll', args: { direction: 'down', amount: 400 } }]);
 
   assert.equal(traces.length, 1);
   assert.equal(traces[0].stage, 'started');
@@ -4319,13 +4276,15 @@ test('OffscreenBrainUca emits bounded brain.aim-trace lifecycle events with rese
   assert.ok((traces[0].actionsSummary?.length ?? 0) <= BRAIN_MAX_TRACE_SUMMARY_CHARS);
   assert.equal(traces[0].actionsSummary?.includes(rootHash), false);
 
-  // TaskPlanner completes step -> stage: 'step_result'
+  // ToolDispatcher completes step -> stage: 'step_result'
   emitSignal(
     brain,
-    TaskPlannerSignalType.COMPLETED,
+    ToolDispatcherSignalType.TASK_COMPLETED,
     {
       taskId: 'turn_trace_1',
       status: 'completed',
+      isPureNonVisualData: false,
+      primaryDomain: 'interaction-page',
       results: [
         {
           stepId: 's1',
@@ -4337,7 +4296,7 @@ test('OffscreenBrainUca emits bounded brain.aim-trace lifecycle events with rese
       ],
       timestamp: Date.now(),
     },
-    'offscreen-brain:offscreen-task-planner',
+    'offscreen-brain:offscreen-tool-dispatcher',
   );
 
   assert.equal(traces.length, 2);
@@ -4415,15 +4374,14 @@ test('OffscreenBrainUca emits bounded brain.aim-trace lifecycle events with rese
   );
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
+    LlmSignalType.FIELDS,
     {
-      text: JSON.stringify({
         targetDescription: 'Listing cards below header',
         visualContext: `Price section still below fold ${'z'.repeat(280)}`,
         goalStatus: 'in_progress',
         nextActions: [{ tool: 'page.scroll', argsJson: JSON.stringify({ direction: 'down', amount: 500 }) }],
         elements: [],
-      }),
+      timestamp: Date.now(),
     },
     'offscreen-brain:offscreen-llm',
   );
@@ -4439,14 +4397,16 @@ test('OffscreenBrainUca emits bounded brain.aim-trace lifecycle events with rese
   const try2Hash = `${rootHash}:try_2`;
   emitSignal(
     brain,
-    TaskPlannerSignalType.COMPLETED,
+    ToolDispatcherSignalType.TASK_COMPLETED,
     {
       taskId: 'turn_trace_1_try_2',
       status: 'completed',
+      isPureNonVisualData: false,
+      primaryDomain: 'interaction-page',
       results: [{ stepId: 's2', action: 'page.scroll', ok: true, summary: 'Scrolled', hasPresentableOutput: false }],
       timestamp: Date.now(),
     },
-    'offscreen-brain:offscreen-task-planner',
+    'offscreen-brain:offscreen-tool-dispatcher',
   );
   emitSignal(
     brain,
@@ -4481,15 +4441,14 @@ test('OffscreenBrainUca emits bounded brain.aim-trace lifecycle events with rese
   );
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
+    LlmSignalType.FIELDS,
     {
-      text: JSON.stringify({
         targetDescription: 'Price and terrace details visible',
         visualContext: 'Price is 340,000 EUR and terrace is 18 m2.',
         goalStatus: 'achieved',
         nextActions: [],
         elements: [],
-      }),
+      timestamp: Date.now(),
     },
     'offscreen-brain:offscreen-llm',
   );
@@ -4504,7 +4463,7 @@ test('OffscreenBrainUca emits bounded brain.aim-trace lifecycle events with rese
   assert.equal(completed[0].result.maxAttempts, BRAIN_MAX_GOAL_ATTEMPTS);
   assert.equal(completed[0].result.rootActionHash, rootHash);
 
-  assert.ok(eventOrder.indexOf('aim-trace:started') < eventOrder.indexOf('task-planner.commit'));
+  assert.ok(eventOrder.indexOf('aim-trace:started') < eventOrder.indexOf('tool-dispatcher.enqueue-tool'));
   assert.ok(eventOrder.indexOf('aim-trace:waiting') < eventOrder.indexOf('brain.action-waiting'));
   assert.ok(eventOrder.lastIndexOf('aim-trace:frame_evaluated') < eventOrder.indexOf('brain.completed'));
 
@@ -4590,22 +4549,19 @@ test('OffscreenBrainUca orders aim-trace before action-pending/failed and includ
     actionHashExpiresAt: Date.now() + 45_000,
     timestamp: Date.now(),
   });
+  emitPlanStream(brain, [{ tool: 'page.scroll', args: { direction: 'down', amount: 300 } }]);
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
-    { text: JSON.stringify({ actions: [{ tool: 'page.scroll', args: { direction: 'down', amount: 300 } }] }) },
-    'offscreen-brain:offscreen-llm',
-  );
-  emitSignal(
-    brain,
-    TaskPlannerSignalType.COMPLETED,
+    ToolDispatcherSignalType.TASK_COMPLETED,
     {
       taskId: 'turn_order_1',
       status: 'completed',
+      isPureNonVisualData: false,
+      primaryDomain: 'interaction-page',
       results: [{ stepId: 's1', action: 'page.scroll', ok: true, summary: 'Scrolled', hasPresentableOutput: false }],
       timestamp: Date.now(),
     },
-    'offscreen-brain:offscreen-task-planner',
+    'offscreen-brain:offscreen-tool-dispatcher',
   );
   const evt1 = {
     eventId: 'evt_order_1',
@@ -4657,15 +4613,14 @@ test('OffscreenBrainUca orders aim-trace before action-pending/failed and includ
   );
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
+    LlmSignalType.FIELDS,
     {
-      text: JSON.stringify({
         targetDescription: 'Upper cards',
         visualContext: 'Need one more scroll down.',
         goalStatus: 'in_progress',
         nextActions: [{ tool: 'page.scroll', argsJson: JSON.stringify({ direction: 'down', amount: 400 }) }],
         elements: [],
-      }),
+      timestamp: Date.now(),
     },
     'offscreen-brain:offscreen-llm',
   );
@@ -4674,14 +4629,16 @@ test('OffscreenBrainUca orders aim-trace before action-pending/failed and includ
   const try2Hash1 = `${rootHash1}:try_2`;
   emitSignal(
     brain,
-    TaskPlannerSignalType.COMPLETED,
+    ToolDispatcherSignalType.TASK_COMPLETED,
     {
       taskId: 'turn_order_1_try_2',
       status: 'completed',
+      isPureNonVisualData: false,
+      primaryDomain: 'interaction-page',
       results: [{ stepId: 's2', action: 'page.scroll', ok: true, summary: 'Scrolled', hasPresentableOutput: false }],
       timestamp: Date.now(),
     },
-    'offscreen-brain:offscreen-task-planner',
+    'offscreen-brain:offscreen-tool-dispatcher',
   );
   emitSignal(
     brain,
@@ -4716,15 +4673,14 @@ test('OffscreenBrainUca orders aim-trace before action-pending/failed and includ
   );
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
+    LlmSignalType.FIELDS,
     {
-      text: JSON.stringify({
         targetDescription: 'Loading spinner',
         visualContext: 'Still loading results.',
         goalStatus: 'in_progress',
         nextActions: [],
         elements: [],
-      }),
+      timestamp: Date.now(),
     },
     'offscreen-brain:offscreen-llm',
   );
@@ -4747,22 +4703,19 @@ test('OffscreenBrainUca orders aim-trace before action-pending/failed and includ
     actionHashExpiresAt: Date.now() + 45_000,
     timestamp: Date.now(),
   });
+  emitPlanStream(brain, [{ tool: 'page.scroll', args: { direction: 'down', amount: 250 } }]);
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
-    { text: JSON.stringify({ actions: [{ tool: 'page.scroll', args: { direction: 'down', amount: 250 } }] }) },
-    'offscreen-brain:offscreen-llm',
-  );
-  emitSignal(
-    brain,
-    TaskPlannerSignalType.COMPLETED,
+    ToolDispatcherSignalType.TASK_COMPLETED,
     {
       taskId: 'turn_order_2',
       status: 'completed',
+      isPureNonVisualData: false,
+      primaryDomain: 'interaction-page',
       results: [{ stepId: 's3', action: 'page.scroll', ok: true, summary: 'Scrolled', hasPresentableOutput: false }],
       timestamp: Date.now(),
     },
-    'offscreen-brain:offscreen-task-planner',
+    'offscreen-brain:offscreen-tool-dispatcher',
   );
   emitSignal(
     brain,
@@ -4797,8 +4750,8 @@ test('OffscreenBrainUca orders aim-trace before action-pending/failed and includ
   );
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
-    { text: 'not-valid-json' },
+    LlmSignalType.FIELDS,
+    { timestamp: Date.now() },
     'offscreen-brain:offscreen-llm',
   );
 
@@ -4833,15 +4786,24 @@ test('OffscreenBrainUca propagates nextActions[0].aim to stepAim, FrameWindow, a
     traces.push(val);
     eventOrder.push(`aim-trace:${val.stage}:${val.attempt}`);
   });
-  listenSignal<(typeof commits)[number]>(brain, TaskPlannerSignalType.COMMIT, (val) => {
+  listenSignal<(typeof commits)[number]>(brain, ToolDispatcherSignalType.ENQUEUE_TOOL, (val) => {
     commits.push(val);
-    eventOrder.push(`task-planner.commit:${val.taskId}`);
+    eventOrder.push(`tool-dispatcher.enqueue-tool:${val.taskId}`);
+  });
+  listenSignal<(typeof commits)[number]>(brain, ToolDispatcherSignalType.DISPATCH_TASK, (val) => {
+    commits.push(val);
+    eventOrder.push(`tool-dispatcher.dispatch-task:${val.taskId}`);
   });
   listenSignal<BrainActionProgressResult>(brain, BrainSignalType.ACTION_PROGRESS, (val) => {
     progressEvents.push(val);
     eventOrder.push(`brain.action-progress:${val.attempt}`);
   });
   listenSignal<{ prompt?: string }>(brain, LlmSignalType.INFER, (val) => {
+    if (val?.prompt) {
+      llmPrompts.push(val.prompt);
+    }
+  });
+  listenSignal<{ prompt?: string }>(brain, LlmSignalType.STREAM, (val) => {
     if (val?.prompt) {
       llmPrompts.push(val.prompt);
     }
@@ -4904,24 +4866,21 @@ test('OffscreenBrainUca propagates nextActions[0].aim to stepAim, FrameWindow, a
   });
 
   // Attempt 1 commits initial scroll
-  emitSignal(
-    brain,
-    LlmSignalType.RESPONSE,
-    { text: JSON.stringify({ actions: [{ tool: 'page.scroll', args: { direction: 'down', amount: 300 } }] }) },
-    'offscreen-brain:offscreen-llm',
-  );
+  emitPlanStream(brain, [{ tool: 'page.scroll', args: { direction: 'down', amount: 300 } }]);
   assert.equal(registerActions[0].aim, parentAim);
 
   emitSignal(
     brain,
-    TaskPlannerSignalType.COMPLETED,
+    ToolDispatcherSignalType.TASK_COMPLETED,
     {
       taskId: 'turn_step_aim_1',
       status: 'completed',
+      isPureNonVisualData: false,
+      primaryDomain: 'interaction-page',
       results: [{ stepId: 's1', action: 'page.scroll', ok: true, summary: 'Scrolled', hasPresentableOutput: false }],
       timestamp: Date.now(),
     },
-    'offscreen-brain:offscreen-task-planner',
+    'offscreen-brain:offscreen-tool-dispatcher',
   );
 
   const baseEvent = {
@@ -4979,9 +4938,8 @@ test('OffscreenBrainUca propagates nextActions[0].aim to stepAim, FrameWindow, a
   const longVisualContext1 = `Se muestran los controles de filtros pero aún no está marcado ningún filtro. ${'a'.repeat(260)}`;
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
+    LlmSignalType.FIELDS,
     {
-      text: JSON.stringify({
         targetDescription: 'Filter panel',
         visualContext: longVisualContext1,
         goalStatus: 'in_progress',
@@ -4993,7 +4951,7 @@ test('OffscreenBrainUca propagates nextActions[0].aim to stepAim, FrameWindow, a
           },
         ],
         elements: [],
-      }),
+      timestamp: Date.now(),
     },
     'offscreen-brain:offscreen-llm',
   );
@@ -5015,7 +4973,7 @@ test('OffscreenBrainUca propagates nextActions[0].aim to stepAim, FrameWindow, a
   assert.ok(progressEvents[0].observedSummary.length <= BRAIN_MAX_PROGRESS_SUMMARY_CHARS);
 
   const traceIdx1 = eventOrder.indexOf('aim-trace:frame_evaluated:1');
-  const commitIdx2 = eventOrder.indexOf('task-planner.commit:turn_step_aim_1_try_2');
+  const commitIdx2 = eventOrder.indexOf('tool-dispatcher.dispatch-task:turn_step_aim_1_try_2');
   const progressIdx1 = eventOrder.indexOf('brain.action-progress:1');
   assert.ok(traceIdx1 >= 0);
   assert.ok(traceIdx1 < commitIdx2);
@@ -5025,14 +4983,16 @@ test('OffscreenBrainUca propagates nextActions[0].aim to stepAim, FrameWindow, a
   const try2Hash = `${rootHash}:try_2`;
   emitSignal(
     brain,
-    TaskPlannerSignalType.COMPLETED,
+    ToolDispatcherSignalType.TASK_COMPLETED,
     {
       taskId: 'turn_step_aim_1_try_2',
       status: 'completed',
+      isPureNonVisualData: false,
+      primaryDomain: 'interaction-page',
       results: [{ stepId: 's2', action: 'page.click_at', ok: true, summary: 'Clicked 3 rooms', hasPresentableOutput: false }],
       timestamp: Date.now(),
     },
-    'offscreen-brain:offscreen-task-planner',
+    'offscreen-brain:offscreen-tool-dispatcher',
   );
 
   const stepResultTrace2 = traces.find((t) => t.stage === 'step_result' && t.attempt === 2);
@@ -5076,15 +5036,14 @@ test('OffscreenBrainUca propagates nextActions[0].aim to stepAim, FrameWindow, a
   // Window 1 in_progress without nextActions -> awaits Window 2 and emits action-progress with stepAim
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
+    LlmSignalType.FIELDS,
     {
-      text: JSON.stringify({
         targetDescription: '3 rooms filter loading',
         visualContext: 'El filtro de 3 habitaciones está aplicándose; la página aún actualiza.',
         goalStatus: 'in_progress',
         nextActions: [],
         elements: [],
-      }),
+      timestamp: Date.now(),
     },
     'offscreen-brain:offscreen-llm',
   );
@@ -5139,9 +5098,8 @@ test('OffscreenBrainUca propagates nextActions[0].aim to stepAim, FrameWindow, a
   const stepAim3 = 'Marcar el filtro de Terraza';
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
+    LlmSignalType.FIELDS,
     {
-      text: JSON.stringify({
         targetDescription: '3 rooms active, Terrace unchecked',
         visualContext: 'Ya está activo 3 habitaciones, falta marcar el filtro de Terraza.',
         goalStatus: 'in_progress',
@@ -5153,7 +5111,7 @@ test('OffscreenBrainUca propagates nextActions[0].aim to stepAim, FrameWindow, a
           },
         ],
         elements: [],
-      }),
+      timestamp: Date.now(),
     },
     'offscreen-brain:offscreen-llm',
   );
@@ -5201,6 +5159,9 @@ test('OffscreenBrainUca accumulates multi-scroll pageMemoryByUrl, injects pageMe
   listenSignal<{ prompt?: string; imageDataUrl?: string }>(brain, LlmSignalType.INFER, (v) =>
     llmInfers.push(v),
   );
+  listenSignal<{ prompt?: string; imageDataUrl?: string }>(brain, LlmSignalType.STREAM, (v) =>
+    llmInfers.push(v),
+  );
   listenSignal<{ callId: string }>(brain, ToolDispatcherSignalType.CAPTURE_VISIBLE, (v) =>
     captures.push(v),
   );
@@ -5213,8 +5174,7 @@ test('OffscreenBrainUca accumulates multi-scroll pageMemoryByUrl, injects pageMe
   });
   listenSignal(brain, BrainSignalType.COMPLETED, () => eventOrder.push('completed'));
 
-  emitSignal(brain, BrainSignalType.SET_SYNC, {
-    pendingAssistantInference: false,
+  emitSignal(brain, BrainSignalType.RESUME, {
     reason: 'pip-opened',
   });
 
@@ -5262,7 +5222,6 @@ test('OffscreenBrainUca accumulates multi-scroll pageMemoryByUrl, injects pageMe
   const longLearnedMemories = `[TIER2_LEARNINGS] Filter panel usually sits near top y=0; ${'x'.repeat(700)}`;
   emitSignal(brain, BrainSignalType.MEMORY_SYNCED, {
     tier2Formatted: longLearnedMemories,
-    recalledIds: ['mem_1'],
     timestamp: Date.now(),
   });
 
@@ -5279,23 +5238,20 @@ test('OffscreenBrainUca accumulates multi-scroll pageMemoryByUrl, injects pageMe
   settlePrePlanCapture(brain);
   captures.length = 0;
 
-  emitSignal(
-    brain,
-    LlmSignalType.RESPONSE,
-    { text: JSON.stringify({ actions: [{ tool: 'page.scroll', args: { direction: 'down' } }] }) },
-    'offscreen-brain:offscreen-llm',
-  );
+  emitPlanStream(brain, [{ tool: 'page.scroll', args: { direction: 'down' } }]);
 
   emitSignal(
     brain,
-    TaskPlannerSignalType.COMPLETED,
+    ToolDispatcherSignalType.TASK_COMPLETED,
     {
       taskId: 'turn_page_mem_1',
       status: 'completed',
+      isPureNonVisualData: false,
+      primaryDomain: 'interaction-page',
       results: [{ stepId: 's1', action: 'page.scroll', ok: true, summary: 'Scrolled', hasPresentableOutput: false }],
       timestamp: Date.now(),
     },
-    'offscreen-brain:offscreen-task-planner',
+    'offscreen-brain:offscreen-tool-dispatcher',
   );
 
   // Viewport band 1: scrollY = 0 (top)
@@ -5363,9 +5319,8 @@ test('OffscreenBrainUca accumulates multi-scroll pageMemoryByUrl, injects pageMe
 
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
+    LlmSignalType.FIELDS,
     {
-      text: JSON.stringify({
         targetDescription: 'Top filter sidebar',
         visualContext: 'Top filter panel displays Category and Price Range controls.',
         goalStatus: 'in_progress',
@@ -5379,7 +5334,7 @@ test('OffscreenBrainUca accumulates multi-scroll pageMemoryByUrl, injects pageMe
           },
         ],
         elements: [],
-      }),
+      timestamp: Date.now(),
     },
     'offscreen-brain:offscreen-llm',
   );
@@ -5399,14 +5354,16 @@ test('OffscreenBrainUca accumulates multi-scroll pageMemoryByUrl, injects pageMe
   const try2Hash = `${rootHash}:try_2`;
   emitSignal(
     brain,
-    TaskPlannerSignalType.COMPLETED,
+    ToolDispatcherSignalType.TASK_COMPLETED,
     {
       taskId: 'turn_page_mem_1_try_2',
       status: 'completed',
+      isPureNonVisualData: false,
+      primaryDomain: 'interaction-page',
       results: [{ stepId: 's2', action: 'page.scroll', ok: true, summary: 'Scrolled down', hasPresentableOutput: false }],
       timestamp: Date.now(),
     },
-    'offscreen-brain:offscreen-task-planner',
+    'offscreen-brain:offscreen-tool-dispatcher',
   );
 
   const eventBand2 = {
@@ -5456,9 +5413,8 @@ test('OffscreenBrainUca accumulates multi-scroll pageMemoryByUrl, injects pageMe
 
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
+    LlmSignalType.FIELDS,
     {
-      text: JSON.stringify({
         targetDescription: 'Bottom footer section',
         visualContext: 'Footer with Help and Contact links reached; no warranty filter exists.',
         goalStatus: 'achieved',
@@ -5466,7 +5422,7 @@ test('OffscreenBrainUca accumulates multi-scroll pageMemoryByUrl, injects pageMe
         verifiedAbsent: ['Warranty filter'],
         nextActions: [],
         elements: [],
-      }),
+      timestamp: Date.now(),
     },
     'offscreen-brain:offscreen-llm',
   );
@@ -5534,7 +5490,8 @@ test('OffscreenBrainUca terminates Window 1 in_progress cleanly as blocked when 
   const pageKnowledgeEvents: BrainPageKnowledgeEvent[] = [];
   const completed: Array<{ purpose: string; summary: string; result: Record<string, unknown> }> = [];
 
-  listenSignal<{ taskId: string }>(brain, TaskPlannerSignalType.COMMIT, (v) => commits.push(v));
+  listenSignal<{ taskId: string }>(brain, ToolDispatcherSignalType.DISPATCH_TASK, (v) => commits.push(v));
+  listenSignal<{ taskId: string }>(brain, ToolDispatcherSignalType.ENQUEUE_TOOL, (v) => commits.push(v));
   listenSignal<{ callId: string }>(brain, ToolDispatcherSignalType.CAPTURE_VISIBLE, (v) => captures.push(v));
   listenSignal<BrainActionProgressResult>(brain, BrainSignalType.ACTION_PROGRESS, (v) =>
     actionProgressEvents.push(v),
@@ -5631,25 +5588,22 @@ test('OffscreenBrainUca terminates Window 1 in_progress cleanly as blocked when 
   captures.length = 0;
 
   // Attempt 1: scroll and observe partial findings, then retry with page.click_at
-  emitSignal(
-    brain,
-    LlmSignalType.RESPONSE,
-    { text: JSON.stringify({ actions: [{ tool: 'page.scroll', args: { direction: 'down' } }] }) },
-    'offscreen-brain:offscreen-llm',
-  );
+  emitPlanStream(brain, [{ tool: 'page.scroll', args: { direction: 'down' } }]);
   assert.equal(commits.length, 1);
 
   emitSignal(
     brain,
-    TaskPlannerSignalType.COMPLETED,
+    ToolDispatcherSignalType.TASK_COMPLETED,
     {
       taskId: 'turn_budget_1',
       goal: 'Find balcony photos and price details',
       status: 'completed',
+      isPureNonVisualData: false,
+      primaryDomain: 'interaction-page',
       results: [{ stepId: 's1', action: 'page.scroll', ok: true, summary: 'Scrolled', hasPresentableOutput: false }],
       timestamp: Date.now(),
     },
-    'offscreen-brain:offscreen-task-planner',
+    'offscreen-brain:offscreen-tool-dispatcher',
   );
 
   const evt1 = {
@@ -5706,9 +5660,8 @@ test('OffscreenBrainUca terminates Window 1 in_progress cleanly as blocked when 
 
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
+    LlmSignalType.FIELDS,
     {
-      text: JSON.stringify({
         targetDescription: 'Price summary card',
         visualContext: 'Attempt 1 confirmed asking price is 295,000 EUR.',
         goalStatus: 'in_progress',
@@ -5721,7 +5674,7 @@ test('OffscreenBrainUca terminates Window 1 in_progress cleanly as blocked when 
           },
         ],
         elements: [],
-      }),
+      timestamp: Date.now(),
     },
     'offscreen-brain:offscreen-llm',
   );
@@ -5734,15 +5687,17 @@ test('OffscreenBrainUca terminates Window 1 in_progress cleanly as blocked when 
   const try2Hash = `${rootHash}:try_2`;
   emitSignal(
     brain,
-    TaskPlannerSignalType.COMPLETED,
+    ToolDispatcherSignalType.TASK_COMPLETED,
     {
       taskId: 'turn_budget_1_try_2',
       goal: 'Find balcony photos and price details',
       status: 'completed',
+      isPureNonVisualData: false,
+      primaryDomain: 'interaction-page',
       results: [{ stepId: 's2', action: 'page.click_at', ok: true, summary: 'Clicked', hasPresentableOutput: false }],
       timestamp: Date.now(),
     },
-    'offscreen-brain:offscreen-task-planner',
+    'offscreen-brain:offscreen-tool-dispatcher',
   );
 
   // Attempt 2 === maxAttempts (2), Window 1 (frameIndex: 1, maxFrames: 2), Gemini still returns in_progress + nextActions
@@ -5787,9 +5742,8 @@ test('OffscreenBrainUca terminates Window 1 in_progress cleanly as blocked when 
 
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
+    LlmSignalType.FIELDS,
     {
-      text: JSON.stringify({
         targetDescription: 'Gallery modal',
         visualContext: 'Attempt 2 opened gallery modal, balcony image still not shown.',
         goalStatus: 'in_progress',
@@ -5802,7 +5756,7 @@ test('OffscreenBrainUca terminates Window 1 in_progress cleanly as blocked when 
           },
         ],
         elements: [],
-      }),
+      timestamp: Date.now(),
     },
     'offscreen-brain:offscreen-llm',
   );
@@ -5852,6 +5806,7 @@ test('OffscreenBrainUca reproduces pre-captured deadlock recovery: rebinds queue
     captures.push(v),
   );
   listenSignal<{ prompt?: string }>(brain, LlmSignalType.INFER, (v) => llmInfers.push(v));
+  listenSignal<{ prompt?: string }>(brain, LlmSignalType.STREAM, (v) => llmInfers.push(v));
   listenSignal<(typeof failedEvents)[number]>(brain, BrainSignalType.FAILED, (v) =>
     failedEvents.push(v),
   );
@@ -5859,8 +5814,7 @@ test('OffscreenBrainUca reproduces pre-captured deadlock recovery: rebinds queue
     completed.push(v),
   );
 
-  emitSignal(brain, BrainSignalType.SET_SYNC, {
-    pendingAssistantInference: false,
+  emitSignal(brain, BrainSignalType.RESUME, {
     reason: 'pip-opened',
   });
 
@@ -5870,8 +5824,8 @@ test('OffscreenBrainUca reproduces pre-captured deadlock recovery: rebinds queue
     {
       domainTools: {},
       toolsByName: {
-        'navigation.capture_visible': {
-          name: 'navigation.capture_visible',
+        capture_visible: {
+          name: 'capture_visible',
           description: 'Capture visible tab',
           inputSchema: { type: 'object', properties: {} },
           domain: 'navigation',
@@ -5930,24 +5884,21 @@ test('OffscreenBrainUca reproduces pre-captured deadlock recovery: rebinds queue
   settlePrePlanCapture(brain);
   captures.length = 0;
 
-  emitSignal(
-    brain,
-    LlmSignalType.RESPONSE,
-    { text: JSON.stringify({ actions: [{ tool: 'navigation.capture_visible', args: {} }] }) },
-    'offscreen-brain:offscreen-llm',
-  );
+  emitPlanStream(brain, [{ tool: 'capture_visible', args: {} }]);
 
   emitSignal(
     brain,
-    TaskPlannerSignalType.COMPLETED,
+    ToolDispatcherSignalType.TASK_COMPLETED,
     {
       taskId: 'turn_deadlock_1',
       goal: 'Leer los resultados de búsqueda en Madrid',
       status: 'completed',
+      isPureNonVisualData: false,
+      primaryDomain: 'navigation',
       results: [
         {
           stepId: 's1',
-          action: 'navigation.capture_visible',
+          action: 'capture_visible',
           ok: true,
           summary: 'Captured screen',
           hasPresentableOutput: true,
@@ -5955,29 +5906,10 @@ test('OffscreenBrainUca reproduces pre-captured deadlock recovery: rebinds queue
       ],
       timestamp: t0 + 100,
     },
-    'offscreen-brain:offscreen-task-planner',
-  );
-
-  // Simulate pre-captured visual infer in flight
-  emitSignal(
-    brain,
-    ToolDispatcherSignalType.STEP_COMPLETED,
-    {
-      taskId: 'turn_deadlock_1',
-      stepId: 's1',
-      tool: 'navigation.capture_visible',
-      args: {},
-      ok: true,
-      summary: 'Captured pre-nav screen',
-      data: { imageDataUrl: 'data:image/jpeg;base64,PRECAP' },
-      readOnly: true,
-      isNavigationAction: false,
-      timestamp: t0 + 110,
-    },
     'offscreen-brain:offscreen-tool-dispatcher',
   );
 
-  // Trigger a second pre-captured turn scenario cleanly where lastStepResult has imageDataUrl at TaskPlanner.COMPLETED
+  // Trigger a second pre-captured turn scenario cleanly where results carry imageDataUrl at ToolDispatcher.TASK_COMPLETED
   const hash2 = 'ah_deadlock_repro_2';
   emitSignal(brain, BrainSignalType.TURN, {
     turnId: 'turn_deadlock_2',
@@ -5990,48 +5922,37 @@ test('OffscreenBrainUca reproduces pre-captured deadlock recovery: rebinds queue
   });
   settlePrePlanCapture(brain);
   captures.length = 0;
+  emitPlanStream(brain, [{ tool: 'capture_visible', args: {} }]);
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
-    { text: JSON.stringify({ actions: [{ tool: 'navigation.capture_visible', args: {} }] }) },
-    'offscreen-brain:offscreen-llm',
-  );
-  emitSignal(
-    brain,
-    ToolDispatcherSignalType.STEP_COMPLETED,
-    {
-      taskId: 'turn_deadlock_2',
-      stepId: 's2',
-      tool: 'navigation.capture_visible',
-      args: {},
-      ok: true,
-      summary: 'Captured screen',
-      data: { imageDataUrl: 'data:image/jpeg;base64,PRECAP2' },
-      readOnly: true,
-      isNavigationAction: false,
-      timestamp: t0 + 130,
-    },
-    'offscreen-brain:offscreen-tool-dispatcher',
-  );
-  emitSignal(
-    brain,
-    TaskPlannerSignalType.COMPLETED,
+    ToolDispatcherSignalType.TASK_COMPLETED,
     {
       taskId: 'turn_deadlock_2',
       goal: 'Leer listado de pisos en Madrid',
       status: 'completed',
+      isPureNonVisualData: false,
+      primaryDomain: 'navigation',
+      lastStepResult: {
+        tool: 'capture_visible',
+        args: {},
+        result: { imageDataUrl: 'data:image/jpeg;base64,PRECAP2' },
+        summary: 'Captured screen',
+        isReadAnalysis: true,
+        isNavigationAction: false,
+      },
       results: [
         {
           stepId: 's2',
-          action: 'navigation.capture_visible',
+          action: 'capture_visible',
           ok: true,
           summary: 'Captured screen',
+          data: { imageDataUrl: 'data:image/jpeg;base64,PRECAP2' },
           hasPresentableOutput: true,
         },
       ],
       timestamp: t0 + 140,
     },
-    'offscreen-brain:offscreen-task-planner',
+    'offscreen-brain:offscreen-tool-dispatcher',
   );
   assert.equal(brain.body?.llmMode, 'visual_event');
 
@@ -6109,15 +6030,14 @@ test('OffscreenBrainUca reproduces pre-captured deadlock recovery: rebinds queue
   // Pre-captured LLM response finishes late (stale vs resultsUrl) -> rebinds queued frame & captures live resultsUrl
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
+    LlmSignalType.FIELDS,
     {
-      text: JSON.stringify({
         targetDescription: 'Old search page',
         visualContext: 'Página inicial antes de navegar.',
         goalStatus: 'in_progress',
         nextActions: [],
         elements: [],
-      }),
+      timestamp: Date.now(),
     },
     'offscreen-brain:offscreen-llm',
   );
@@ -6144,15 +6064,14 @@ test('OffscreenBrainUca reproduces pre-captured deadlock recovery: rebinds queue
   );
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
+    LlmSignalType.FIELDS,
     {
-      text: JSON.stringify({
         targetDescription: 'Madrid property list',
         visualContext: 'Se muestran 24 pisos disponibles en Madrid.',
         goalStatus: 'achieved',
         nextActions: [],
         elements: [],
-      }),
+      timestamp: Date.now(),
     },
     'offscreen-brain:offscreen-llm',
   );
@@ -6200,6 +6119,11 @@ test('OffscreenBrainUca immediately preempts validating activeGoal on incoming b
   listenSignal<{ prompt?: string; intent?: string; imageDataUrl?: string }>(
     brain,
     LlmSignalType.INFER,
+    (v) => llmInfers.push(v),
+  );
+  listenSignal<{ prompt?: string; intent?: string; imageDataUrl?: string }>(
+    brain,
+    LlmSignalType.STREAM,
     (v) => llmInfers.push(v),
   );
   listenSignal<{ reason?: string }>(brain, FrameWindowSignalType.CANCEL, (v) =>
@@ -6263,23 +6187,20 @@ test('OffscreenBrainUca immediately preempts validating activeGoal on incoming b
     timestamp: Date.now(),
   });
   settlePrePlanCapture(brain);
+  emitPlanStream(brain, [{ tool: 'page.scroll', args: { direction: 'down' } }]);
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
-    { text: JSON.stringify({ actions: [{ tool: 'page.scroll', args: { direction: 'down' } }] }) },
-    'offscreen-brain:offscreen-llm',
-  );
-  emitSignal(
-    brain,
-    TaskPlannerSignalType.COMPLETED,
+    ToolDispatcherSignalType.TASK_COMPLETED,
     {
       taskId: 'turn_old_validating',
       goal: 'Baja un poco',
       status: 'completed',
+      isPureNonVisualData: false,
+      primaryDomain: 'interaction-page',
       results: [{ stepId: 's1', action: 'page.scroll', ok: true, summary: 'Scrolled', hasPresentableOutput: false }],
       timestamp: Date.now(),
     },
-    'offscreen-brain:offscreen-task-planner',
+    'offscreen-brain:offscreen-tool-dispatcher',
   );
 
   assert.equal(brain.body?.taskPhase, 'validating');
@@ -6352,11 +6273,15 @@ test('OffscreenBrainUca immediately preempts in-flight visual_event on incoming 
   const frameWindowCancels: Array<{ actionHash?: string; reason?: string }> = [];
   const order: string[] = [];
 
-  listenSignal<{ taskId: string }>(brain, TaskPlannerSignalType.COMMIT, (v) => commits.push(v));
+  listenSignal<{ taskId: string }>(brain, ToolDispatcherSignalType.DISPATCH_TASK, (v) => commits.push(v));
+  listenSignal<{ taskId: string }>(brain, ToolDispatcherSignalType.ENQUEUE_TOOL, (v) => commits.push(v));
   listenSignal<{ callId: string }>(brain, ToolDispatcherSignalType.CAPTURE_VISIBLE, (v) =>
     captures.push(v),
   );
   listenSignal<{ prompt?: string; intent?: string }>(brain, LlmSignalType.INFER, (v) =>
+    llmInfers.push(v),
+  );
+  listenSignal<{ prompt?: string; intent?: string }>(brain, LlmSignalType.STREAM, (v) =>
     llmInfers.push(v),
   );
   listenSignal<{ reason?: string }>(brain, LlmSignalType.CANCEL, (v) => llmCancels.push(v));
@@ -6437,23 +6362,20 @@ test('OffscreenBrainUca immediately preempts in-flight visual_event on incoming 
   settlePrePlanCapture(brain);
   captures.length = 0;
 
+  emitPlanStream(brain, [{ tool: 'page.scroll', args: { direction: 'down' } }]);
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
-    { text: JSON.stringify({ actions: [{ tool: 'page.scroll', args: { direction: 'down' } }] }) },
-    'offscreen-brain:offscreen-llm',
-  );
-  emitSignal(
-    brain,
-    TaskPlannerSignalType.COMPLETED,
+    ToolDispatcherSignalType.TASK_COMPLETED,
     {
       taskId: 'turn_visual_1',
       goal: 'Comprobar si tiene terraza',
       status: 'completed',
+      isPureNonVisualData: false,
+      primaryDomain: 'interaction-page',
       results: [{ stepId: 's1', action: 'page.scroll', ok: true, summary: 'Scrolled', hasPresentableOutput: false }],
       timestamp: Date.now(),
     },
-    'offscreen-brain:offscreen-task-planner',
+    'offscreen-brain:offscreen-tool-dispatcher',
   );
 
   const evt = {
@@ -6548,38 +6470,9 @@ test('OffscreenBrainUca immediately preempts in-flight visual_event on incoming 
   assert.equal(llmInfers.length, 3);
   assert.equal(brain.body?.llmMode, 'turn_plan');
 
-  // Part B: Commit a persistent write (persistOnCancel: true) and verify an incoming turn QUEUES instead of preempting
-  emitSignal(
-    brain,
-    LlmSignalType.RESPONSE,
-    {
-      text: JSON.stringify({
-        actions: [{ tool: 'save_user_data', args: { collection: 'requirements' } }],
-      }),
-    },
-    'offscreen-brain:offscreen-llm',
-  );
-  emitSignal(
-    brain,
-    TaskPlannerSignalType.NEXT_BATCH,
-    {
-      taskId: 'turn_preempt_during_visual',
-      steps: [
-        {
-          id: 'step_persist_1',
-          action: 'save_user_data',
-          args: { collection: 'requirements' },
-          mutex: 'user-data',
-          resource: 'user-data',
-          mutates: true,
-          persistOnCancel: true,
-        },
-      ],
-      timestamp: Date.now(),
-    },
-    'offscreen-brain:offscreen-task-planner',
-  );
-  assert.equal(brain.body?.activePersistentStepIds?.includes('step_persist_1'), true);
+  // Part B: Stream a persistent write (persistOnCancel: true) and verify an incoming turn QUEUES instead of preempting
+  emitPlanStream(brain, [{ tool: 'save_user_data', args: { collection: 'requirements' } }]);
+  assert.equal(brain.body?.activeTaskHasPersistentTool, true);
 
   emitSignal(brain, BrainSignalType.TURN, {
     turnId: 'turn_queued_by_persist',
@@ -6638,9 +6531,9 @@ test('OffscreenBrainUca separates pageMemoryByUrl across query filters while ign
 
   const llmInfers: Array<{ prompt?: string }> = [];
   listenSignal<{ prompt?: string }>(brain, LlmSignalType.INFER, (v) => llmInfers.push(v));
+  listenSignal<{ prompt?: string }>(brain, LlmSignalType.STREAM, (v) => llmInfers.push(v));
 
-  emitSignal(brain, BrainSignalType.SET_SYNC, {
-    pendingAssistantInference: false,
+  emitSignal(brain, BrainSignalType.RESUME, {
     reason: 'pip-opened',
   });
   emitSignal(
@@ -6727,16 +6620,15 @@ test('OffscreenBrainUca separates pageMemoryByUrl across query filters while ign
   );
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
+    LlmSignalType.FIELDS,
     {
-      text: JSON.stringify({
         targetDescription: '2-room listings',
         visualContext: 'Showing 12 apartments with 2 bedrooms.',
         goalStatus: 'none',
         observedControls: ['2 bedrooms active'],
         nextActions: [],
         elements: [],
-      }),
+      timestamp: Date.now(),
     },
     'offscreen-brain:offscreen-llm',
   );
@@ -6798,16 +6690,15 @@ test('OffscreenBrainUca separates pageMemoryByUrl across query filters while ign
   );
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
+    LlmSignalType.FIELDS,
     {
-      text: JSON.stringify({
         targetDescription: '3-room listings',
         visualContext: 'Showing 5 apartments with 3 bedrooms.',
         goalStatus: 'none',
         observedControls: ['3 bedrooms active'],
         nextActions: [],
         elements: [],
-      }),
+      timestamp: Date.now(),
     },
     'offscreen-brain:offscreen-llm',
   );
@@ -6869,9 +6760,11 @@ test('OffscreenBrainUca gates passive origin=user frames on unrelated tabs/hosts
   listenSignal<{ prompt?: string; intent?: string }>(brain, LlmSignalType.INFER, (v) =>
     llmInfers.push(v),
   );
+  listenSignal<{ prompt?: string; intent?: string }>(brain, LlmSignalType.STREAM, (v) =>
+    llmInfers.push(v),
+  );
 
-  emitSignal(brain, BrainSignalType.SET_SYNC, {
-    pendingAssistantInference: false,
+  emitSignal(brain, BrainSignalType.RESUME, {
     reason: 'pip-opened',
   });
   emitSignal(
@@ -7011,6 +6904,11 @@ test('OffscreenBrainUca runs pre-plan CAPTURE_VISIBLE attaching imageDataUrl to 
     LlmSignalType.INFER,
     (v) => llmInfers.push(v),
   );
+  listenSignal<{ prompt?: string; intent?: string; imageDataUrl?: string }>(
+    brain,
+    LlmSignalType.STREAM,
+    (v) => llmInfers.push(v),
+  );
   listenSignal<(typeof completed)[number]>(brain, BrainSignalType.COMPLETED, (v) =>
     completed.push(v),
   );
@@ -7124,12 +7022,7 @@ test('OffscreenBrainUca runs pre-plan CAPTURE_VISIBLE attaching imageDataUrl to 
   assert.equal(brain.body?.activePrePlanCaptureCallId, null);
 
   // Returning tool='none' with explicit aim surfaces aim inside result alongside skipped: true
-  emitSignal(
-    brain,
-    LlmSignalType.RESPONSE,
-    { text: JSON.stringify({ tool: 'none', args: {} }) },
-    'offscreen-brain:offscreen-llm',
-  );
+  emitPlanStream(brain, [{ tool: 'none', args: {} }]);
   assert.equal(completed.length, 1);
   assert.equal(completed[0].tool, 'none');
   assert.equal(completed[0].result.skipped, true);
@@ -7177,6 +7070,9 @@ test('OffscreenBrainUca applies tiered Vision intent: FAST on Window 1 / passive
     captures.push(v),
   );
   listenSignal<{ prompt?: string; intent?: string }>(brain, LlmSignalType.INFER, (v) =>
+    llmInfers.push(v),
+  );
+  listenSignal<{ prompt?: string; intent?: string }>(brain, LlmSignalType.STREAM, (v) =>
     llmInfers.push(v),
   );
 
@@ -7239,23 +7135,29 @@ test('OffscreenBrainUca applies tiered Vision intent: FAST on Window 1 / passive
   settlePrePlanCapture(brain);
   captures.length = 0;
 
+  emitPlanStream(brain, [{ tool: 'page.scroll', args: { direction: 'down' } }]);
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
-    { text: JSON.stringify({ actions: [{ tool: 'page.scroll', args: { direction: 'down' } }] }) },
-    'offscreen-brain:offscreen-llm',
-  );
-  emitSignal(
-    brain,
-    TaskPlannerSignalType.COMPLETED,
+    ToolDispatcherSignalType.TASK_COMPLETED,
     {
       taskId: 'turn_tiered_1',
       goal: 'Verificar si tiene piscina',
       status: 'completed',
-      results: [{ stepId: 's1', action: 'page.scroll', ok: true, summary: 'Scrolled', hasPresentableOutput: false }],
+      results: [
+        {
+          callId: 's1',
+          tool: 'page.scroll',
+          ok: true,
+          summary: 'Scrolled',
+          readOnly: false,
+          isNavigationAction: false,
+        },
+      ],
+      isPureNonVisualData: false,
+      allStepsFailed: false,
       timestamp: Date.now(),
     },
-    'offscreen-brain:offscreen-task-planner',
+    'offscreen-brain:offscreen-tool-dispatcher',
   );
 
   const baseEvt = {
@@ -7302,15 +7204,14 @@ test('OffscreenBrainUca applies tiered Vision intent: FAST on Window 1 / passive
   // Return in_progress without nextActions -> waits for Window 2
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
+    LlmSignalType.FIELDS,
     {
-      text: JSON.stringify({
         targetDescription: 'Upper section',
         visualContext: 'Cargando detalles.',
         goalStatus: 'in_progress',
         nextActions: [],
         elements: [],
-      }),
+      timestamp: Date.now(),
     },
     'offscreen-brain:offscreen-llm',
   );
@@ -7346,29 +7247,39 @@ test('OffscreenBrainUca applies tiered Vision intent: FAST on Window 1 / passive
   // Trigger retry -> Attempt 2
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
+    LlmSignalType.FIELDS,
     {
-      text: JSON.stringify({
         targetDescription: 'Mid section',
         visualContext: 'Aún no aparece la piscina.',
         goalStatus: 'in_progress',
         nextActions: [{ tool: 'page.scroll', argsJson: JSON.stringify({ direction: 'down' }), aim: 'Seguir bajando' }],
         elements: [],
-      }),
+      timestamp: Date.now(),
     },
     'offscreen-brain:offscreen-llm',
   );
   emitSignal(
     brain,
-    TaskPlannerSignalType.COMPLETED,
+    ToolDispatcherSignalType.TASK_COMPLETED,
     {
       taskId: 'turn_tiered_1_try_2',
       goal: 'Verificar si tiene piscina',
       status: 'completed',
-      results: [{ stepId: 's2', action: 'page.scroll', ok: true, summary: 'Scrolled', hasPresentableOutput: false }],
+      results: [
+        {
+          callId: 's2',
+          tool: 'page.scroll',
+          ok: true,
+          summary: 'Scrolled',
+          readOnly: false,
+          isNavigationAction: false,
+        },
+      ],
+      isPureNonVisualData: false,
+      allStepsFailed: false,
       timestamp: Date.now(),
     },
-    'offscreen-brain:offscreen-task-planner',
+    'offscreen-brain:offscreen-tool-dispatcher',
   );
 
   // 3) Attempt 2, Window 1 -> escalates to LlmIntent.REASONING because attempt >= 2
@@ -7402,15 +7313,14 @@ test('OffscreenBrainUca applies tiered Vision intent: FAST on Window 1 / passive
   // Settle goal as achieved
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
+    LlmSignalType.FIELDS,
     {
-      text: JSON.stringify({
         targetDescription: 'Amenities section',
         visualContext: 'Tiene piscina comunitaria.',
         goalStatus: 'achieved',
         nextActions: [],
         elements: [],
-      }),
+      timestamp: Date.now(),
     },
     'offscreen-brain:offscreen-llm',
   );
@@ -7447,34 +7357,24 @@ test('OffscreenBrainUca applies tiered Vision intent: FAST on Window 1 / passive
   brain.denervate();
 });
 
-test('OffscreenBrainUca orchestrates confirmation lifecycle: title/voiceCommand, FrameWindow pause+re-arm, barge-in & turn lock, and voice approval', () => {
+test('OffscreenBrainUca orchestrates confirmation lifecycle: ToolDispatcher confirmation-required, FrameWindow pause+re-arm, barge-in & turn lock, and voice approval', () => {
   const brain = new OffscreenBrainUca();
   brain.innervate();
 
-  const publishedConfirmations: BrainConfirmationRequired[] = [];
-  const clearedConfirmations: Array<{ confirmationId?: string; timestamp: number }> = [];
+  const toolDecisions: Array<{ taskId: string; confirmationId: string; approved: boolean }> = [];
   const requiredEvents: BrainConfirmationRequired[] = [];
   const resolvedEvents: BrainConfirmationResolved[] = [];
   const frameCancels: Array<{ actionHash?: string; reason?: string }> = [];
   const frameRegisters: Array<{ actionHash: string; aim: string; origin: string }> = [];
-  const plannerConfirms: Array<{ taskId: string; confirmationId: string }> = [];
   const llmInfers: Array<{ prompt?: string }> = [];
   const eventOrder: string[] = [];
 
-  listenSignal<BrainConfirmationRequired>(
+  listenSignal<{ taskId: string; confirmationId: string; approved: boolean }>(
     brain,
-    ToolDispatcherSignalType.PUBLISH_CONFIRMATION,
+    ToolDispatcherSignalType.CONFIRMATION_DECISION,
     (v) => {
-      publishedConfirmations.push(v);
-      eventOrder.push('tool.publish-confirmation');
-    },
-  );
-  listenSignal<{ confirmationId?: string; timestamp: number }>(
-    brain,
-    ToolDispatcherSignalType.CLEAR_CONFIRMATION,
-    (v) => {
-      clearedConfirmations.push(v);
-      eventOrder.push('tool.clear-confirmation');
+      toolDecisions.push(v);
+      eventOrder.push('tool.confirmation-decision');
     },
   );
   listenSignal<BrainConfirmationRequired>(brain, BrainSignalType.CONFIRMATION_REQUIRED, (v) => {
@@ -7497,15 +7397,8 @@ test('OffscreenBrainUca orchestrates confirmation lifecycle: title/voiceCommand,
       eventOrder.push(`frame.register:${v.actionHash}`);
     },
   );
-  listenSignal<{ taskId: string; confirmationId: string }>(
-    brain,
-    TaskPlannerSignalType.CONFIRM,
-    (v) => {
-      plannerConfirms.push(v);
-      eventOrder.push('planner.confirm');
-    },
-  );
   listenSignal<{ prompt?: string }>(brain, LlmSignalType.INFER, (v) => llmInfers.push(v));
+  listenSignal<{ prompt?: string }>(brain, LlmSignalType.STREAM, (v) => llmInfers.push(v));
 
   emitSignal(
     brain,
@@ -7541,34 +7434,19 @@ test('OffscreenBrainUca orchestrates confirmation lifecycle: title/voiceCommand,
   });
   assert.equal(llmInfers.length, 1);
 
-  emitSignal(
-    brain,
-    LlmSignalType.RESPONSE,
-    {
-      text: JSON.stringify({
-        actions: [{ tool: 'delete_user_data', args: { collection: 'properties' } }],
-      }),
-    },
-    'offscreen-brain:offscreen-llm',
-  );
+  emitPlanStream(brain, [{ tool: 'delete_user_data', args: { collection: 'properties' } }]);
 
-  // OffscreenTaskPlanner automatically emits confirmation-required for requiresConfirmation step
-  assert.equal(publishedConfirmations.length, 1);
+  // ToolDispatcher automatically emits confirmation-required for requiresConfirmation step
   assert.equal(requiredEvents.length, 1);
   assert.equal(brain.body?.taskPhase, 'awaiting_confirmation');
-  assert.equal(publishedConfirmations[0].title, 'Eliminar piso guardado');
-  assert.equal(publishedConfirmations[0].voiceCommand, 'Confirmo eliminar piso guardado');
-  assert.deepEqual(requiredEvents[0], publishedConfirmations[0]);
+  assert.equal(requiredEvents[0].title, 'Eliminar piso guardado');
+  assert.equal(requiredEvents[0].voiceCommand, 'Confirmo Eliminar piso guardado');
   assert.equal(
     frameCancels.some((c) => c.actionHash === hash && c.reason === 'awaiting_confirmation'),
     true,
   );
   assert.ok(
     eventOrder.indexOf('frame.cancel:awaiting_confirmation') <
-      eventOrder.indexOf('brain.confirmation-required'),
-  );
-  assert.ok(
-    eventOrder.indexOf('tool.publish-confirmation') <
       eventOrder.indexOf('brain.confirmation-required'),
   );
 
@@ -7596,7 +7474,6 @@ test('OffscreenBrainUca orchestrates confirmation lifecycle: title/voiceCommand,
   assert.equal(brain.body?.taskPhase, 'awaiting_confirmation');
   assert.equal(brain.body?.activeConfirmation?.confirmationId, requiredEvents[0].confirmationId);
   assert.equal(brain.body?.activeGoal?.actionHash, hash);
-  assert.equal(clearedConfirmations.length, 0);
   assert.equal(resolvedEvents.length, 0);
 
   // TRAP 2: Incoming brain.turn is hard-blocked (neither preempts nor queues) while awaiting_confirmation
@@ -7621,9 +7498,9 @@ test('OffscreenBrainUca orchestrates confirmation lifecycle: title/voiceCommand,
     source: 'voice',
   });
   assert.equal(brain.body?.taskPhase, 'awaiting_confirmation');
-  assert.equal(plannerConfirms.length, 0);
+  assert.equal(toolDecisions.length, 0);
 
-  // Voice approval resolves confirmation once, clears banner, confirms TaskPlanner, and re-arms FrameWindow
+  // Voice approval forwards confirmation-decision, ToolDispatcher confirms, and Brain re-arms FrameWindow
   const registersBeforeApprove = frameRegisters.length;
   emitSignal(brain, BrainSignalType.CONFIRMATION_RESPONSE, {
     taskId: requiredEvents[0].taskId,
@@ -7635,43 +7512,39 @@ test('OffscreenBrainUca orchestrates confirmation lifecycle: title/voiceCommand,
 
   assert.equal(brain.body?.taskPhase, 'executing');
   assert.equal(brain.body?.activeConfirmation, null);
-  assert.equal(plannerConfirms.length, 1);
-  assert.equal(clearedConfirmations.length, 1);
-  assert.equal(clearedConfirmations[0].confirmationId, requiredEvents[0].confirmationId);
+  assert.equal(toolDecisions.length, 1);
+  assert.equal(toolDecisions[0].approved, true);
+  assert.equal(toolDecisions[0].confirmationId, requiredEvents[0].confirmationId);
   assert.equal(resolvedEvents.length, 1);
   assert.equal(resolvedEvents[0].status, 'approved');
   assert.equal(frameRegisters.length, registersBeforeApprove + 1);
   assert.equal(frameRegisters[frameRegisters.length - 1].actionHash, hash);
   assert.equal(frameRegisters[frameRegisters.length - 1].aim, 'Eliminar piso guardado');
   assert.ok(
-    eventOrder.indexOf('tool.clear-confirmation') <
+    eventOrder.indexOf('tool.confirmation-decision') <
       eventOrder.indexOf('brain.confirmation-resolved:approved'),
   );
 
   // Duplicate response after approval is ignored
-  emitSignal(
-    brain,
-    ToolDispatcherSignalType.CONFIRMATION_RESPONSE,
-    {
-      taskId: requiredEvents[0].taskId,
-      confirmationId: requiredEvents[0].confirmationId,
-      approved: true,
-    },
-    'offscreen-brain:offscreen-tool-dispatcher',
-  );
-  assert.equal(clearedConfirmations.length, 1);
+  emitSignal(brain, BrainSignalType.CONFIRMATION_RESPONSE, {
+    taskId: requiredEvents[0].taskId,
+    confirmationId: requiredEvents[0].confirmationId,
+    approved: true,
+    source: 'voice',
+  });
+  assert.equal(toolDecisions.length, 1);
   assert.equal(resolvedEvents.length, 1);
 
   brain.denervate();
 });
 
-test('OffscreenBrainUca emits single CLEAR_CONFIRMATION and brain.confirmation-resolved across reject, timeout, and hard-cancel without duplicates', () => {
+test('OffscreenBrainUca emits single brain.confirmation-resolved across reject, timeout, and hard-cancel without duplicates', () => {
   const brain = new OffscreenBrainUca();
   brain.innervate();
 
   const requiredEvents: BrainConfirmationRequired[] = [];
   const resolvedEvents: BrainConfirmationResolved[] = [];
-  const clearedConfirmations: Array<{ confirmationId?: string }> = [];
+  const toolCancels: Array<{ reason: string; keepPersistent?: boolean }> = [];
 
   listenSignal<BrainConfirmationRequired>(brain, BrainSignalType.CONFIRMATION_REQUIRED, (v) =>
     requiredEvents.push(v),
@@ -7679,10 +7552,10 @@ test('OffscreenBrainUca emits single CLEAR_CONFIRMATION and brain.confirmation-r
   listenSignal<BrainConfirmationResolved>(brain, BrainSignalType.CONFIRMATION_RESOLVED, (v) =>
     resolvedEvents.push(v),
   );
-  listenSignal<{ confirmationId?: string }>(
+  listenSignal<{ reason: string; keepPersistent?: boolean }>(
     brain,
-    ToolDispatcherSignalType.CLEAR_CONFIRMATION,
-    (v) => clearedConfirmations.push(v),
+    ToolDispatcherSignalType.CANCEL,
+    (v) => toolCancels.push(v),
   );
 
   emitSignal(
@@ -7717,63 +7590,65 @@ test('OffscreenBrainUca emits single CLEAR_CONFIRMATION and brain.confirmation-r
       actionHashExpiresAt: Date.now() + 45_000,
       timestamp: Date.now(),
     });
-    emitSignal(
-      brain,
-      LlmSignalType.RESPONSE,
-      {
-        text: JSON.stringify({
-          actions: [{ tool: 'delete_user_data', args: { collection: 'requirements' } }],
-        }),
-      },
-      'offscreen-brain:offscreen-llm',
-    );
+    emitPlanStream(brain, [{ tool: 'delete_user_data', args: { collection: 'requirements' } }]);
   };
 
-  // Case 1: Explicit PiP reject -> single CLEAR_CONFIRMATION + single 'rejected' even after TaskPlanner emits CANCELLED
+  // Case 1: Explicit PiP reject -> single 'rejected' from confirmation-resolved, then task-cancelled settles turn cleanly without duplicate
   triggerConfirmation('turn_reject_1', 'en-US', 'Delete saved search criteria', 'ah_rej_1');
   assert.equal(requiredEvents.length, 1);
-  assert.equal(requiredEvents[0].voiceCommand, 'Confirm delete saved search criteria');
+  assert.equal(requiredEvents[0].voiceCommand, 'Confirm Delete saved search criteria');
   emitSignal(
     brain,
-    ToolDispatcherSignalType.CONFIRMATION_RESPONSE,
+    ToolDispatcherSignalType.CONFIRMATION_RESOLVED,
     {
       taskId: requiredEvents[0].taskId,
       confirmationId: requiredEvents[0].confirmationId,
-      approved: false,
+      status: 'rejected',
       reason: 'user_clicked_cancel',
+      timestamp: Date.now(),
     },
     'offscreen-brain:offscreen-tool-dispatcher',
   );
-  assert.equal(clearedConfirmations.length, 1);
   assert.equal(resolvedEvents.length, 1);
   assert.equal(resolvedEvents[0].status, 'rejected');
   assert.equal(brain.body?.activeConfirmation, null);
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.TASK_CANCELLED,
+    {
+      taskId: requiredEvents[0].taskId,
+      reason: 'user_clicked_cancel',
+      retainedSteps: [],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+  assert.equal(resolvedEvents.length, 1);
   assert.equal(brain.body?.activeGoal, null);
   assert.equal(brain.body?.taskPhase, 'idle');
 
-  // Case 2: TaskPlanner confirmation_timeout -> single CLEAR_CONFIRMATION + single 'expired'
+  // Case 2: ToolDispatcher confirmation_timeout task-cancelled fallback -> single 'expired'
   triggerConfirmation('turn_timeout_2', 'ja-JP', '保存データを削除', 'ah_to_2');
   assert.equal(requiredEvents.length, 2);
   assert.equal(requiredEvents[1].voiceCommand, '確認します 保存データを削除');
   emitSignal(
     brain,
-    TaskPlannerSignalType.CANCELLED,
+    ToolDispatcherSignalType.TASK_CANCELLED,
     {
       taskId: 'turn_timeout_2',
       reason: 'confirmation_timeout',
       retainedSteps: [],
       timestamp: Date.now(),
     },
-    'offscreen-brain:offscreen-task-planner',
+    'offscreen-brain:offscreen-tool-dispatcher',
   );
-  assert.equal(clearedConfirmations.length, 2);
   assert.equal(resolvedEvents.length, 2);
   assert.equal(resolvedEvents[1].status, 'expired');
   assert.equal(resolvedEvents[1].reason, 'confirmation_timeout');
   assert.equal(brain.body?.activeConfirmation, null);
   assert.equal(brain.body?.taskPhase, 'idle');
 
-  // Case 3: Hard cancel (assistant-muted) -> single CLEAR_CONFIRMATION + single 'cancelled' (no duplicate from TaskPlanner.CANCELLED)
+  // Case 3: Hard cancel (assistant-muted) -> forwards tool-dispatcher.cancel + single 'cancelled' (no duplicate from task-cancelled)
   triggerConfirmation('turn_hardcancel_3', 'es', 'Confirmo borrar datos', 'ah_hc_3');
   assert.equal(requiredEvents.length, 3);
   // Already-prefixed title does not duplicate "Confirmo"
@@ -7783,7 +7658,7 @@ test('OffscreenBrainUca emits single CLEAR_CONFIRMATION and brain.confirmation-r
     pauseFlow: false,
     preservePersistence: false,
   });
-  assert.equal(clearedConfirmations.length, 3);
+  assert.equal(toolCancels.some((c) => c.reason === 'assistant-muted'), true);
   assert.equal(resolvedEvents.length, 3);
   assert.equal(resolvedEvents[2].status, 'cancelled');
   assert.equal(resolvedEvents[2].reason, 'assistant-muted');
@@ -7802,6 +7677,9 @@ test('OffscreenBrainUca injects GOAL_COMPLETENESS into [BRAIN_REQUEST] systemIns
   const frameCancels: Array<{ actionHash?: string; reason?: string }> = [];
 
   listenSignal<{ systemInstruction?: string; prompt?: string }>(brain, LlmSignalType.INFER, (v) =>
+    llmInfers.push(v),
+  );
+  listenSignal<{ systemInstruction?: string; prompt?: string }>(brain, LlmSignalType.STREAM, (v) =>
     llmInfers.push(v),
   );
   listenSignal<{ result: Record<string, unknown> }>(brain, BrainSignalType.COMPLETED, (v) =>
@@ -7910,45 +7788,41 @@ test('OffscreenBrainUca injects GOAL_COMPLETENESS into [BRAIN_REQUEST] systemIns
   );
 
   // (b) Composite plan (user-data + interaction-page) does NOT fast-path; enters validating with activeGoal preserved
+  emitPlanStream(brain, [
+    { tool: 'save_user_data', args: { collection: 'requirements' } },
+    { tool: 'page.scroll', args: { direction: 'down' } },
+  ]);
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
-    {
-      text: JSON.stringify({
-        actions: [
-          { tool: 'save_user_data', args: { collection: 'requirements' } },
-          { tool: 'page.scroll', args: { direction: 'down' } },
-        ],
-      }),
-    },
-    'offscreen-brain:offscreen-llm',
-  );
-  emitSignal(
-    brain,
-    TaskPlannerSignalType.COMPLETED,
+    ToolDispatcherSignalType.TASK_COMPLETED,
     {
       taskId: 'turn_composite_1',
       goal: 'Guardar criterio de 3 habitaciones y filtrar viviendas visibles',
       status: 'completed',
       results: [
         {
-          stepId: 's1',
-          action: 'save_user_data',
+          callId: 's1',
+          tool: 'save_user_data',
           ok: true,
           summary: 'Saved criteria',
-          hasPresentableOutput: false,
+          readOnly: false,
+          isNavigationAction: false,
         },
         {
-          stepId: 's2',
-          action: 'page.scroll',
+          callId: 's2',
+          tool: 'page.scroll',
           ok: true,
           summary: 'Scrolled viewport',
-          hasPresentableOutput: false,
+          readOnly: false,
+          isNavigationAction: false,
         },
       ],
+      isPureNonVisualData: false,
+      allStepsFailed: false,
+      primaryDomain: 'interaction-page',
       timestamp: Date.now(),
     },
-    'offscreen-brain:offscreen-task-planner',
+    'offscreen-brain:offscreen-tool-dispatcher',
   );
 
   assert.equal(completed.length, 0);
@@ -7974,35 +7848,30 @@ test('OffscreenBrainUca injects GOAL_COMPLETENESS into [BRAIN_REQUEST] systemIns
   });
   settlePrePlanCapture(brain);
 
+  emitPlanStream(brain, [{ tool: 'save_user_data', args: { collection: 'profile' } }]);
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
-    {
-      text: JSON.stringify({
-        actions: [{ tool: 'save_user_data', args: { collection: 'profile' } }],
-      }),
-    },
-    'offscreen-brain:offscreen-llm',
-  );
-  emitSignal(
-    brain,
-    TaskPlannerSignalType.COMPLETED,
+    ToolDispatcherSignalType.TASK_COMPLETED,
     {
       taskId: 'turn_pure_ud_2',
       goal: 'Guardar el nombre del usuario en su perfil',
       status: 'completed',
       results: [
         {
-          stepId: 's1',
-          action: 'save_user_data',
+          callId: 's1',
+          tool: 'save_user_data',
           ok: true,
           summary: 'Saved profile name',
-          hasPresentableOutput: false,
+          readOnly: false,
+          isNavigationAction: false,
         },
       ],
+      isPureNonVisualData: true,
+      allStepsFailed: false,
+      primaryDomain: 'user-data',
       timestamp: Date.now(),
     },
-    'offscreen-brain:offscreen-task-planner',
+    'offscreen-brain:offscreen-tool-dispatcher',
   );
 
   assert.equal(completed.length, 1);
@@ -8031,10 +7900,12 @@ test('OffscreenBrainUca skips CAPTURE_VISIBLE on frame-ready carrying viewportMa
   listenSignal<{ prompt?: string; imageDataUrl?: string }>(brain, LlmSignalType.INFER, (v) =>
     llmInfers.push(v),
   );
+  listenSignal<{ prompt?: string; imageDataUrl?: string }>(brain, LlmSignalType.STREAM, (v) =>
+    llmInfers.push(v),
+  );
 
   const pageUrl = 'https://portal.example/search/homes';
-  emitSignal(brain, BrainSignalType.SET_SYNC, {
-    pendingAssistantInference: false,
+  emitSignal(brain, BrainSignalType.RESUME, {
     reason: 'pip-opened',
   });
   emitSignal(
@@ -8125,16 +7996,15 @@ test('OffscreenBrainUca skips CAPTURE_VISIBLE on frame-ready carrying viewportMa
 
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
+    LlmSignalType.FIELDS,
     {
-      text: JSON.stringify({
         targetDescription: 'Search page loaded',
         visualContext: '24 results available from 280,000 EUR with Filter 3+ rooms and Sort controls.',
         goalStatus: 'none',
         nextActions: [],
         elements: [],
         observedControls: ['Filter 3+ rooms', 'Sort'],
-      }),
+      timestamp: Date.now(),
     },
     'offscreen-brain:offscreen-llm',
   );
@@ -8164,10 +8034,12 @@ test('OffscreenBrainUca resets liveViewportMap on trailing mutating click or map
   listenSignal<{ prompt?: string; imageDataUrl?: string }>(brain, LlmSignalType.INFER, (v) =>
     llmInfers.push(v),
   );
+  listenSignal<{ prompt?: string; imageDataUrl?: string }>(brain, LlmSignalType.STREAM, (v) =>
+    llmInfers.push(v),
+  );
 
   const pageUrl = 'https://portal.example/listings/1';
-  emitSignal(brain, BrainSignalType.SET_SYNC, {
-    pendingAssistantInference: false,
+  emitSignal(brain, BrainSignalType.RESUME, {
     reason: 'pip-opened',
   });
   emitSignal(
@@ -8249,15 +8121,14 @@ test('OffscreenBrainUca resets liveViewportMap on trailing mutating click or map
   );
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
+    LlmSignalType.FIELDS,
     {
-      text: JSON.stringify({
         targetDescription: 'Initial load',
         visualContext: 'Initial listing view.',
         goalStatus: 'none',
         nextActions: [],
         elements: [],
-      }),
+      timestamp: Date.now(),
     },
     'offscreen-brain:offscreen-llm',
   );
@@ -8313,15 +8184,14 @@ test('OffscreenBrainUca resets liveViewportMap on trailing mutating click or map
 
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
+    LlmSignalType.FIELDS,
     {
-      text: JSON.stringify({
         targetDescription: 'Clicked apply',
         visualContext: 'Filter applied via click.',
         goalStatus: 'none',
         nextActions: [],
         elements: [],
-      }),
+      timestamp: Date.now(),
     },
     'offscreen-brain:offscreen-llm',
   );
@@ -8350,15 +8220,14 @@ test('OffscreenBrainUca resets liveViewportMap on trailing mutating click or map
   );
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
+    LlmSignalType.FIELDS,
     {
-      text: JSON.stringify({
         targetDescription: 'Reloaded',
         visualContext: 'Reloaded map.',
         goalStatus: 'none',
         nextActions: [],
         elements: [],
-      }),
+      timestamp: Date.now(),
     },
     'offscreen-brain:offscreen-llm',
   );
@@ -8406,15 +8275,14 @@ test('OffscreenBrainUca resets liveViewportMap on trailing mutating click or map
 
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
+    LlmSignalType.FIELDS,
     {
-      text: JSON.stringify({
         targetDescription: 'Scrolled viewport',
         visualContext: 'Scrolled section visible.',
         goalStatus: 'none',
         nextActions: [],
         elements: [],
-      }),
+      timestamp: Date.now(),
     },
     'offscreen-brain:offscreen-llm',
   );
@@ -8433,6 +8301,9 @@ test('OffscreenBrainUca clears stale viewportMap on synthetic validate_* frames 
     captures.push(v),
   );
   listenSignal<{ prompt?: string; imageDataUrl?: string }>(brain, LlmSignalType.INFER, (v) =>
+    llmInfers.push(v),
+  );
+  listenSignal<{ prompt?: string; imageDataUrl?: string }>(brain, LlmSignalType.STREAM, (v) =>
     llmInfers.push(v),
   );
 
@@ -8466,8 +8337,7 @@ test('OffscreenBrainUca clears stale viewportMap on synthetic validate_* frames 
     },
     'offscreen-brain:offscreen-tool-dispatcher',
   );
-  emitSignal(brain, BrainSignalType.SET_SYNC, {
-    pendingAssistantInference: false,
+  emitSignal(brain, BrainSignalType.RESUME, {
     reason: 'pip-opened',
   });
   emitSignal(
@@ -8547,15 +8417,14 @@ test('OffscreenBrainUca clears stale viewportMap on synthetic validate_* frames 
   );
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
+    LlmSignalType.FIELDS,
     {
-      text: JSON.stringify({
         targetDescription: 'Detail loaded',
         visualContext: 'Detail 99 loaded with Photos button.',
         goalStatus: 'none',
         nextActions: [],
         elements: [],
-      }),
+      timestamp: Date.now(),
     },
     'offscreen-brain:offscreen-llm',
   );
@@ -8572,23 +8441,29 @@ test('OffscreenBrainUca clears stale viewportMap on synthetic validate_* frames 
     actionHashExpiresAt: Date.now() + 45_000,
     timestamp: Date.now(),
   });
+  emitPlanStream(brain, [{ tool: 'page.click_at', args: { x: 300, y: 180 } }]);
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
-    { text: JSON.stringify({ actions: [{ tool: 'page.click_at', args: { x: 300, y: 180 } }] }) },
-    'offscreen-brain:offscreen-llm',
-  );
-  emitSignal(
-    brain,
-    TaskPlannerSignalType.COMPLETED,
+    ToolDispatcherSignalType.TASK_COMPLETED,
     {
       taskId: 'turn_val_clear_1',
       goal: 'Abrir galería de fotos',
       status: 'completed',
-      results: [{ stepId: 's1', action: 'page.click_at', ok: true, summary: 'Clicked', hasPresentableOutput: false }],
+      results: [
+        {
+          callId: 's1',
+          tool: 'page.click_at',
+          ok: true,
+          summary: 'Clicked',
+          readOnly: false,
+          isNavigationAction: false,
+        },
+      ],
+      isPureNonVisualData: false,
+      allStepsFailed: false,
       timestamp: Date.now(),
     },
-    'offscreen-brain:offscreen-task-planner',
+    'offscreen-brain:offscreen-tool-dispatcher',
   );
   emitSignal(
     brain,
@@ -8619,15 +8494,14 @@ test('OffscreenBrainUca clears stale viewportMap on synthetic validate_* frames 
   assert.equal(valPrompt.pageMemory?.viewportMap, undefined);
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
+    LlmSignalType.FIELDS,
     {
-      text: JSON.stringify({
         targetDescription: 'Gallery opened',
         visualContext: 'Gallery view open.',
         goalStatus: 'achieved',
         nextActions: [],
         elements: [],
-      }),
+      timestamp: Date.now(),
     },
     'offscreen-brain:offscreen-llm',
   );
@@ -8655,15 +8529,14 @@ test('OffscreenBrainUca clears stale viewportMap on synthetic validate_* frames 
   );
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
+    LlmSignalType.FIELDS,
     {
-      text: JSON.stringify({
         targetDescription: 'Reseeded',
         visualContext: 'Detail 99 reseeded.',
         goalStatus: 'none',
         nextActions: [],
         elements: [],
-      }),
+      timestamp: Date.now(),
     },
     'offscreen-brain:offscreen-llm',
   );
@@ -8679,49 +8552,40 @@ test('OffscreenBrainUca clears stale viewportMap on synthetic validate_* frames 
     actionHashExpiresAt: Date.now() + 45_000,
     timestamp: Date.now(),
   });
+  emitPlanStream(brain, [{ tool: 'capture_visible', args: {} }]);
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
-    { text: JSON.stringify({ actions: [{ tool: 'capture_visible', args: {} }] }) },
-    'offscreen-brain:offscreen-llm',
-  );
-  emitSignal(
-    brain,
-    ToolDispatcherSignalType.STEP_COMPLETED,
-    {
-      taskId: 'turn_precap_preserve_1',
-      stepId: 'turn_precap_preserve_1_step_1_capture_visible',
-      callId: 'turn_precap_preserve_1_step_1_capture_visible',
-      tool: 'capture_visible',
-      args: {},
-      ok: true,
-      data: { imageDataUrl: 'data:image/jpeg;base64,PRECAP_IMG' },
-      summary: 'Viewport captured.',
-      readOnly: true,
-      isNavigationAction: false,
-      timestamp: Date.now(),
-    },
-    'offscreen-brain:offscreen-tool-dispatcher',
-  );
-  emitSignal(
-    brain,
-    TaskPlannerSignalType.COMPLETED,
+    ToolDispatcherSignalType.TASK_COMPLETED,
     {
       taskId: 'turn_precap_preserve_1',
       goal: 'Inspeccionar visualmente las fotos de la vivienda',
       status: 'completed',
+      lastStepResult: {
+        callId: 'turn_precap_preserve_1_step_1_capture_visible',
+        tool: 'capture_visible',
+        args: {},
+        ok: true,
+        data: { imageDataUrl: 'data:image/jpeg;base64,PRECAP_IMG' },
+        summary: 'Viewport captured.',
+        readOnly: true,
+        isNavigationAction: false,
+      },
       results: [
         {
-          stepId: 'turn_precap_preserve_1_step_1_capture_visible',
-          action: 'capture_visible',
+          callId: 'turn_precap_preserve_1_step_1_capture_visible',
+          tool: 'capture_visible',
           ok: true,
           summary: 'Viewport captured.',
-          hasPresentableOutput: true,
+          data: { imageDataUrl: 'data:image/jpeg;base64,PRECAP_IMG' },
+          readOnly: true,
+          isNavigationAction: false,
         },
       ],
+      isPureNonVisualData: false,
+      allStepsFailed: false,
       timestamp: Date.now(),
     },
-    'offscreen-brain:offscreen-task-planner',
+    'offscreen-brain:offscreen-tool-dispatcher',
   );
 
   const precapInfer = llmInfers[llmInfers.length - 1];
@@ -8732,15 +8596,14 @@ test('OffscreenBrainUca clears stale viewportMap on synthetic validate_* frames 
 
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
+    LlmSignalType.FIELDS,
     {
-      text: JSON.stringify({
         targetDescription: 'Photos inspected',
         visualContext: 'Bright living room with wooden flooring and terrace.',
         goalStatus: 'achieved',
         nextActions: [],
         elements: [],
-      }),
+      timestamp: Date.now(),
     },
     'offscreen-brain:offscreen-llm',
   );
@@ -8760,6 +8623,9 @@ test('OffscreenBrainUca skips pre-plan CAPTURE_VISIBLE when pageMemoryByUrl[curr
     captures.push(v),
   );
   listenSignal<{ prompt?: string; imageDataUrl?: string }>(brain, LlmSignalType.INFER, (v) =>
+    llmInfers.push(v),
+  );
+  listenSignal<{ prompt?: string; imageDataUrl?: string }>(brain, LlmSignalType.STREAM, (v) =>
     llmInfers.push(v),
   );
 
@@ -8784,8 +8650,7 @@ test('OffscreenBrainUca skips pre-plan CAPTURE_VISIBLE when pageMemoryByUrl[curr
     },
     'offscreen-brain:offscreen-tool-dispatcher',
   );
-  emitSignal(brain, BrainSignalType.SET_SYNC, {
-    pendingAssistantInference: false,
+  emitSignal(brain, BrainSignalType.RESUME, {
     reason: 'pip-opened',
   });
   emitSignal(
@@ -8865,15 +8730,14 @@ test('OffscreenBrainUca skips pre-plan CAPTURE_VISIBLE when pageMemoryByUrl[curr
   // Empty visualContext leaves lastVisualContext === null while persisting viewportMap into pageMemoryByUrl
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
+    LlmSignalType.FIELDS,
     {
-      text: JSON.stringify({
         targetDescription: 'Loaded',
         visualContext: '',
         goalStatus: 'none',
         nextActions: [],
         elements: [],
-      }),
+      timestamp: Date.now(),
     },
     'offscreen-brain:offscreen-llm',
   );
@@ -8910,7 +8774,7 @@ test('OffscreenBrainUca escalates text-only viewportMap validation to capture_vi
 
   const captures: Array<{ callId?: string }> = [];
   const llmInfers: Array<{ prompt?: string; imageDataUrl?: string }> = [];
-  const taskCommits: Array<{ taskId: string; steps: Array<{ id: string; action: string }> }> = [];
+  const dispatches: Array<{ taskId: string; actions: Array<{ tool: string; args: Record<string, unknown>; aim?: string }> }> = [];
   const completed: Array<{ result: Record<string, unknown> }> = [];
 
   listenSignal<{ callId?: string }>(brain, ToolDispatcherSignalType.CAPTURE_VISIBLE, (v) =>
@@ -8919,10 +8783,13 @@ test('OffscreenBrainUca escalates text-only viewportMap validation to capture_vi
   listenSignal<{ prompt?: string; imageDataUrl?: string }>(brain, LlmSignalType.INFER, (v) =>
     llmInfers.push(v),
   );
-  listenSignal<{ taskId: string; steps: Array<{ id: string; action: string }> }>(
+  listenSignal<{ prompt?: string; imageDataUrl?: string }>(brain, LlmSignalType.STREAM, (v) =>
+    llmInfers.push(v),
+  );
+  listenSignal<(typeof dispatches)[number]>(
     brain,
-    TaskPlannerSignalType.COMMIT,
-    (v) => taskCommits.push(v),
+    ToolDispatcherSignalType.DISPATCH_TASK,
+    (v) => dispatches.push(v),
   );
   listenSignal<{ result: Record<string, unknown> }>(brain, BrainSignalType.COMPLETED, (v) =>
     completed.push(v),
@@ -8958,8 +8825,7 @@ test('OffscreenBrainUca escalates text-only viewportMap validation to capture_vi
     },
     'offscreen-brain:offscreen-tool-dispatcher',
   );
-  emitSignal(brain, BrainSignalType.SET_SYNC, {
-    pendingAssistantInference: false,
+  emitSignal(brain, BrainSignalType.RESUME, {
     reason: 'pip-opened',
   });
   emitSignal(
@@ -8994,31 +8860,29 @@ test('OffscreenBrainUca escalates text-only viewportMap validation to capture_vi
   });
   settlePrePlanCapture(brain);
 
+  emitPlanStream(brain, [{ tool: 'page.scroll', args: { direction: 'down' } }]);
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
-    { text: JSON.stringify({ actions: [{ tool: 'page.scroll', args: { direction: 'down' } }] }) },
-    'offscreen-brain:offscreen-llm',
-  );
-  emitSignal(
-    brain,
-    TaskPlannerSignalType.COMPLETED,
+    ToolDispatcherSignalType.TASK_COMPLETED,
     {
       taskId: 'turn_escalate_1',
       goal: 'Inspeccionar el estilo visual de las fotos de la cocina',
       status: 'completed',
       results: [
         {
-          stepId: 'turn_escalate_1_step_1_page.scroll',
-          action: 'page.scroll',
+          callId: 'turn_escalate_1_step_1_page.scroll',
+          tool: 'page.scroll',
           ok: true,
           summary: 'Scrolled down.',
-          hasPresentableOutput: false,
+          readOnly: false,
+          isNavigationAction: false,
         },
       ],
+      isPureNonVisualData: false,
+      allStepsFailed: false,
       timestamp: Date.now(),
     },
-    'offscreen-brain:offscreen-task-planner',
+    'offscreen-brain:offscreen-tool-dispatcher',
   );
 
   const capturesBeforeFrame = captures.length;
@@ -9076,9 +8940,8 @@ test('OffscreenBrainUca escalates text-only viewportMap validation to capture_vi
   // LLM escalates via capture_visible in nextActions
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
+    LlmSignalType.FIELDS,
     {
-      text: JSON.stringify({
         targetDescription: 'Kitchen media section',
         visualContext: 'Kitchen gallery detected with media; screenshot required to describe style.',
         goalStatus: 'in_progress',
@@ -9090,53 +8953,53 @@ test('OffscreenBrainUca escalates text-only viewportMap validation to capture_vi
           },
         ],
         elements: [],
-      }),
+      timestamp: Date.now(),
     },
     'offscreen-brain:offscreen-llm',
   );
 
-  assert.equal(taskCommits.length, 2);
-  assert.equal(taskCommits[1].steps[0].action, 'capture_visible');
-  const retryTaskId = taskCommits[1].taskId;
-  const retryStepId = taskCommits[1].steps[0].id;
+  assert.equal(dispatches.length, 1);
+  assert.equal(dispatches[0].actions[0].tool, 'capture_visible');
+  assert.equal(
+    dispatches[0].actions[0].aim,
+    'Capturar la pantalla para observar el estilo visual de la cocina',
+  );
+  const retryTaskId = dispatches[0].taskId;
+  const retryCallId = `${retryTaskId}_step_1_capture_visible`;
 
   emitSignal(
     brain,
-    ToolDispatcherSignalType.STEP_COMPLETED,
-    {
-      taskId: retryTaskId,
-      stepId: retryStepId,
-      callId: retryStepId,
-      tool: 'capture_visible',
-      args: {},
-      ok: true,
-      data: { imageDataUrl: 'data:image/jpeg;base64,KITCHEN_STYLE_IMG' },
-      summary: 'Viewport captured.',
-      readOnly: true,
-      isNavigationAction: false,
-      timestamp: Date.now(),
-    },
-    'offscreen-brain:offscreen-tool-dispatcher',
-  );
-  emitSignal(
-    brain,
-    TaskPlannerSignalType.COMPLETED,
+    ToolDispatcherSignalType.TASK_COMPLETED,
     {
       taskId: retryTaskId,
       goal: 'Inspeccionar el estilo visual de las fotos de la cocina',
       status: 'completed',
+      lastStepResult: {
+        callId: retryCallId,
+        tool: 'capture_visible',
+        args: {},
+        ok: true,
+        data: { imageDataUrl: 'data:image/jpeg;base64,KITCHEN_STYLE_IMG' },
+        summary: 'Viewport captured.',
+        readOnly: true,
+        isNavigationAction: false,
+      },
       results: [
         {
-          stepId: retryStepId,
-          action: 'capture_visible',
+          callId: retryCallId,
+          tool: 'capture_visible',
           ok: true,
           summary: 'Viewport captured.',
-          hasPresentableOutput: true,
+          data: { imageDataUrl: 'data:image/jpeg;base64,KITCHEN_STYLE_IMG' },
+          readOnly: true,
+          isNavigationAction: false,
         },
       ],
+      isPureNonVisualData: false,
+      allStepsFailed: false,
       timestamp: Date.now(),
     },
-    'offscreen-brain:offscreen-task-planner',
+    'offscreen-brain:offscreen-tool-dispatcher',
   );
 
   // Pre-captured multimodal inference fires with imageDataUrl and hasScreenshot: true
@@ -9150,15 +9013,14 @@ test('OffscreenBrainUca escalates text-only viewportMap validation to capture_vi
 
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
+    LlmSignalType.FIELDS,
     {
-      text: JSON.stringify({
         targetDescription: 'Kitchen photograph',
         visualContext: 'Modern open kitchen with white matte cabinets and marble countertop.',
         goalStatus: 'achieved',
         nextActions: [],
         elements: [],
-      }),
+      timestamp: Date.now(),
     },
     'offscreen-brain:offscreen-llm',
   );
@@ -9204,8 +9066,7 @@ test('OffscreenBrainUca emits enriched brain.page-knowledge with memoryKey, visi
     },
     'offscreen-brain:offscreen-tool-dispatcher',
   );
-  emitSignal(brain, BrainSignalType.SET_SYNC, {
-    pendingAssistantInference: false,
+  emitSignal(brain, BrainSignalType.RESUME, {
     reason: 'pip-opened',
   });
   emitSignal(
@@ -9240,31 +9101,29 @@ test('OffscreenBrainUca emits enriched brain.page-knowledge with memoryKey, visi
   });
   settlePrePlanCapture(brain);
 
+  emitPlanStream(brain, [{ tool: 'page.click_at', args: { x: 240, y: 120 } }]);
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
-    { text: JSON.stringify({ actions: [{ tool: 'page.click_at', args: { x: 240, y: 120 } }] }) },
-    'offscreen-brain:offscreen-llm',
-  );
-  emitSignal(
-    brain,
-    TaskPlannerSignalType.COMPLETED,
+    ToolDispatcherSignalType.TASK_COMPLETED,
     {
       taskId: 'turn_enriched_pk_1',
       goal: goalText,
       status: 'completed',
       results: [
         {
-          stepId: 's1',
-          action: 'page.click_at',
+          callId: 's1',
+          tool: 'page.click_at',
           ok: true,
           summary: 'Clicked filter',
-          hasPresentableOutput: false,
+          readOnly: false,
+          isNavigationAction: false,
         },
       ],
+      isPureNonVisualData: false,
+      allStepsFailed: false,
       timestamp: Date.now(),
     },
-    'offscreen-brain:offscreen-task-planner',
+    'offscreen-brain:offscreen-tool-dispatcher',
   );
 
   const loadEvt = {
@@ -9312,9 +9171,8 @@ test('OffscreenBrainUca emits enriched brain.page-knowledge with memoryKey, visi
 
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
+    LlmSignalType.FIELDS,
     {
-      text: JSON.stringify({
         targetDescription: 'Filtered listing results',
         visualContext: '14 viviendas mostradas con 3+ habitaciones desde 245.000 EUR.',
         goalStatus: 'achieved',
@@ -9322,7 +9180,7 @@ test('OffscreenBrainUca emits enriched brain.page-knowledge with memoryKey, visi
         elements: [],
         observedControls: ['3+ habitaciones', 'Precio ascendente'],
         appliedFilters: ['3+ habitaciones', 'Precio ascendente'],
-      }),
+      timestamp: Date.now(),
     },
     'offscreen-brain:offscreen-llm',
   );
@@ -9364,8 +9222,7 @@ test('OffscreenBrainUca emits brain.page-knowledge on substantive passive user f
   );
 
   const pageUrl = 'https://portal.example/results?zone=north';
-  emitSignal(brain, BrainSignalType.SET_SYNC, {
-    pendingAssistantInference: false,
+  emitSignal(brain, BrainSignalType.RESUME, {
     reason: 'pip-opened',
   });
   emitSignal(
@@ -9447,16 +9304,15 @@ test('OffscreenBrainUca emits brain.page-knowledge on substantive passive user f
   );
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
+    LlmSignalType.FIELDS,
     {
-      text: JSON.stringify({
         targetDescription: 'Listings loaded',
         visualContext: '18 viviendas en zona norte.',
         goalStatus: 'none',
         nextActions: [],
         elements: [],
         observedControls: ['Garaje'],
-      }),
+      timestamp: Date.now(),
     },
     'offscreen-brain:offscreen-llm',
   );
@@ -9489,16 +9345,15 @@ test('OffscreenBrainUca emits brain.page-knowledge on substantive passive user f
   );
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
+    LlmSignalType.FIELDS,
     {
-      text: JSON.stringify({
         targetDescription: 'Listings reloaded',
         visualContext: '18 viviendas en zona norte.',
         goalStatus: 'none',
         nextActions: [],
         elements: [],
         observedControls: ['Garaje'],
-      }),
+      timestamp: Date.now(),
     },
     'offscreen-brain:offscreen-llm',
   );
@@ -9528,9 +9383,8 @@ test('OffscreenBrainUca emits brain.page-knowledge on substantive passive user f
   );
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
+    LlmSignalType.FIELDS,
     {
-      text: JSON.stringify({
         targetDescription: 'Garage filter active',
         visualContext: '9 viviendas en zona norte con garaje incluido.',
         goalStatus: 'none',
@@ -9538,7 +9392,7 @@ test('OffscreenBrainUca emits brain.page-knowledge on substantive passive user f
         elements: [],
         observedControls: ['Garaje'],
         appliedFilters: ['Con garaje'],
-      }),
+      timestamp: Date.now(),
     },
     'offscreen-brain:offscreen-llm',
   );
@@ -9605,9 +9459,8 @@ test('OffscreenBrainUca emits brain.page-knowledge on substantive passive user f
   );
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
+    LlmSignalType.FIELDS,
     {
-      text: JSON.stringify({
         targetDescription: 'Storage updated',
         visualContext: 'User requirements updated in local storage.',
         goalStatus: 'none',
@@ -9615,7 +9468,7 @@ test('OffscreenBrainUca emits brain.page-knowledge on substantive passive user f
         elements: [],
         observedControls: ['Requirements'],
         appliedFilters: ['Budget 300k'],
-      }),
+      timestamp: Date.now(),
     },
     'offscreen-brain:offscreen-llm',
   );
@@ -9632,6 +9485,9 @@ test('OffscreenBrainUca resolves newest enriched outline from non-load/post-clic
 
   const llmInfers: Array<{ prompt?: string; imageDataUrl?: string }> = [];
   listenSignal<{ prompt?: string; imageDataUrl?: string }>(brain, LlmSignalType.INFER, (v) =>
+    llmInfers.push(v),
+  );
+  listenSignal<{ prompt?: string; imageDataUrl?: string }>(brain, LlmSignalType.STREAM, (v) =>
     llmInfers.push(v),
   );
 
@@ -9663,8 +9519,7 @@ test('OffscreenBrainUca resolves newest enriched outline from non-load/post-clic
     },
     'offscreen-brain:offscreen-tool-dispatcher',
   );
-  emitSignal(brain, BrainSignalType.SET_SYNC, {
-    pendingAssistantInference: false,
+  emitSignal(brain, BrainSignalType.RESUME, {
     reason: 'pip-opened',
   });
   emitSignal(
@@ -9830,16 +9685,15 @@ test('OffscreenBrainUca resolves newest enriched outline from non-load/post-clic
 
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
+    LlmSignalType.FIELDS,
     {
-      text: JSON.stringify({
         targetDescription: 'Tab features opened',
         visualContext: 'Pestaña de características abierta en la ficha.',
         goalStatus: 'none',
         nextActions: [],
         elements: [],
         observedControls: ['Características'],
-      }),
+      timestamp: Date.now(),
     },
     'offscreen-brain:offscreen-llm',
   );
@@ -9929,16 +9783,15 @@ test('OffscreenBrainUca resolves newest enriched outline from non-load/post-clic
 
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
+    LlmSignalType.FIELDS,
     {
-      text: JSON.stringify({
         targetDescription: 'Price history loaded',
         visualContext: 'Histórico de precios visible tras la actualización SPA.',
         goalStatus: 'none',
         nextActions: [],
         elements: [],
         observedControls: ['Histórico de precios'],
-      }),
+      timestamp: Date.now(),
     },
     'offscreen-brain:offscreen-llm',
   );
@@ -10006,6 +9859,7 @@ test('OffscreenBrainUca fast-paths side-panel UI actions like open_workspace in 
     captures.push(v),
   );
   listenSignal<(typeof llmInfers)[number]>(brain, LlmSignalType.INFER, (v) => llmInfers.push(v));
+  listenSignal<(typeof llmInfers)[number]>(brain, LlmSignalType.STREAM, (v) => llmInfers.push(v));
   listenSignal<(typeof completed)[number]>(brain, BrainSignalType.COMPLETED, (v) =>
     completed.push(v),
   );
@@ -10043,55 +9897,41 @@ test('OffscreenBrainUca fast-paths side-panel UI actions like open_workspace in 
     timestamp: Date.now(),
   });
 
+  emitPlanStream(brain, [{ tool: 'open_workspace', args: { tab: 'sensitive-data' } }]);
   emitSignal(
     brain,
-    LlmSignalType.RESPONSE,
-    {
-      text: JSON.stringify({
-        actions: [{ tool: 'open_workspace', args: { tab: 'sensitive-data' } }],
-      }),
-    },
-    'offscreen-brain:offscreen-llm',
-  );
-
-  emitSignal(
-    brain,
-    ToolDispatcherSignalType.STEP_COMPLETED,
-    {
-      taskId: 'turn_ws_1',
-      stepId: 'turn_ws_1_step_1_open_workspace',
-      callId: 'turn_ws_1_step_1_open_workspace',
-      tool: 'open_workspace',
-      args: { tab: 'sensitive-data' },
-      ok: true,
-      readOnly: false,
-      isNavigationAction: false,
-      summary: 'Opened workspace on sensitive-data.',
-      data: { ok: true, tab: 'sensitive-data' },
-      timestamp: Date.now(),
-    },
-    'offscreen-brain:offscreen-tool-dispatcher',
-  );
-
-  emitSignal(
-    brain,
-    TaskPlannerSignalType.COMPLETED,
+    ToolDispatcherSignalType.TASK_COMPLETED,
     {
       taskId: 'turn_ws_1',
       goal: 'Abrir la sección sensitive-data del Workspace',
       status: 'completed',
+      lastStepResult: {
+        callId: 'turn_ws_1_step_1_open_workspace',
+        tool: 'open_workspace',
+        args: { tab: 'sensitive-data' },
+        ok: true,
+        readOnly: false,
+        isNavigationAction: false,
+        summary: 'Opened workspace on sensitive-data.',
+        data: { ok: true, tab: 'sensitive-data' },
+      },
       results: [
         {
-          stepId: 'turn_ws_1_step_1_open_workspace',
-          action: 'open_workspace',
+          callId: 'turn_ws_1_step_1_open_workspace',
+          tool: 'open_workspace',
           ok: true,
           summary: 'Opened workspace on sensitive-data.',
-          hasPresentableOutput: false,
+          data: { ok: true, tab: 'sensitive-data' },
+          readOnly: false,
+          isNavigationAction: false,
         },
       ],
+      isPureNonVisualData: true,
+      allStepsFailed: false,
+      primaryDomain: 'side-panel',
       timestamp: Date.now(),
     },
-    'offscreen-brain:offscreen-task-planner',
+    'offscreen-brain:offscreen-tool-dispatcher',
   );
 
   assert.equal(completed.length, 1);
@@ -10108,6 +9948,1864 @@ test('OffscreenBrainUca fast-paths side-panel UI actions like open_workspace in 
   );
   assert.equal(brain.body?.activeGoal, null);
   assert.equal(brain.body?.taskPhase, 'idle');
+
+  brain.denervate();
+});
+
+test('OffscreenBrainUca routes turn_plan and visual_event on llm.stream with emitFields/emitItemKeys/useFreshClone, parses resilient llm.fields item-by-item, and fails empty fields cleanly', () => {
+  const brain = new OffscreenBrainUca();
+  brain.innervate();
+
+  const inferPayloads: Array<{ intent?: string; tools?: unknown[] }> = [];
+  const streamPayloads: Array<{
+    intent?: string;
+    systemInstruction?: string;
+    imageDataUrl?: string;
+    emitFields?: boolean;
+    emitItemKeys?: string[];
+    useFreshClone?: boolean;
+    omitResponseConstraintInput?: boolean;
+    responseConstraint?: Record<string, unknown>;
+  }> = [];
+  const completed: Array<{ purpose: string; result: Record<string, unknown> }> = [];
+  const failed: Array<{ operation: string; message: string }> = [];
+
+  listenSignal<(typeof inferPayloads)[number]>(brain, LlmSignalType.INFER, (v) =>
+    inferPayloads.push(v),
+  );
+  listenSignal<(typeof streamPayloads)[number]>(brain, LlmSignalType.STREAM, (v) =>
+    streamPayloads.push(v),
+  );
+  listenSignal<(typeof completed)[number]>(brain, BrainSignalType.COMPLETED, (v) =>
+    completed.push(v),
+  );
+  listenSignal<(typeof failed)[number]>(brain, BrainSignalType.FAILED, (v) => failed.push(v));
+
+  emitSignal(brain, BrainSignalType.RESUME, { reason: 'pip-opened' });
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.TOOLS_UPDATED,
+    {
+      domainTools: {},
+      toolsByName: {
+        'page.scroll': {
+          name: 'page.scroll',
+          description: 'Scroll page',
+          inputSchema: { type: 'object', properties: { direction: { type: 'string' } } },
+          domain: 'interaction-page',
+          executor: 'interaction-page',
+          resource: 'page',
+          readOnly: false,
+        },
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.SESSION_UPDATED,
+    {
+      session: {
+        currentWindowId: 1,
+        currentTabId: 71,
+        currentUrl: 'https://example.test/list',
+        currentTitle: 'Catalog',
+        isCurrentTabVisible: true,
+        openTabs: [],
+        history: [],
+        updatedAt: Date.now(),
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  // Part A: both turn_plan and visual_event use llm.stream; turn_plan serializes AuthorizedTOOLS and sets emitItemKeys:['actions']
+  const hashA = 'ah_resilient_a';
+  emitSignal(brain, BrainSignalType.TURN, {
+    turnId: 'turn_resilient_a',
+    language: 'en',
+    userMessage: 'Check listings',
+    aim: { description: 'Read visible listings' },
+    actionHash: hashA,
+    actionHashExpiresAt: Date.now() + 45_000,
+    timestamp: Date.now(),
+  });
+  settlePrePlanCapture(brain);
+
+  assert.equal(inferPayloads.length, 0);
+  assert.equal(streamPayloads.length, 1);
+  assert.equal(streamPayloads[0].intent, LlmIntent.TOOLING);
+  assert.equal(streamPayloads[0].emitFields, true);
+  assert.deepEqual(streamPayloads[0].emitItemKeys, ['actions']);
+  assert.equal(streamPayloads[0].useFreshClone, true);
+  assert.equal(streamPayloads[0].omitResponseConstraintInput, true);
+  assert.equal(
+    (streamPayloads[0].systemInstruction ?? '').includes('AuthorizedTOOLS:'),
+    true,
+  );
+  const planProps = (streamPayloads[0].responseConstraint as { properties?: Record<string, unknown> } | undefined)?.properties;
+  assert.equal(Boolean(planProps && 'actions' in planProps), true);
+
+  emitPlanStream(brain, [{ tool: 'page.scroll', args: { direction: 'down' } }]);
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.TASK_COMPLETED,
+    {
+      taskId: 'turn_resilient_a',
+      goal: 'Read visible listings',
+      status: 'completed',
+      results: [
+        {
+          callId: 'step_1',
+          tool: 'page.scroll',
+          ok: true,
+          summary: 'Scrolled',
+          readOnly: false,
+          isNavigationAction: false,
+        },
+      ],
+      isPureNonVisualData: false,
+      allStepsFailed: false,
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  emitSignal(
+    brain,
+    FrameWindowSignalType.FRAME_READY,
+    {
+      frameId: 'frame_resilient_a',
+      actionHash: hashA,
+      origin: 'assisted',
+      tabId: 71,
+      url: 'https://example.test/list',
+      title: 'Catalog',
+      viewport: { width: 1280, height: 800, scrollX: 0, scrollY: 300 },
+      frameIndex: 1,
+      maxFrames: 2,
+      primaryEvent: {
+        eventId: 'evt_res_a',
+        eventType: 'scroll',
+        origin: 'assisted',
+        actionHash: hashA,
+        tabId: 71,
+        url: 'https://example.test/list',
+        title: 'Catalog',
+        viewport: { width: 1280, height: 800, scrollX: 0, scrollY: 300 },
+        target: { eid: 'doc', tag: 'document', elementType: 'scroll', rect: { x: 0, y: 0, left: 0, top: 0, width: 1280, height: 800 } },
+        timestamp: Date.now(),
+      },
+      events: [],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-frame-window',
+  );
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.VISUAL_CAPTURED,
+    {
+      callId: 'frame_resilient_a',
+      imageDataUrl: 'data:image/jpeg;base64,RESILIENT',
+      url: 'https://example.test/list',
+      title: 'Catalog',
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  assert.equal(inferPayloads.length, 0);
+  assert.equal(streamPayloads.length, 2);
+  assert.equal(streamPayloads[1].imageDataUrl, 'data:image/jpeg;base64,RESILIENT');
+  assert.equal(streamPayloads[1].emitFields, true);
+  assert.equal(streamPayloads[1].useFreshClone, true);
+  assert.equal(streamPayloads[1].omitResponseConstraintInput, true);
+  const visualProps = (streamPayloads[1].responseConstraint as { properties?: Record<string, unknown> } | undefined)?.properties;
+  assert.equal(Boolean(visualProps && 'visualContext' in visualProps), true);
+
+  const manyElements = [
+    { tag: 'div', text: 'Invalid out-of-range', x: 1500, y: 100 },
+    ...Array.from({ length: 25 }, (_, i) => ({
+      tag: 'article',
+      text: `Listing ${i + 1}`,
+      x: 100 + i,
+      y: 200,
+    })),
+  ];
+
+  emitSignal(
+    brain,
+    LlmSignalType.FIELDS,
+    {
+      targetDescription: 'Results grid',
+      visualContext: 'Listing 1: 340,000 EUR, 3 rooms.',
+      goalStatus: 'achieved',
+      elements: manyElements,
+      observedControls: ['Sort', '', 'Price filter'],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+
+  assert.equal(completed.length, 1);
+  assert.equal(failed.length, 0);
+  assert.equal(completed[0].result.elementsCount, 24);
+  assert.equal(brain.body?.lastVisualContext?.elements.length, 24);
+
+  // Part B: empty {} fields ({ timestamp }) from StreamTransformer MUST emit brain.failed cleanly
+  const hashB = 'ah_resilient_b';
+  emitSignal(brain, BrainSignalType.TURN, {
+    turnId: 'turn_resilient_b',
+    language: 'en',
+    userMessage: 'Check details',
+    aim: { description: 'Read details' },
+    actionHash: hashB,
+    actionHashExpiresAt: Date.now() + 45_000,
+    timestamp: Date.now(),
+  });
+  settlePrePlanCapture(brain);
+
+  emitPlanStream(brain, [{ tool: 'page.scroll', args: { direction: 'down' } }]);
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.TASK_COMPLETED,
+    {
+      taskId: 'turn_resilient_b',
+      goal: 'Read details',
+      status: 'completed',
+      results: [
+        {
+          callId: 'step_2',
+          tool: 'page.scroll',
+          ok: true,
+          summary: 'Scrolled',
+          readOnly: false,
+          isNavigationAction: false,
+        },
+      ],
+      isPureNonVisualData: false,
+      allStepsFailed: false,
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  emitSignal(
+    brain,
+    FrameWindowSignalType.FRAME_READY,
+    {
+      frameId: 'frame_resilient_b',
+      actionHash: hashB,
+      origin: 'assisted',
+      tabId: 71,
+      url: 'https://example.test/list',
+      title: 'Catalog',
+      viewport: { width: 1280, height: 800, scrollX: 0, scrollY: 600 },
+      frameIndex: 1,
+      maxFrames: 2,
+      primaryEvent: {
+        eventId: 'evt_res_b',
+        eventType: 'scroll',
+        origin: 'assisted',
+        actionHash: hashB,
+        tabId: 71,
+        url: 'https://example.test/list',
+        title: 'Catalog',
+        viewport: { width: 1280, height: 800, scrollX: 0, scrollY: 600 },
+        target: { eid: 'doc', tag: 'document', elementType: 'scroll', rect: { x: 0, y: 0, left: 0, top: 0, width: 1280, height: 800 } },
+        timestamp: Date.now(),
+      },
+      events: [],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-frame-window',
+  );
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.VISUAL_CAPTURED,
+    {
+      callId: 'frame_resilient_b',
+      imageDataUrl: 'data:image/jpeg;base64,RESILIENT_B',
+      url: 'https://example.test/list',
+      title: 'Catalog',
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+  emitSignal(
+    brain,
+    LlmSignalType.FIELDS,
+    { timestamp: Date.now() },
+    'offscreen-brain:offscreen-llm',
+  );
+
+  assert.equal(completed.length, 1);
+  assert.equal(failed.length, 1);
+  assert.equal(failed[0].operation, 'visual_event_validation');
+
+  brain.denervate();
+});
+
+test('OffscreenBrainUca drops orphaned queuedVisualFrame sharing actionHash across URL change when activeGoal finishes achieved', () => {
+  const brain = new OffscreenBrainUca();
+  brain.innervate();
+
+  const llmStreams: Array<{ prompt?: string }> = [];
+  const captures: Array<{ callId: string }> = [];
+  const completed: Array<{ purpose: string; result: Record<string, unknown> }> = [];
+  listenSignal<{ prompt?: string }>(brain, LlmSignalType.STREAM, (v) => llmStreams.push(v));
+  listenSignal<{ callId: string }>(brain, ToolDispatcherSignalType.CAPTURE_VISIBLE, (v) => captures.push(v));
+  listenSignal<(typeof completed)[number]>(brain, BrainSignalType.COMPLETED, (v) => completed.push(v));
+
+  emitSignal(brain, BrainSignalType.RESUME, { reason: 'pip-opened' });
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.TOOLS_UPDATED,
+    {
+      domainTools: {},
+      toolsByName: {
+        'page.click_at': {
+          name: 'page.click_at',
+          description: 'Click element',
+          inputSchema: { type: 'object', properties: { x: { type: 'number' }, y: { type: 'number' } } },
+          domain: 'interaction-page',
+          executor: 'interaction-page',
+          resource: 'page',
+          readOnly: false,
+        },
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.SESSION_UPDATED,
+    {
+      session: {
+        currentWindowId: 1,
+        currentTabId: 77,
+        currentUrl: 'https://example.test/url-a',
+        currentTitle: 'Page A',
+        isCurrentTabVisible: true,
+        openTabs: [],
+        history: [],
+        updatedAt: Date.now(),
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  const hash = 'ah_orphan_drop';
+  emitSignal(brain, BrainSignalType.TURN, {
+    turnId: 'turn_orphan_drop',
+    language: 'en',
+    userMessage: 'Open details tab',
+    aim: { description: 'Open details tab and confirm heading' },
+    actionHash: hash,
+    actionHashExpiresAt: Date.now() + 45_000,
+    timestamp: Date.now(),
+  });
+  settlePrePlanCapture(brain);
+
+  emitPlanStream(brain, [{ tool: 'page.click_at', args: { x: 120, y: 240 } }]);
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.TASK_COMPLETED,
+    {
+      taskId: 'turn_orphan_drop',
+      goal: 'Open details tab and confirm heading',
+      status: 'completed',
+      results: [
+        {
+          callId: 'step_click',
+          tool: 'page.click_at',
+          ok: true,
+          summary: 'Clicked',
+          readOnly: false,
+          isNavigationAction: false,
+        },
+      ],
+      isPureNonVisualData: false,
+      allStepsFailed: false,
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  emitSignal(
+    brain,
+    FrameWindowSignalType.FRAME_READY,
+    {
+      frameId: 'frame_url_a',
+      actionHash: hash,
+      origin: 'assisted',
+      tabId: 77,
+      url: 'https://example.test/url-a',
+      title: 'Page A',
+      viewport: { width: 1280, height: 800, scrollX: 0, scrollY: 0 },
+      frameIndex: 1,
+      maxFrames: 2,
+      primaryEvent: {
+        eventId: 'evt_a',
+        eventType: 'click',
+        origin: 'assisted',
+        actionHash: hash,
+        tabId: 77,
+        url: 'https://example.test/url-a',
+        title: 'Page A',
+        viewport: { width: 1280, height: 800, scrollX: 0, scrollY: 0 },
+        target: { eid: 'btn', tag: 'button', elementType: 'button', rect: { x: 120, y: 240, left: 100, top: 220, width: 40, height: 40 } },
+        timestamp: Date.now(),
+      },
+      events: [],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-frame-window',
+  );
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.VISUAL_CAPTURED,
+    {
+      callId: 'frame_url_a',
+      imageDataUrl: 'data:image/jpeg;base64,URL_A',
+      url: 'https://example.test/url-a',
+      title: 'Page A',
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  emitSignal(
+    brain,
+    FrameWindowSignalType.FRAME_READY,
+    {
+      frameId: 'frame_url_b',
+      actionHash: hash,
+      origin: 'assisted',
+      tabId: 77,
+      url: 'https://example.test/url-b',
+      title: 'Page B',
+      viewport: { width: 1280, height: 800, scrollX: 0, scrollY: 0 },
+      frameIndex: 2,
+      maxFrames: 2,
+      primaryEvent: {
+        eventId: 'evt_b',
+        eventType: 'load',
+        origin: 'assisted',
+        actionHash: hash,
+        tabId: 77,
+        url: 'https://example.test/url-b',
+        title: 'Page B',
+        viewport: { width: 1280, height: 800, scrollX: 0, scrollY: 0 },
+        target: { eid: 'doc', tag: 'document', elementType: 'load', rect: { x: 0, y: 0, left: 0, top: 0, width: 1280, height: 800 } },
+        timestamp: Date.now(),
+      },
+      events: [],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-frame-window',
+  );
+  assert.equal(brain.body?.queuedVisualFrame?.frameId, 'frame_url_b');
+
+  const streamCountBeforeCompletion = llmStreams.length;
+  const captureCountBeforeCompletion = captures.length;
+
+  emitSignal(
+    brain,
+    LlmSignalType.FIELDS,
+    {
+      targetDescription: 'Details button',
+      visualContext: 'Details tab is open and heading confirmed.',
+      goalStatus: 'achieved',
+      elements: [],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+
+  assert.equal(completed.length, 1);
+  assert.equal(brain.body?.queuedVisualFrame, null);
+  assert.equal(brain.body?.activeVisualFrame, null);
+  assert.equal(brain.body?.activeGoal, null);
+  assert.equal(llmStreams.length, streamCountBeforeCompletion);
+  assert.equal(captures.length, captureCountBeforeCompletion);
+
+  brain.denervate();
+});
+
+test('OffscreenBrainUca streams turn_plan (llm.item -> enqueue-tool, llm.fields -> seal-task), consumes actionHash once on tool 0, reuses it on tool 1, and registers FrameWindow once', () => {
+  const brain = new OffscreenBrainUca();
+  brain.innervate();
+
+  const enqueuedTools: Array<{
+    taskId: string;
+    goal: string;
+    stepAim?: string;
+    actionHash?: string;
+    tool: string;
+    args: Record<string, unknown>;
+  }> = [];
+  const sealedTasks: Array<{ taskId: string }> = [];
+  const frameRegisters: Array<{ actionHash: string; aim: string }> = [];
+  const aimTraces: Array<{ stage: string; reset?: boolean }> = [];
+
+  listenSignal<(typeof enqueuedTools)[number]>(
+    brain,
+    ToolDispatcherSignalType.ENQUEUE_TOOL,
+    (v) => enqueuedTools.push(v),
+  );
+  listenSignal<(typeof sealedTasks)[number]>(
+    brain,
+    ToolDispatcherSignalType.SEAL_TASK,
+    (v) => sealedTasks.push(v),
+  );
+  listenSignal<(typeof frameRegisters)[number]>(
+    brain,
+    FrameWindowSignalType.REGISTER_ACTION,
+    (v) => frameRegisters.push(v),
+  );
+  listenSignal<(typeof aimTraces)[number]>(
+    brain,
+    BrainSignalType.AIM_TRACE,
+    (v) => aimTraces.push(v),
+  );
+
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.TOOLS_UPDATED,
+    {
+      domainTools: {},
+      toolsByName: {
+        'page.click_at': {
+          name: 'page.click_at',
+          description: 'Click element',
+          inputSchema: { type: 'object', properties: { x: { type: 'number' }, y: { type: 'number' } } },
+          domain: 'interaction-page',
+          executor: 'interaction-page',
+          resource: 'page',
+          readOnly: false,
+        },
+        'page.scroll': {
+          name: 'page.scroll',
+          description: 'Scroll viewport',
+          inputSchema: { type: 'object', properties: { direction: { type: 'string' } } },
+          domain: 'interaction-page',
+          executor: 'interaction-page',
+          resource: 'page',
+          readOnly: false,
+        },
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  const hash = 'ah_stream_oneshot_1';
+  emitSignal(brain, BrainSignalType.TURN, {
+    turnId: 'turn_stream_1',
+    language: 'en',
+    userMessage: 'Click button and scroll down',
+    aim: { description: 'Open panel and inspect results' },
+    actionHash: hash,
+    actionHashExpiresAt: Date.now() + 45_000,
+    timestamp: Date.now(),
+  });
+  settlePrePlanCapture(brain);
+
+  // Tool 0 arrives via llm.item -> one-shot actionHash consumed, FrameWindow registered once, enqueued
+  emitSignal(
+    brain,
+    LlmSignalType.ITEM,
+    {
+      key: 'actions',
+      index: 0,
+      item: {
+        tool: 'page.click_at',
+        argsJson: JSON.stringify({ x: 100, y: 200 }),
+        aim: 'Open filter drawer',
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+
+  assert.equal(enqueuedTools.length, 1);
+  assert.equal(enqueuedTools[0].taskId, 'turn_stream_1');
+  assert.equal(enqueuedTools[0].tool, 'page.click_at');
+  assert.equal(enqueuedTools[0].stepAim, 'Open filter drawer');
+  assert.equal(enqueuedTools[0].actionHash, hash);
+  assert.equal(brain.body?.activeActionHash, null);
+  assert.equal(brain.body?.activeActionHashExpiresAt, null);
+  assert.equal(brain.body?.streamedToolCount, 1);
+  assert.equal(brain.body?.taskPhase, 'executing');
+  assert.equal(frameRegisters.length, 1);
+  assert.equal(aimTraces.some((t) => t.stage === 'started' && t.reset === true), true);
+
+  // Tool 1 arrives via llm.item -> reuses activeGoal.actionHash without re-registering FrameWindow
+  emitSignal(
+    brain,
+    LlmSignalType.ITEM,
+    {
+      key: 'actions',
+      index: 1,
+      item: {
+        tool: 'page.scroll',
+        argsJson: JSON.stringify({ direction: 'down' }),
+        aim: 'Inspect results below',
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+
+  assert.equal(enqueuedTools.length, 2);
+  assert.equal(enqueuedTools[1].taskId, 'turn_stream_1');
+  assert.equal(enqueuedTools[1].tool, 'page.scroll');
+  assert.equal(enqueuedTools[1].actionHash, hash);
+  assert.equal(brain.body?.streamedToolCount, 2);
+  assert.equal(frameRegisters.length, 1);
+  assert.equal(sealedTasks.length, 0);
+
+  // Stream completes with llm.fields -> seals task and resets llmMode to idle
+  emitSignal(
+    brain,
+    LlmSignalType.FIELDS,
+    {
+      actions: [
+        { tool: 'page.click_at', argsJson: JSON.stringify({ x: 100, y: 200 }), aim: 'Open filter drawer' },
+        { tool: 'page.scroll', argsJson: JSON.stringify({ direction: 'down' }), aim: 'Inspect results below' },
+      ],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+
+  assert.equal(sealedTasks.length, 1);
+  assert.equal(sealedTasks[0].taskId, 'turn_stream_1');
+  assert.equal(brain.body?.llmMode, 'idle');
+
+  brain.denervate();
+});
+
+test('OffscreenBrainUca preserves awaiting_confirmation taskPhase when tool 1 arrives via llm.item after tool 0 requested confirmation', () => {
+  const brain = new OffscreenBrainUca();
+  brain.innervate();
+
+  const enqueuedTools: Array<{ tool: string; taskId: string }> = [];
+  const sealedTasks: Array<{ taskId: string }> = [];
+
+  listenSignal<(typeof enqueuedTools)[number]>(
+    brain,
+    ToolDispatcherSignalType.ENQUEUE_TOOL,
+    (v) => enqueuedTools.push(v),
+  );
+  listenSignal<(typeof sealedTasks)[number]>(
+    brain,
+    ToolDispatcherSignalType.SEAL_TASK,
+    (v) => sealedTasks.push(v),
+  );
+
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.TOOLS_UPDATED,
+    {
+      domainTools: {},
+      toolsByName: {
+        delete_user_data: {
+          name: 'delete_user_data',
+          description: 'Delete saved item',
+          inputSchema: { type: 'object', properties: { collection: { type: 'string' } } },
+          domain: 'user-data',
+          executor: 'dispatcher',
+          resource: 'user-data',
+          readOnly: false,
+          requiresConfirmation: true,
+        },
+        'page.scroll': {
+          name: 'page.scroll',
+          description: 'Scroll page',
+          inputSchema: { type: 'object', properties: { direction: { type: 'string' } } },
+          domain: 'interaction-page',
+          executor: 'interaction-page',
+          resource: 'page',
+          readOnly: false,
+        },
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  emitSignal(brain, BrainSignalType.TURN, {
+    turnId: 'turn_confirm_clobber_1',
+    language: 'en',
+    userMessage: 'Delete favorite and scroll',
+    aim: { description: 'Delete saved item and scroll' },
+    actionHash: 'ah_confirm_clobber_1',
+    actionHashExpiresAt: Date.now() + 45_000,
+    timestamp: Date.now(),
+  });
+  settlePrePlanCapture(brain);
+
+  // Tool 0 requires confirmation -> ToolDispatcher synchronously triggers confirmation-required -> taskPhase = 'awaiting_confirmation'
+  emitSignal(
+    brain,
+    LlmSignalType.ITEM,
+    {
+      key: 'actions',
+      index: 0,
+      item: {
+        tool: 'delete_user_data',
+        argsJson: JSON.stringify({ collection: 'properties' }),
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+  assert.equal(brain.body?.taskPhase, 'awaiting_confirmation');
+
+  // Tool 1 arrives while waiting for confirmation -> enqueued without overwriting taskPhase back to executing
+  emitSignal(
+    brain,
+    LlmSignalType.ITEM,
+    {
+      key: 'actions',
+      index: 1,
+      item: {
+        tool: 'page.scroll',
+        argsJson: JSON.stringify({ direction: 'down' }),
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+  assert.equal(enqueuedTools.length, 2);
+  assert.equal(brain.body?.taskPhase, 'awaiting_confirmation');
+
+  // Sealing stream keeps awaiting_confirmation intact
+  emitSignal(
+    brain,
+    LlmSignalType.FIELDS,
+    { actions: [], timestamp: Date.now() },
+    'offscreen-brain:offscreen-llm',
+  );
+  assert.equal(sealedTasks.length, 1);
+  assert.equal(brain.body?.taskPhase, 'awaiting_confirmation');
+  assert.equal(brain.body?.llmMode, 'idle');
+
+  emitSignal(brain, BrainSignalType.CANCEL, { reason: 'test-cleanup' });
+  brain.denervate();
+});
+
+test('OffscreenBrainUca cancels in-flight Llm stream when ToolDispatcher completes with allStepsFailed mid-stream', () => {
+  const brain = new OffscreenBrainUca();
+  brain.innervate();
+
+  const llmCancels: Array<{ reason?: string }> = [];
+  const failed: Array<{ operation: string }> = [];
+
+  listenSignal<{ reason?: string }>(brain, LlmSignalType.CANCEL, (v) => llmCancels.push(v));
+  listenSignal<{ operation: string }>(brain, BrainSignalType.FAILED, (v) => failed.push(v));
+
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.TOOLS_UPDATED,
+    {
+      domainTools: {},
+      toolsByName: {
+        'page.scroll': {
+          name: 'page.scroll',
+          description: 'Scroll page',
+          inputSchema: { type: 'object', properties: { direction: { type: 'string' } } },
+          domain: 'interaction-page',
+          executor: 'interaction-page',
+          resource: 'page',
+          readOnly: false,
+        },
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  emitSignal(brain, BrainSignalType.TURN, {
+    turnId: 'turn_shortcircuit_1',
+    language: 'en',
+    userMessage: 'Scroll down',
+    aim: { description: 'Scroll down on page' },
+    actionHash: 'ah_shortcircuit_1',
+    actionHashExpiresAt: Date.now() + 45_000,
+    timestamp: Date.now(),
+  });
+  settlePrePlanCapture(brain);
+
+  emitSignal(
+    brain,
+    LlmSignalType.ITEM,
+    {
+      key: 'actions',
+      index: 0,
+      item: { tool: 'page.scroll', argsJson: JSON.stringify({ direction: 'down' }) },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+  assert.equal(brain.body?.llmMode, 'turn_plan');
+
+  // ToolDispatcher short-circuits before llm.fields arrives
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.TASK_COMPLETED,
+    {
+      taskId: 'turn_shortcircuit_1',
+      goal: 'Scroll down on page',
+      status: 'failed',
+      results: [
+        {
+          callId: 'c1',
+          tool: 'page.scroll',
+          ok: false,
+          error: 'DOM detached',
+          summary: 'Failed to scroll',
+          readOnly: false,
+          isNavigationAction: false,
+        },
+      ],
+      isPureNonVisualData: false,
+      allStepsFailed: true,
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  assert.equal(llmCancels.some((c) => c.reason === 'task_short_circuited'), true);
+  assert.equal(brain.body?.llmMode, 'idle');
+  assert.equal(brain.body?.taskPhase, 'idle');
+  assert.equal(failed.length, 1);
+
+  brain.denervate();
+});
+
+test('OffscreenBrainUca cancels ToolDispatcher and FrameWindow on mid-stream llm.error after items were already enqueued', () => {
+  const brain = new OffscreenBrainUca();
+  brain.innervate();
+
+  const toolCancels: Array<{ reason: string; keepPersistent?: boolean }> = [];
+  const frameCancels: Array<{ reason?: string }> = [];
+  const failed: Array<{ operation: string; message: string }> = [];
+
+  listenSignal<(typeof toolCancels)[number]>(
+    brain,
+    ToolDispatcherSignalType.CANCEL,
+    (v) => toolCancels.push(v),
+  );
+  listenSignal<(typeof frameCancels)[number]>(
+    brain,
+    FrameWindowSignalType.CANCEL,
+    (v) => frameCancels.push(v),
+  );
+  listenSignal<(typeof failed)[number]>(
+    brain,
+    BrainSignalType.FAILED,
+    (v) => failed.push(v),
+  );
+
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.TOOLS_UPDATED,
+    {
+      domainTools: {},
+      toolsByName: {
+        'page.scroll': {
+          name: 'page.scroll',
+          description: 'Scroll page',
+          inputSchema: { type: 'object', properties: { direction: { type: 'string' } } },
+          domain: 'interaction-page',
+          executor: 'interaction-page',
+          resource: 'page',
+          readOnly: false,
+        },
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  emitSignal(brain, BrainSignalType.TURN, {
+    turnId: 'turn_stream_err_1',
+    language: 'en',
+    userMessage: 'Scroll down',
+    aim: { description: 'Scroll page' },
+    actionHash: 'ah_stream_err_1',
+    actionHashExpiresAt: Date.now() + 45_000,
+    timestamp: Date.now(),
+  });
+  settlePrePlanCapture(brain);
+
+  emitSignal(
+    brain,
+    LlmSignalType.ITEM,
+    {
+      key: 'actions',
+      index: 0,
+      item: { tool: 'page.scroll', argsJson: JSON.stringify({ direction: 'down' }) },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+
+  emitSignal(
+    brain,
+    LlmSignalType.ERROR,
+    { error: 'stream aborted unexpectedly', timestamp: Date.now() },
+    'offscreen-brain:offscreen-llm',
+  );
+
+  assert.equal(
+    toolCancels.some((c) => c.reason === 'llm_stream_error' && c.keepPersistent === true),
+    true,
+  );
+  assert.equal(frameCancels.some((c) => c.reason === 'llm_stream_error'), true);
+  assert.equal(brain.body?.llmMode, 'idle');
+  assert.equal(brain.body?.taskPhase, 'idle');
+  assert.equal(failed.length, 1);
+
+  brain.denervate();
+});
+
+test('OffscreenBrainUca dispatches visual_event retry via tool-dispatcher.dispatch-task preserving optional aim', () => {
+  const brain = new OffscreenBrainUca();
+  brain.innervate();
+
+  const dispatches: Array<{
+    taskId: string;
+    goal: string;
+    stepAim?: string;
+    language: string;
+    actionHash?: string;
+    actions: Array<{ tool: string; args: Record<string, unknown>; aim?: string }>;
+  }> = [];
+
+  listenSignal<(typeof dispatches)[number]>(
+    brain,
+    ToolDispatcherSignalType.DISPATCH_TASK,
+    (v) => dispatches.push(v),
+  );
+
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.TOOLS_UPDATED,
+    {
+      domainTools: {},
+      toolsByName: {
+        'page.scroll': {
+          name: 'page.scroll',
+          description: 'Scroll page',
+          inputSchema: { type: 'object', properties: { direction: { type: 'string' } } },
+          domain: 'interaction-page',
+          executor: 'interaction-page',
+          resource: 'page',
+          readOnly: false,
+        },
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  emitSignal(brain, BrainSignalType.RESUME, { reason: 'pip-opened' });
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.SESSION_UPDATED,
+    {
+      session: {
+        currentWindowId: 1,
+        currentTabId: 88,
+        currentUrl: 'https://example.test/retry',
+        currentTitle: 'Retry page',
+        isCurrentTabVisible: true,
+        openTabs: [],
+        history: [],
+        updatedAt: Date.now(),
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  const hash = 'ah_visual_dispatch_1';
+  emitSignal(brain, BrainSignalType.TURN, {
+    turnId: 'turn_visual_dispatch_1',
+    language: 'es',
+    userMessage: 'Mira la terraza',
+    aim: { description: 'Confirmar si hay terraza' },
+    actionHash: hash,
+    actionHashExpiresAt: Date.now() + 45_000,
+    timestamp: Date.now(),
+  });
+  settlePrePlanCapture(brain);
+
+  emitPlanStream(brain, [{ tool: 'page.scroll', args: { direction: 'down' } }]);
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.TASK_COMPLETED,
+    {
+      taskId: 'turn_visual_dispatch_1',
+      goal: 'Confirmar si hay terraza',
+      status: 'completed',
+      results: [
+        {
+          callId: 'c1',
+          tool: 'page.scroll',
+          ok: true,
+          summary: 'Scrolled',
+          readOnly: false,
+          isNavigationAction: false,
+        },
+      ],
+      isPureNonVisualData: false,
+      allStepsFailed: false,
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  emitSignal(
+    brain,
+    FrameWindowSignalType.FRAME_READY,
+    {
+      frameId: 'frame_vd_1',
+      actionHash: hash,
+      origin: 'assisted',
+      frameIndex: 1,
+      maxFrames: 2,
+      tabId: 88,
+      url: 'https://example.test/retry',
+      title: 'Retry page',
+      viewport: { width: 1280, height: 800, scrollX: 0, scrollY: 200 },
+      primaryEvent: {
+        eventId: 'evt_vd_1',
+        eventType: 'scroll',
+        origin: 'assisted',
+        actionHash: hash,
+        tabId: 88,
+        url: 'https://example.test/retry',
+        title: 'Retry page',
+        viewport: { width: 1280, height: 800, scrollX: 0, scrollY: 200 },
+        target: { eid: 'doc', tag: 'document', elementType: 'scroll', rect: { x: 0, y: 0, left: 0, top: 0, width: 1280, height: 800 } },
+        timestamp: Date.now(),
+      },
+      events: [],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-frame-window',
+  );
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.VISUAL_CAPTURED,
+    {
+      callId: 'frame_vd_1',
+      imageDataUrl: 'data:image/jpeg;base64,VD_1',
+      url: 'https://example.test/retry',
+      title: 'Retry page',
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  emitSignal(
+    brain,
+    LlmSignalType.FIELDS,
+    {
+      targetDescription: 'Gallery',
+      visualContext: 'Not yet visible.',
+      goalStatus: 'in_progress',
+      nextActions: [
+        { tool: 'page.scroll', argsJson: JSON.stringify({ direction: 'down' }), aim: 'Seguir bajando hasta la sección terraza' },
+      ],
+      elements: [],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+
+  assert.equal(dispatches.length, 1);
+  assert.equal(dispatches[0].taskId, 'turn_visual_dispatch_1_try_2');
+  assert.equal(dispatches[0].goal, 'Confirmar si hay terraza');
+  assert.equal(dispatches[0].language, 'es');
+  assert.equal(dispatches[0].actionHash, `${hash}:try_2`);
+  assert.equal(dispatches[0].actions.length, 1);
+  assert.equal(dispatches[0].actions[0].tool, 'page.scroll');
+  assert.deepEqual(dispatches[0].actions[0].args, { direction: 'down' });
+  assert.equal(dispatches[0].actions[0].aim, 'Seguir bajando hasta la sección terraza');
+
+  brain.denervate();
+});
+
+test('OffscreenBrainUca settles idle cleanly without validating when ToolDispatcher emits task-completed with status empty', () => {
+  const brain = new OffscreenBrainUca();
+  brain.innervate();
+
+  const completed: Array<{ tool: string; result: Record<string, unknown> }> = [];
+  const frameCancels: Array<{ actionHash?: string; reason?: string }> = [];
+
+  listenSignal<(typeof completed)[number]>(brain, BrainSignalType.COMPLETED, (v) =>
+    completed.push(v),
+  );
+  listenSignal<(typeof frameCancels)[number]>(brain, FrameWindowSignalType.CANCEL, (v) =>
+    frameCancels.push(v),
+  );
+
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.TOOLS_UPDATED,
+    {
+      domainTools: {},
+      toolsByName: {
+        'page.scroll': {
+          name: 'page.scroll',
+          description: 'Scroll page',
+          inputSchema: { type: 'object', properties: { direction: { type: 'string' } } },
+          domain: 'interaction-page',
+          executor: 'interaction-page',
+          resource: 'page',
+          readOnly: false,
+        },
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  const hash = 'ah_empty_task_1';
+  emitSignal(brain, BrainSignalType.TURN, {
+    turnId: 'turn_empty_task_1',
+    language: 'en',
+    userMessage: 'Scroll',
+    aim: { description: 'Scroll down' },
+    actionHash: hash,
+    actionHashExpiresAt: Date.now() + 45_000,
+    timestamp: Date.now(),
+  });
+  settlePrePlanCapture(brain);
+
+  emitPlanStream(brain, [{ tool: 'page.scroll', args: { direction: 'down' } }]);
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.TASK_COMPLETED,
+    {
+      taskId: 'turn_empty_task_1',
+      goal: 'Scroll down',
+      status: 'empty',
+      results: [],
+      isPureNonVisualData: false,
+      allStepsFailed: false,
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  assert.equal(brain.body?.taskPhase, 'idle');
+  assert.equal(brain.body?.activeGoal, null);
+  assert.equal(completed.length, 1);
+  assert.equal(completed[0].tool, 'none');
+  assert.equal(completed[0].result.skipped, true);
+  assert.equal(
+    frameCancels.some((c) => c.actionHash === hash && c.reason === 'empty_task'),
+    true,
+  );
+
+  brain.denervate();
+});
+
+test('OffscreenBrainUca drains early frame-window.ready queued during llmMode=turn_plan into visual validation on task-completed without deadlock', () => {
+  const brain = new OffscreenBrainUca();
+  brain.innervate();
+
+  const captures: Array<{ callId: string }> = [];
+  const registers: Array<{ actionHash: string }> = [];
+  const llmStreams: Array<{ prompt?: string; imageDataUrl?: string }> = [];
+  const completed: Array<{ purpose: string; result: Record<string, unknown> }> = [];
+
+  listenSignal<(typeof captures)[number]>(brain, ToolDispatcherSignalType.CAPTURE_VISIBLE, (v) =>
+    captures.push(v),
+  );
+  listenSignal<(typeof registers)[number]>(brain, FrameWindowSignalType.REGISTER_ACTION, (v) =>
+    registers.push(v),
+  );
+  listenSignal<(typeof llmStreams)[number]>(brain, LlmSignalType.STREAM, (v) =>
+    llmStreams.push(v),
+  );
+  listenSignal<(typeof completed)[number]>(brain, BrainSignalType.COMPLETED, (v) =>
+    completed.push(v),
+  );
+
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.TOOLS_UPDATED,
+    {
+      domainTools: {},
+      toolsByName: {
+        'page.click_at': {
+          name: 'page.click_at',
+          description: 'Click element',
+          inputSchema: { type: 'object', properties: { x: { type: 'number' }, y: { type: 'number' } } },
+          domain: 'interaction-page',
+          executor: 'interaction-page',
+          resource: 'page',
+          readOnly: false,
+        },
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  emitSignal(brain, BrainSignalType.RESUME, { reason: 'pip-opened' });
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.SESSION_UPDATED,
+    {
+      session: {
+        currentWindowId: 1,
+        currentTabId: 33,
+        currentUrl: 'https://example.test/early-frame',
+        currentTitle: 'Early Frame',
+        isCurrentTabVisible: true,
+        openTabs: [],
+        history: [],
+        updatedAt: Date.now(),
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  const hash = 'ah_early_frame_1';
+  emitSignal(brain, BrainSignalType.TURN, {
+    turnId: 'turn_early_frame_1',
+    language: 'en',
+    userMessage: 'Click open filters',
+    aim: { description: 'Open filters drawer' },
+    actionHash: hash,
+    actionHashExpiresAt: Date.now() + 45_000,
+    timestamp: Date.now(),
+  });
+  settlePrePlanCapture(brain);
+  captures.length = 0;
+
+  // Tool 0 streams while llmMode remains turn_plan
+  emitSignal(
+    brain,
+    LlmSignalType.ITEM,
+    {
+      key: 'actions',
+      index: 0,
+      item: { tool: 'page.click_at', argsJson: JSON.stringify({ x: 150, y: 220 }) },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+  assert.equal(brain.body?.llmMode, 'turn_plan');
+  assert.equal(registers.length, 1);
+
+  // Early DOM frame arrives BEFORE llm.fields seals the plan -> queued while llmMode === 'turn_plan'
+  const earlyEvt = {
+    eventId: 'evt_early_1',
+    eventType: 'click' as const,
+    actionHash: hash,
+    origin: 'assisted' as const,
+    tabId: 33,
+    url: 'https://example.test/early-frame',
+    title: 'Early Frame',
+    viewport: { width: 1280, height: 800, scrollX: 0, scrollY: 0 },
+    target: {
+      eid: 'btn_filter',
+      tag: 'button',
+      elementType: 'button',
+      rect: { x: 150, y: 220, left: 120, top: 200, width: 80, height: 32 },
+    },
+    timestamp: Date.now(),
+  };
+  emitSignal(
+    brain,
+    FrameWindowSignalType.FRAME_READY,
+    {
+      frameId: 'frame_early_1',
+      actionHash: hash,
+      origin: 'assisted',
+      frameIndex: 1,
+      maxFrames: 2,
+      tabId: 33,
+      url: 'https://example.test/early-frame',
+      title: 'Early Frame',
+      viewport: earlyEvt.viewport,
+      primaryEvent: earlyEvt,
+      events: [earlyEvt],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-frame-window',
+  );
+  assert.equal(brain.body?.queuedVisualFrame?.frameId, 'frame_early_1');
+  assert.equal(captures.length, 0);
+
+  // llm.fields seals task -> llmMode returns to idle while queuedVisualFrame stays queued
+  emitSignal(
+    brain,
+    LlmSignalType.FIELDS,
+    { actions: [], timestamp: Date.now() },
+    'offscreen-brain:offscreen-llm',
+  );
+  assert.equal(brain.body?.llmMode, 'idle');
+  assert.equal(brain.body?.queuedVisualFrame?.frameId, 'frame_early_1');
+
+  // ToolDispatcher completes -> Brain transitions to validating AND immediately drains queuedVisualFrame without deadlock
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.TASK_COMPLETED,
+    {
+      taskId: 'turn_early_frame_1',
+      goal: 'Open filters drawer',
+      status: 'completed',
+      results: [
+        {
+          callId: 'c1',
+          tool: 'page.click_at',
+          ok: true,
+          summary: 'Clicked',
+          readOnly: false,
+          isNavigationAction: false,
+        },
+      ],
+      isPureNonVisualData: false,
+      allStepsFailed: false,
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  assert.equal(brain.body?.taskPhase, 'validating');
+  assert.equal(brain.body?.queuedVisualFrame, null);
+  assert.equal(brain.body?.activeVisualFrame?.frameId, 'frame_early_1');
+  assert.equal(registers.length, 1);
+  assert.equal(captures.length, 1);
+  assert.equal(captures[0].callId, 'frame_early_1');
+
+  // Completing visual capture & validation finishes the goal cleanly
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.VISUAL_CAPTURED,
+    {
+      callId: 'frame_early_1',
+      imageDataUrl: 'data:image/jpeg;base64,EARLY_FRAME_IMG',
+      url: 'https://example.test/early-frame',
+      title: 'Early Frame',
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+  assert.equal(llmStreams.length, 2);
+  emitSignal(
+    brain,
+    LlmSignalType.FIELDS,
+    {
+      targetDescription: 'Filters drawer button',
+      visualContext: 'Filters drawer is now open.',
+      goalStatus: 'achieved',
+      elements: [],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+
+  assert.equal(completed.length, 1);
+  assert.equal(brain.body?.taskPhase, 'idle');
+  assert.equal(brain.body?.activeGoal, null);
+
+  brain.denervate();
+});
+
+test('OffscreenBrainUca clears activeGoal and drops stale queued assisted frame on mid-stream llm.error without launching visual_event', () => {
+  const brain = new OffscreenBrainUca();
+  brain.innervate();
+
+  const captures: Array<{ callId: string }> = [];
+  const toolCancels: Array<{ reason: string; keepPersistent?: boolean }> = [];
+  const frameCancels: Array<{ reason?: string }> = [];
+  const failed: Array<{ operation: string }> = [];
+
+  listenSignal<(typeof captures)[number]>(brain, ToolDispatcherSignalType.CAPTURE_VISIBLE, (v) =>
+    captures.push(v),
+  );
+  listenSignal<(typeof toolCancels)[number]>(brain, ToolDispatcherSignalType.CANCEL, (v) =>
+    toolCancels.push(v),
+  );
+  listenSignal<(typeof frameCancels)[number]>(brain, FrameWindowSignalType.CANCEL, (v) =>
+    frameCancels.push(v),
+  );
+  listenSignal<(typeof failed)[number]>(brain, BrainSignalType.FAILED, (v) => failed.push(v));
+
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.TOOLS_UPDATED,
+    {
+      domainTools: {},
+      toolsByName: {
+        'page.click_at': {
+          name: 'page.click_at',
+          description: 'Click element',
+          inputSchema: { type: 'object', properties: { x: { type: 'number' }, y: { type: 'number' } } },
+          domain: 'interaction-page',
+          executor: 'interaction-page',
+          resource: 'page',
+          readOnly: false,
+        },
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  emitSignal(brain, BrainSignalType.RESUME, { reason: 'pip-opened' });
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.SESSION_UPDATED,
+    {
+      session: {
+        currentWindowId: 1,
+        currentTabId: 34,
+        currentUrl: 'https://example.test/err-queued',
+        currentTitle: 'Err Queued',
+        isCurrentTabVisible: true,
+        openTabs: [],
+        history: [],
+        updatedAt: Date.now(),
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  const hash = 'ah_err_queued_1';
+  emitSignal(brain, BrainSignalType.TURN, {
+    turnId: 'turn_err_queued_1',
+    language: 'en',
+    userMessage: 'Click submit',
+    aim: { description: 'Submit search' },
+    actionHash: hash,
+    actionHashExpiresAt: Date.now() + 45_000,
+    timestamp: Date.now(),
+  });
+  settlePrePlanCapture(brain);
+  captures.length = 0;
+
+  emitSignal(
+    brain,
+    LlmSignalType.ITEM,
+    {
+      key: 'actions',
+      index: 0,
+      item: { tool: 'page.click_at', argsJson: JSON.stringify({ x: 80, y: 120 }) },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+
+  const evt = {
+    eventId: 'evt_err_q1',
+    eventType: 'click' as const,
+    actionHash: hash,
+    origin: 'assisted' as const,
+    tabId: 34,
+    url: 'https://example.test/err-queued',
+    title: 'Err Queued',
+    viewport: { width: 1280, height: 800, scrollX: 0, scrollY: 0 },
+    target: {
+      eid: 'btn_sub',
+      tag: 'button',
+      elementType: 'button',
+      rect: { x: 80, y: 120, left: 60, top: 100, width: 80, height: 32 },
+    },
+    timestamp: Date.now(),
+  };
+  emitSignal(
+    brain,
+    FrameWindowSignalType.FRAME_READY,
+    {
+      frameId: 'frame_err_q1',
+      actionHash: hash,
+      origin: 'assisted',
+      frameIndex: 1,
+      maxFrames: 2,
+      tabId: 34,
+      url: 'https://example.test/err-queued',
+      title: 'Err Queued',
+      viewport: evt.viewport,
+      primaryEvent: evt,
+      events: [evt],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-frame-window',
+  );
+  assert.equal(brain.body?.queuedVisualFrame?.frameId, 'frame_err_q1');
+
+  emitSignal(
+    brain,
+    LlmSignalType.ERROR,
+    { error: 'network reset', timestamp: Date.now() },
+    'offscreen-brain:offscreen-llm',
+  );
+
+  assert.equal(brain.body?.activeGoal, null);
+  assert.equal(brain.body?.queuedVisualFrame, null);
+  assert.equal(brain.body?.activeVisualFrame, null);
+  assert.equal(brain.body?.llmMode, 'idle');
+  assert.equal(brain.body?.taskPhase, 'idle');
+  assert.equal(captures.length, 0);
+  assert.equal(
+    toolCancels.some((c) => c.reason === 'llm_stream_error' && c.keepPersistent === true),
+    true,
+  );
+  assert.equal(frameCancels.some((c) => c.reason === 'llm_stream_error'), true);
+  assert.equal(failed.length, 1);
+
+  brain.denervate();
+});
+
+test('OffscreenBrainUca preserves dequeued pendingTurnQueue turn llmMode and LlmSignalType.STREAM across failed short-circuit and empty completion', () => {
+  const brain = new OffscreenBrainUca();
+  brain.innervate();
+
+  const llmStreams: Array<{ prompt?: string }> = [];
+  const llmCancels: Array<{ reason?: string }> = [];
+
+  listenSignal<(typeof llmStreams)[number]>(brain, LlmSignalType.STREAM, (v) =>
+    llmStreams.push(v),
+  );
+  listenSignal<(typeof llmCancels)[number]>(brain, LlmSignalType.CANCEL, (v) =>
+    llmCancels.push(v),
+  );
+
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.TOOLS_UPDATED,
+    {
+      domainTools: {},
+      toolsByName: {
+        save_user_data: {
+          name: 'save_user_data',
+          description: 'Save user data',
+          inputSchema: { type: 'object', properties: { collection: { type: 'string' } } },
+          domain: 'user-data',
+          executor: 'communication',
+          resource: 'user-data',
+          readOnly: false,
+          persistOnCancel: true,
+        },
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  // Case 1: Mid-stream allStepsFailed short-circuit while a queued turn is waiting
+  emitSignal(brain, BrainSignalType.TURN, {
+    turnId: 'turn_sc_first',
+    language: 'en',
+    userMessage: 'Save preference',
+    aim: { description: 'Save preference' },
+    actionHash: 'ah_sc_first',
+    actionHashExpiresAt: Date.now() + 45_000,
+    timestamp: Date.now(),
+  });
+  emitSignal(
+    brain,
+    LlmSignalType.ITEM,
+    {
+      key: 'actions',
+      index: 0,
+      item: { tool: 'save_user_data', argsJson: JSON.stringify({ collection: 'requirements' }) },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+  assert.equal(brain.body?.activeTaskHasPersistentTool, true);
+
+  emitSignal(brain, BrainSignalType.TURN, {
+    turnId: 'turn_sc_queued',
+    language: 'en',
+    userMessage: 'Save second preference',
+    aim: { description: 'Save second preference' },
+    actionHash: 'ah_sc_queued',
+    actionHashExpiresAt: Date.now() + 45_000,
+    timestamp: Date.now(),
+  });
+  assert.equal(brain.body?.pendingTurnQueue?.length, 1);
+
+  const streamsBeforeShortCircuit = llmStreams.length;
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.TASK_COMPLETED,
+    {
+      taskId: 'turn_sc_first',
+      goal: 'Save preference',
+      status: 'failed',
+      results: [
+        {
+          callId: 'c1',
+          tool: 'save_user_data',
+          ok: false,
+          error: 'storage failed',
+          summary: 'Storage write failed',
+          readOnly: false,
+          isNavigationAction: false,
+        },
+      ],
+      isPureNonVisualData: false,
+      allStepsFailed: true,
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  assert.equal(brain.body?.activeTurn?.turnId, 'turn_sc_queued');
+  assert.equal(brain.body?.llmMode, 'turn_plan');
+  assert.equal(brain.body?.taskPhase, 'planning');
+  assert.equal(brain.body?.pendingTurnQueue?.length, 0);
+  assert.equal(llmStreams.length, streamsBeforeShortCircuit + 1);
+  assert.equal(llmCancels.some((c) => c.reason === 'task_short_circuited'), false);
+
+  // Case 2: status === 'empty' completion while another queued turn is waiting
+  emitSignal(
+    brain,
+    LlmSignalType.ITEM,
+    {
+      key: 'actions',
+      index: 0,
+      item: { tool: 'save_user_data', argsJson: JSON.stringify({ collection: 'requirements' }) },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-llm',
+  );
+  emitSignal(brain, BrainSignalType.TURN, {
+    turnId: 'turn_empty_queued',
+    language: 'en',
+    userMessage: 'Save third preference',
+    aim: { description: 'Save third preference' },
+    actionHash: 'ah_empty_queued',
+    actionHashExpiresAt: Date.now() + 45_000,
+    timestamp: Date.now(),
+  });
+  assert.equal(brain.body?.pendingTurnQueue?.length, 1);
+
+  const streamsBeforeEmpty = llmStreams.length;
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.TASK_COMPLETED,
+    {
+      taskId: 'turn_sc_queued',
+      goal: 'Save second preference',
+      status: 'empty',
+      results: [],
+      isPureNonVisualData: false,
+      allStepsFailed: false,
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  assert.equal(brain.body?.activeTurn?.turnId, 'turn_empty_queued');
+  assert.equal(brain.body?.llmMode, 'turn_plan');
+  assert.equal(brain.body?.taskPhase, 'planning');
+  assert.equal(brain.body?.pendingTurnQueue?.length, 0);
+  assert.equal(llmStreams.length, streamsBeforeEmpty + 1);
+  assert.equal(BRAIN_PLAN_RULES.LIMITS.startsWith('Authorized TOOLS only;'), true);
+
+  brain.denervate();
+});
+
+test('Track 3 contracts: local-only favorites, (x, y) viewport centering, recentDialogs window (16 max / 12 plan / 10 visual), Cingulate episodic discards, and zero inline examples', () => {
+  assert.equal(MAX_BRAIN_RECENT_DIALOGS, 16);
+  assert.equal(BRAIN_PLAN_RULES.LIMITS.includes('NEVER click third-party website'), true);
+  assert.equal(BRAIN_PLAN_RULES.EXECUTION_MODEL.includes('(x, y)'), true);
+  assert.equal(BRAIN_VISUAL_EVENT_RULES.LIMITS.includes('normalized x, y'), true);
+  assert.equal(BRAIN_VISUAL_EVENT_RULES.OBJECTIVE.includes('recentDialogs'), true);
+  assert.equal(CINGULATE_ANALYST_SYSTEM_PROMPT.includes('episodic'), true);
+  assert.equal(CINGULATE_ANALYST_SYSTEM_PROMPT.includes('hostname'), true);
+
+  const inlineExamplePattern = /\b(?:such as|e\.g\.|for example|i\.e\.)\b/i;
+  for (const text of [
+    ...Object.values(BRAIN_PLAN_RULES),
+    ...Object.values(BRAIN_VISUAL_EVENT_RULES),
+    CINGULATE_ANALYST_SYSTEM_PROMPT,
+  ]) {
+    assert.equal(inlineExamplePattern.test(text), false);
+  }
+
+  const brain = new OffscreenBrainUca();
+  brain.innervate();
+
+  const streamPayloads: Array<{ prompt?: string }> = [];
+  listenSignal<(typeof streamPayloads)[number]>(brain, LlmSignalType.STREAM, (v) =>
+    streamPayloads.push(v),
+  );
+
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.TOOLS_UPDATED,
+    {
+      domainTools: {},
+      toolsByName: {
+        'page.scroll': {
+          name: 'page.scroll',
+          description: 'Scroll viewport',
+          inputSchema: { type: 'object', properties: { direction: { type: 'string' } } },
+          domain: 'interaction-page',
+          executor: 'communication',
+          resource: 'page',
+          readOnly: false,
+        },
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  emitSignal(brain, BrainSignalType.RESUME, { reason: 'pip-opened' });
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.SESSION_UPDATED,
+    {
+      session: {
+        currentWindowId: 1,
+        currentTabId: 44,
+        currentUrl: 'https://example.test/listings',
+        currentTitle: 'Listings',
+        isCurrentTabVisible: true,
+        openTabs: [],
+        history: [],
+        updatedAt: Date.now(),
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  const recentDialogs = Array.from({ length: 16 }, (_, idx) => ({
+    role: idx % 2 === 1 ? ('user' as const) : ('assistant' as const),
+    text: `Dialog turn ${idx + 1}`,
+  }));
+
+  const hash = 'ah_track3_dialogs';
+  emitSignal(brain, BrainSignalType.TURN, {
+    turnId: 'turn_track3_1',
+    language: 'en',
+    userMessage: 'Dialog turn 16',
+    aim: { description: 'Review visible listings against history' },
+    recentDialogs,
+    actionHash: hash,
+    actionHashExpiresAt: Date.now() + 45_000,
+    timestamp: Date.now(),
+  });
+  settlePrePlanCapture(brain);
+
+  assert.equal(streamPayloads.length, 1);
+  const planPrompt = streamPayloads[0].prompt ?? '';
+  assert.ok(planPrompt.startsWith('[BRAIN_REQUEST]\n'));
+  const planObj = JSON.parse(planPrompt.slice('[BRAIN_REQUEST]\n'.length)) as {
+    recentDialogs?: Array<{ role: string; text: string }>;
+  };
+  assert.equal(planObj.recentDialogs?.length, 12);
+  assert.equal(planObj.recentDialogs?.[0]?.text, 'Dialog turn 5');
+  assert.equal(planObj.recentDialogs?.[11]?.text, 'Dialog turn 16');
+
+  emitPlanStream(brain, [{ tool: 'page.scroll', args: { direction: 'down' } }]);
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.TASK_COMPLETED,
+    {
+      taskId: 'turn_track3_1',
+      goal: 'Review visible listings against history',
+      status: 'completed',
+      results: [
+        {
+          callId: 'c1',
+          tool: 'page.scroll',
+          ok: true,
+          summary: 'Scrolled',
+          readOnly: false,
+          isNavigationAction: false,
+        },
+      ],
+      isPureNonVisualData: false,
+      allStepsFailed: false,
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  const evt = {
+    eventId: 'evt_track3_1',
+    eventType: 'scroll' as const,
+    actionHash: hash,
+    origin: 'assisted' as const,
+    tabId: 44,
+    url: 'https://example.test/listings',
+    title: 'Listings',
+    viewport: { width: 1280, height: 800, scrollX: 0, scrollY: 300 },
+    target: {
+      eid: 'body',
+      tag: 'body',
+      elementType: 'scroll',
+      rect: { x: 0, y: 0, left: 0, top: 0, width: 1280, height: 800 },
+    },
+    timestamp: Date.now(),
+  };
+  emitSignal(
+    brain,
+    FrameWindowSignalType.FRAME_READY,
+    {
+      frameId: 'frame_track3_1',
+      actionHash: hash,
+      origin: 'assisted',
+      frameIndex: 1,
+      maxFrames: 2,
+      tabId: 44,
+      url: 'https://example.test/listings',
+      title: 'Listings',
+      viewport: evt.viewport,
+      primaryEvent: evt,
+      events: [evt],
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-frame-window',
+  );
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.VISUAL_CAPTURED,
+    {
+      callId: 'frame_track3_1',
+      imageDataUrl: 'data:image/jpeg;base64,TRACK3',
+      url: 'https://example.test/listings',
+      title: 'Listings',
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+
+  assert.equal(streamPayloads.length, 2);
+  const visualPrompt = streamPayloads[1].prompt ?? '';
+  assert.ok(visualPrompt.startsWith('[PAGE_EVENT_FRAME]\n'));
+  const visualObj = JSON.parse(visualPrompt.slice('[PAGE_EVENT_FRAME]\n'.length)) as {
+    recentDialogs?: Array<{ role: string; text: string }>;
+  };
+  assert.equal(visualObj.recentDialogs?.length, 10);
+  assert.equal(visualObj.recentDialogs?.[0]?.text, 'Dialog turn 7');
+  assert.equal(visualObj.recentDialogs?.[9]?.text, 'Dialog turn 16');
 
   brain.denervate();
 });

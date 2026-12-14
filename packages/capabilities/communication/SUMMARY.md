@@ -44,10 +44,13 @@
 
 ## Decorators (`src/decorators.mts`)
 - `@onStorageChanged<T = unknown>(targetEvent: string)`:
-  - Filtra señales de `communication.changed` comparando `payload.event === targetEvent`.
+  - Filtra señales de `communication.changed` comparando `(payload?.event ?? payload?.key) === targetEvent`.
   - Desempaqueta automáticamente `payload.value` en `signal.value` con tipado estricto `T`.
   - Si la señal recibida no corresponde a `targetEvent`, omite la ejecución del handler.
+  - Auto-registra cada handler (junto a su `methodKey`) en un registro `WeakMap` a nivel de módulo (`STORAGE_HANDLERS_BY_OWNER`, cero campos de instancia): mediante `contextOrKey.addInitializer(...)` por instancia en TypeScript Stage 3 y sobre el prototipo (`target`) en Stage 2 (`experimentalDecorators`), preservando la compatibilidad 100 % con llamadas directas (`this.onX(signal)`).
   - Compatible con TypeScript Stage 3 y experimentalDecorators, preservando la firma `SignalHandler` para `disposition.inputs`.
+- `dispatchStorageChanged(owner: object, rawSignal: Signal): void`:
+  - Resuelve `payload?.event ?? payload?.key` recorriendo `owner` y toda su cadena de prototipos (`Object.getPrototypeOf(...)` hasta `Object.prototype`) sobre `STORAGE_HANDLERS_BY_OWNER`, deduplicando por `methodKey` / `handler` cuando un método heredado está sombreado e invocando cada handler aplicable pasando `rawSignal`, eliminando el fan-out manual dentro de `handleCommunicationChanged`.
 
 ## Helper Functions & Methods
 - `writeSignal(event: string, value: unknown, writerId?: string): Promise<void>`: Persiste directamente una señal con clave `signal::<event>` y envelope `{ event, key, value, writerId, timestamp }` en Session Storage utilizando el bridge multiplataforma.

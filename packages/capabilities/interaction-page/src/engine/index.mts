@@ -118,7 +118,7 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
         type: DataType.SCROLL_PAYLOAD,
         schema: scrollPayloadSchema,
         description:
-          'Scroll the active page or a scrollable modal/drawer container (using optional x, y in 0..1000) by direction (down, up, top, bottom, or to with targetY and/or optional eid to center) and optional pixel amount',
+          'Scroll the active page or a scrollable modal/drawer container (using optional x, y in 0..1000) by direction (down, up, top, bottom, or to with targetY, eid, or normalized (x, y) to center a visible element, card, or image) and optional pixel amount',
         handler: EngineInteractionPage.prototype.handleScroll,
       },
       {
@@ -277,8 +277,12 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
   private handleScroll(signal: Signal): void {
     const parsed = scrollPayloadSchema.safeParse(signal?.value ?? {});
     const trimmedEid = parsed.success ? (parsed.data.eid?.trim() ?? '') : '';
+    const hasPointTarget = Boolean(
+      parsed.success && typeof parsed.data.x === 'number' && typeof parsed.data.y === 'number',
+    );
     const hasToTarget = Boolean(
-      parsed.success && (typeof parsed.data.targetY === 'number' || trimmedEid.length > 0),
+      parsed.success &&
+        (typeof parsed.data.targetY === 'number' || trimmedEid.length > 0 || hasPointTarget),
     );
     const missingToTarget = Boolean(
       parsed.success && parsed.data.direction === 'to' && !hasToTarget,
@@ -309,7 +313,7 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
     } else {
       const errorMessage = !parsed.success
         ? parsed.error.message
-        : 'targetY or eid is required when direction is "to".';
+        : 'targetY, eid, or normalized (x, y) is required when direction is "to".';
       const patch = this.buildValidationErrorPatch(
         InteractionPageTool.SCROLL,
         signal?.value,

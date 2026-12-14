@@ -8,6 +8,7 @@ import { EngineTelemetry } from '../src/engine/index.mts';
 import {
   extractSafeHost,
   mapSignalToGa4Event,
+  resetFunnelCursor,
   type FunnelCursor,
 } from '../src/funnel-tracker.mts';
 
@@ -107,7 +108,7 @@ test('mapSignalToGa4Event resets cursor cleanly on chitchat brain=false and maps
     { activeRequestId: null, requestStartedAt: 0, stepIndex: 0 },
   );
   const chitchat = mapSignalToGa4Event(
-    { property: 'llm.intent', value: { brain: false, speech: 'Hola' }, timestamp: 250 },
+    { property: 'llm.fields', value: { brain: false, speech: 'Hola' }, timestamp: 250 },
     start.nextCursor,
   );
   assert.equal(chitchat.event?.name, TELEMETRY_GA4_EVENTS.REQ_ROUTED);
@@ -124,6 +125,121 @@ test('mapSignalToGa4Event resets cursor cleanly on chitchat brain=false and maps
   );
   assert.equal(confirmReq.event?.name, TELEMETRY_GA4_EVENTS.REQ_CONFIRMATION);
   assert.equal(confirmReq.event?.params?.gate, 'required');
+});
+
+test('mapSignalToGa4Event emits nhiko_req_planned once per taskId for streamed task-planner.enqueue and re-arms on new taskId', () => {
+  let cursor: FunnelCursor = resetFunnelCursor();
+
+  const received = mapSignalToGa4Event(
+    { property: 'prefrontal.user-speech-end', value: {}, timestamp: 1_000 },
+    cursor,
+  );
+  cursor = received.nextCursor;
+
+  const routed = mapSignalToGa4Event(
+    { property: 'brain.turn', value: { turnId: 'task_stream_1' }, timestamp: 1_100 },
+    cursor,
+  );
+  cursor = routed.nextCursor;
+
+  const enqueue1 = mapSignalToGa4Event(
+    {
+      property: 'task-planner.enqueue',
+      value: {
+        taskId: 'task_stream_1',
+        step: { id: 'step_1', action: 'search', args: { query: 'pisos madrid' } },
+      },
+      timestamp: 1_250,
+    },
+    cursor,
+  );
+  cursor = enqueue1.nextCursor;
+  assert.equal(enqueue1.event?.name, TELEMETRY_GA4_EVENTS.REQ_PLANNED);
+  assert.equal(enqueue1.event?.params?.request_id, 'task_stream_1');
+  assert.equal(enqueue1.event?.params?.steps_count, 1);
+  assert.equal(enqueue1.event?.params?.tool, 'search');
+  assert.equal(enqueue1.event?.params?.tools, 'search');
+  assert.equal(enqueue1.event?.params?.duration_ms, 250);
+  assert.equal(cursor.plannedTaskId, 'task_stream_1');
+  assert.equal(cursor.stepIndex, 3);
+
+  const enqueue2SameTask = mapSignalToGa4Event(
+    {
+      property: 'task-planner.enqueue',
+      value: {
+        taskId: 'task_stream_1',
+        step: { id: 'step_2', action: 'page.click_at', args: { eid: 'el_5' } },
+      },
+      timestamp: 1_300,
+    },
+    cursor,
+  );
+  cursor = enqueue2SameTask.nextCursor;
+  assert.equal(enqueue2SameTask.event, null);
+  assert.equal(cursor.plannedTaskId, 'task_stream_1');
+  assert.equal(cursor.stepIndex, 3);
+
+  const enqueueNewTask = mapSignalToGa4Event(
+    {
+      property: 'task-planner.enqueue',
+      value: {
+        taskId: 'task_stream_2',
+        step: { id: 'step_1', action: 'navigate', args: { url: 'https://example.com' } },
+      },
+      timestamp: 1_450,
+    },
+    cursor,
+  );
+  cursor = enqueueNewTask.nextCursor;
+  assert.equal(enqueueNewTask.event?.name, TELEMETRY_GA4_EVENTS.REQ_PLANNED);
+  assert.equal(enqueueNewTask.event?.params?.request_id, 'task_stream_2');
+  assert.equal(enqueueNewTask.event?.params?.steps_count, 1);
+  assert.equal(enqueueNewTask.event?.params?.tool, 'navigate');
+  assert.equal(enqueueNewTask.event?.params?.tools, 'navigate');
+  assert.equal(cursor.plannedTaskId, 'task_stream_2');
+  assert.equal(cursor.stepIndex, 4);
+
+  const completed = mapSignalToGa4Event(
+    { property: 'brain.completed', value: { requestId: 'task_stream_2' }, timestamp: 1_900 },
+    cursor,
+  );
+  cursor = completed.nextCursor;
+  assert.equal(cursor.plannedTaskId, '');
+
+  const enqueueReArmedSameId = mapSignalToGa4Event(
+    {
+      property: 'task-planner.enqueue',
+      value: {
+        taskId: 'task_stream_1',
+        step: { id: 'step_1', action: 'user_data.save' },
+      },
+      timestamp: 2_000,
+    },
+    cursor,
+  );
+  assert.equal(enqueueReArmedSameId.event?.name, TELEMETRY_GA4_EVENTS.REQ_PLANNED);
+  assert.equal(enqueueReArmedSameId.event?.params?.request_id, 'task_stream_1');
+  assert.equal(enqueueReArmedSameId.event?.params?.tool, 'user_data.save');
+  assert.equal(enqueueReArmedSameId.nextCursor.plannedTaskId, 'task_stream_1');
+
+  const committed = mapSignalToGa4Event(
+    {
+      property: 'task-planner.commit',
+      value: { taskId: 'task_batch_9', steps: [{ action: 'search' }] },
+      timestamp: 2_100,
+    },
+    resetFunnelCursor(),
+  );
+  assert.equal(committed.nextCursor.plannedTaskId, 'task_batch_9');
+  const enqueueAfterCommitSameId = mapSignalToGa4Event(
+    {
+      property: 'task-planner.enqueue',
+      value: { taskId: 'task_batch_9', step: { action: 'search' } },
+      timestamp: 2_150,
+    },
+    committed.nextCursor,
+  );
+  assert.equal(enqueueAfterCommitSameId.event, null);
 });
 
 test('EngineTelemetry logs readable inline previews for model and error signals without leaking sensitive fields', () => {
@@ -156,11 +272,36 @@ test('EngineTelemetry logs readable inline previews for model and error signals 
     };
 
     emit('llm.response', { text: '  Hola   mundo\n\tdesde   Gemini  ' });
-    emit('llm.intent', {
+    emit('llm.fields', {
       brain: true,
       brainAim: 'Compare saved listings',
       pipMode: 'compact',
       speech: 'Abro tus pisos guardados.',
+    });
+    emit('llm.item', {
+      key: 'actions',
+      index: 0,
+      item: {
+        tool: 'page.click_at',
+        argsJson: '{"url":"https://secret.example.com/private"}',
+        aim: 'Open listing filters',
+        actionHash: 'secret_item_hash',
+        imageDataUrl: 'data:image/jpeg;base64,SECRET_ITEM',
+      },
+      streamId: 'stream_1',
+      timestamp: Date.now(),
+    });
+    emit('llm.item', {
+      key: 'notes',
+      index: 1,
+      item: { title: 'x', actionHash: 'secret_item_hash_2', imageDataUrl: 'data:image/png;base64,X' },
+      timestamp: Date.now(),
+    });
+    emit('llm.item', {
+      key: 'highlights',
+      index: 2,
+      item: 'Check https://secret.example.com/flat?token=123 now',
+      timestamp: Date.now(),
     });
     emit('brain.completed', {
       purpose: 'visual_event_analysis',
@@ -189,7 +330,7 @@ test('EngineTelemetry logs readable inline previews for model and error signals 
     assert.equal(
       headers.some(
         (h) =>
-          h.includes('llm.intent →') &&
+          h.includes('llm.fields →') &&
           h.includes('brain=true') &&
           h.includes('brainAim="Compare saved listings"') &&
           h.includes('pipMode=compact') &&
@@ -197,6 +338,27 @@ test('EngineTelemetry logs readable inline previews for model and error signals 
       ),
       true,
     );
+    const llmItemActionHeader = headers.find((h) => h.includes('llm.item → actions[0]'));
+    assert.equal(Boolean(llmItemActionHeader), true);
+    assert.equal(
+      llmItemActionHeader?.includes('actions[0] tool=page.click_at aim="Open listing filters"'),
+      true,
+    );
+    assert.equal(llmItemActionHeader?.includes('secret.example.com'), false);
+    assert.equal(llmItemActionHeader?.includes('secret_item_hash'), false);
+    assert.equal(llmItemActionHeader?.includes('data:image/jpeg'), false);
+
+    const llmItemObjectHeader = headers.find((h) => h.includes('llm.item → notes[1]'));
+    assert.equal(Boolean(llmItemObjectHeader), true);
+    assert.equal(llmItemObjectHeader?.includes('notes[1] keys=title'), true);
+    assert.equal(llmItemObjectHeader?.includes('actionHash'), false);
+    assert.equal(llmItemObjectHeader?.includes('imageDataUrl'), false);
+
+    const llmItemScalarHeader = headers.find((h) => h.includes('llm.item → highlights[2]'));
+    assert.equal(Boolean(llmItemScalarHeader), true);
+    assert.equal(llmItemScalarHeader?.includes('highlights[2] "Check [url] now"'), true);
+    assert.equal(llmItemScalarHeader?.includes('secret.example.com'), false);
+
     const brainHeader = headers.find((h) => h.includes('brain.completed →'));
     assert.equal(Boolean(brainHeader), true);
     assert.equal(brainHeader?.includes('goalStatus=in_progress'), true);

@@ -128,6 +128,15 @@ function applyLocaleTextRules(text: string, rules: LocaleTextRules): string {
   return result;
 }
 
+/**
+ * Elimina signos de apertura '¡' huérfanos sin cierre '!' en el mismo segmento oracional
+ * para evitar exclamaciones truncadas o mezcladas con interrogaciones.
+ */
+function stripOrphanOpeningExclamations(text: string): string {
+  const cleaned = text.replace(/¡([^!\n]*?)(?=[.?\n]|$)/g, '$1');
+  return cleaned;
+}
+
 const SPANISH_QUESTION_STARTER =
   /^(?:o|y|te|le|nos|os|me|se|prefieres|quieres|buscas|necesitas|tienes|vas|podemos|vamos|abrimos|miramos|filtramos|buscamos|revisamos|comparamos|entramos|seguimos|cambiamos|hay|es|son|est[aá]s?|qu[eé]|cu[aá]l(?:es)?|c[oó]mo|d[oó]nde|cu[aá]nt[oa]s?|por\s+qu[eé]|para\s+qu[eé]|a\s+qu[eé])\b/i;
 
@@ -205,6 +214,7 @@ export function sanitizeForSpeech(
   }
 
   if (rules.lang === 'es') {
+    cleaned = stripOrphanOpeningExclamations(cleaned);
     cleaned = restoreSpanishOpeningQuestionMarks(cleaned);
   }
 

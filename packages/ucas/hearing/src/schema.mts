@@ -63,7 +63,6 @@ export const hearingBodySchema = z.object({
   vadActive: z.boolean().optional(),
   vadPrepared: z.boolean().optional(),
   pendingVadPrepare: z.object({ timestamp: z.number() }).nullable().optional(),
-  lastError: z.string().optional(),
   isListening: z.boolean().optional(),
   pendingStart: z.boolean().optional(),
   currentVadTtsMode: z.boolean().optional(),
@@ -75,29 +74,82 @@ export const hearingBodySchema = z.object({
   requestedInterimResults: z.boolean().optional(),
   requestedMaxAlternatives: z.number().optional(),
   requestedDeviceId: z.string().optional(),
-  pendingVadStart: z.record(z.string(), z.unknown()).nullable().optional(),
-  vadStartId: z.number().int().optional(),
-  vadStopId: z.number().int().optional(),
-  pendingVadMode: z.object({ ttsActive: z.boolean() }).nullable().optional(),
-  vadModeId: z.number().int().optional(),
-  pendingSttStart: z.record(z.string(), z.unknown()).nullable().optional(),
-  sttStartId: z.number().int().optional(),
-  sttStopMode: z.enum(['stop', 'abort']).optional(),
-  sttStopId: z.number().int().optional(),
-  sttSuspendId: z.number().int().optional(),
-  pendingSttResume: z.record(z.string(), z.unknown()).nullable().optional(),
-  sttResumeId: z.number().int().optional(),
-  pendingSemanticConfig: z.record(z.string(), z.unknown()).nullable().optional(),
-  semanticConfigId: z.number().int().optional(),
-  pendingAttachStream: z.record(z.string(), z.unknown()).nullable().optional(),
-  attachStreamId: z.number().int().optional(),
-  pendingFeedSpoken: z.record(z.string(), z.unknown()).nullable().optional(),
-  feedSpokenId: z.number().int().optional(),
-  pendingBargeIn: z.record(z.string(), z.unknown()).nullable().optional(),
-  bargeInId: z.number().int().optional(),
+  pendingVadStart: z
+    .object({
+      ttsActive: z.boolean(),
+      deviceId: z.string().optional(),
+      timestamp: z.number(),
+    })
+    .nullable()
+    .optional(),
+  pendingVadStop: z.object({ timestamp: z.number() }).nullable().optional(),
+  pendingVadMode: z
+    .object({
+      ttsActive: z.boolean(),
+      timestamp: z.number(),
+    })
+    .nullable()
+    .optional(),
+  pendingSttStart: z
+    .object({
+      lang: z.string(),
+      continuous: z.boolean(),
+      interimResults: z.boolean(),
+      maxAlternatives: z.number(),
+      skipMicProbe: z.boolean().optional(),
+      timestamp: z.number(),
+    })
+    .nullable()
+    .optional(),
+  pendingSttStop: z
+    .object({
+      mode: z.enum(['stop', 'abort']),
+      timestamp: z.number(),
+    })
+    .nullable()
+    .optional(),
+  pendingSttSuspend: z.object({ timestamp: z.number() }).nullable().optional(),
+  pendingSttResume: z.object({ timestamp: z.number() }).nullable().optional(),
+  pendingSemanticConfig: z
+    .object({
+      isListening: z.boolean().optional(),
+      lang: z.string().optional(),
+      isWebSpeechSuspended: z.boolean().optional(),
+      resetTimers: z.boolean().optional(),
+      timestamp: z.number(),
+    })
+    .nullable()
+    .optional(),
+  pendingAttachStream: z
+    .object({
+      stream: z.custom<ReadableStream>(),
+      lang: z.string(),
+      timestamp: z.number(),
+    })
+    .nullable()
+    .optional(),
+  pendingFeedSpoken: z
+    .object({
+      payload: z.object({
+        text: z.string().optional(),
+        isSpeaking: z.boolean().optional(),
+        durationMs: z.number().optional(),
+        timestamp: z.number().optional(),
+      }),
+      timestamp: z.number(),
+    })
+    .nullable()
+    .optional(),
+  pendingBargeIn: z
+    .object({
+      payload: z.record(z.string(), z.unknown()),
+      timestamp: z.number(),
+    })
+    .nullable()
+    .optional(),
   pendingScheduleResume: z.object({ timestamp: z.number() }).nullable().optional(),
-  cancelResumeId: z.number().int().optional(),
-  semanticStopId: z.number().int().optional(),
+  pendingCancelResume: z.object({ timestamp: z.number() }).nullable().optional(),
+  pendingSemanticStop: z.object({ timestamp: z.number() }).nullable().optional(),
   pendingError: z
     .object({
       operation: z.string(),

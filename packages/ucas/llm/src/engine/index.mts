@@ -1,6 +1,5 @@
 import {
   Uca,
-  onDispositionChanged,
   onDispositionEqual,
   onDispositionPresent,
   type Cooky,
@@ -19,7 +18,8 @@ import {
   DataType as StreamTransformerDataType,
 } from '@nhiko/capability-stream-transformer/engine';
 import type {
-  StreamTransformerIntentResult,
+  StreamTransformerFieldsResult,
+  StreamTransformerItemResult,
   StreamTransformerTransformedResult,
 } from '@nhiko/capability-stream-transformer/types';
 import {
@@ -92,10 +92,9 @@ import {
   llmProgressResultSchema,
   llmSessionCreatedResultSchema,
   llmResponseResultSchema,
-  llmStreamResultSchema,
   llmStreamedResultSchema,
-  llmIntentResultSchema,
-  llmTokensResultSchema,
+  llmItemResultSchema,
+  llmFieldsResultSchema,
   llmQuotaResultSchema,
   llmErrorResultSchema,
 } from '../schema.mjs';
@@ -106,17 +105,27 @@ import type {
   LlmDownloadPayload,
   LlmCreateSessionPayload,
   LlmInitialMessage,
+  LlmInferPayload,
+  LlmPendingAppendFlush,
+  LlmPendingAvailabilityCheck,
   LlmPendingError,
-  LlmPendingIntent,
+  LlmPendingFields,
+  LlmPendingFirebaseCancel,
+  LlmPendingFirebaseConfigure,
+  LlmPendingFirebaseInfer,
+  LlmPendingFirebaseStream,
+  LlmPendingItem,
+  LlmPendingPromptApiCancel,
+  LlmPendingPromptApiInfer,
+  LlmPendingPromptApiStream,
   LlmPendingPublishedStatus,
   LlmPendingResponse,
   LlmPendingSessionCreated,
+  LlmPendingSessionCreation,
   LlmPendingStreamed,
-  LlmInferPayload,
   LlmStreamPayload,
   LlmAppendPayload,
   LlmCancelPayload,
-  LlmTokenUsage,
   LlmErrorDetail,
   LlmSuitability,
 } from '../types.mjs';
@@ -179,7 +188,8 @@ export class LlmUca extends Uca<LlmBody> {
       FirebaseAiSignalType.STREAMED,
       FirebaseAiSignalType.ERROR,
       StreamTransformerSignalType.TRANSFORMED,
-      StreamTransformerSignalType.INTENT,
+      StreamTransformerSignalType.ITEM,
+      StreamTransformerSignalType.FIELDS,
     ],
     inputs: [
       {
@@ -334,10 +344,16 @@ export class LlmUca extends Uca<LlmBody> {
         handler: LlmUca.prototype.handleStreamTransformerTransformed,
       },
       {
-        signal: StreamTransformerSignalType.INTENT,
-        type: StreamTransformerDataType.INTENT_RESULT,
-        description: 'React to resolved stateUpdate delta from StreamTransformer',
-        handler: LlmUca.prototype.handleStreamTransformerIntent,
+        signal: StreamTransformerSignalType.ITEM,
+        type: StreamTransformerDataType.ITEM_RESULT,
+        description: 'React to streamed top-level array item parsed by StreamTransformer',
+        handler: LlmUca.prototype.handleStreamTransformerItem,
+      },
+      {
+        signal: StreamTransformerSignalType.FIELDS,
+        type: StreamTransformerDataType.FIELDS_RESULT,
+        description: 'React to resolved top-level fields from StreamTransformer',
+        handler: LlmUca.prototype.handleStreamTransformerFields,
       },
     ],
     outputs: [
@@ -366,12 +382,6 @@ export class LlmUca extends Uca<LlmBody> {
         description: 'Texto completo de la respuesta de texto generada',
       },
       {
-        signal: SignalType.STREAM_CHUNK,
-        type: DataType.STREAM_RESULT,
-        schema: llmStreamResultSchema,
-        description: 'Chunk incremental de texto en stream',
-      },
-      {
         signal: SignalType.STREAMED,
         type: DataType.STREAMED_RESULT,
         schema: llmStreamedResultSchema,
@@ -383,16 +393,16 @@ export class LlmUca extends Uca<LlmBody> {
         description: 'Canalizar stream hacia StreamTransformer',
       },
       {
-        signal: SignalType.INTENT,
-        type: DataType.INTENT_RESULT,
-        schema: llmIntentResultSchema,
-        description: 'Structured stateUpdate delta emitted upon assistant stream completion',
+        signal: SignalType.ITEM,
+        type: DataType.ITEM_RESULT,
+        schema: llmItemResultSchema,
+        description: 'Emit domain-agnostic streamed array item parsed by StreamTransformer',
       },
       {
-        signal: SignalType.TOKENS,
-        type: DataType.TOKENS_RESULT,
-        schema: llmTokensResultSchema,
-        description: 'Reporte de tokens consumidos y contexto restante',
+        signal: SignalType.FIELDS,
+        type: DataType.FIELDS_RESULT,
+        schema: llmFieldsResultSchema,
+        description: 'Resolved schema-driven top-level fields emitted upon stream completion',
       },
       {
         signal: SignalType.QUOTA,
@@ -478,7 +488,11 @@ export class LlmUca extends Uca<LlmBody> {
     super(id);
   }
 
-  private buildLazyFirebaseConfigurePatch(policy: LlmRoutingPolicyValue): Partial<LlmBody> {
+  private buildLazyFirebaseConfigurePatch(
+    policy: LlmRoutingPolicyValue,
+    commandSeq: number,
+    timestamp: number,
+  ): Partial<LlmBody> {
     const shouldConfigure = Boolean(
       policy !== LlmRoutingPolicy.LOCAL_ONLY &&
         !this.body?.firebaseConfigured &&
@@ -487,7 +501,11 @@ export class LlmUca extends Uca<LlmBody> {
     return shouldConfigure
       ? {
           firebaseConfigured: true,
-          firebaseConfigureExecutionId: (this.body?.firebaseConfigureExecutionId ?? 0) + 1,
+          nextCommandSeq: commandSeq,
+          pendingFirebaseConfigure: {
+            seq: commandSeq,
+            timestamp,
+          },
         }
       : {};
   }
@@ -695,7 +713,13 @@ export class LlmUca extends Uca<LlmBody> {
   private handleConfigure(signal: Signal): void {
     const payload = this.extractPayload<LlmConfigurePayload>(signal.value);
     const policy = payload?.policy ?? this.body?.policy ?? LlmRoutingPolicy.AUTO;
-    const firebaseConfigurePatch = this.buildLazyFirebaseConfigurePatch(policy);
+    const commandSeq = (this.body?.nextCommandSeq ?? 0) + 1;
+    const timestamp = Date.now();
+    const firebaseConfigurePatch = this.buildLazyFirebaseConfigurePatch(
+      policy,
+      commandSeq,
+      timestamp,
+    );
     const firebaseConfigured = Boolean(
       this.body?.firebaseConfigured || firebaseConfigurePatch.firebaseConfigured,
     );
@@ -720,7 +744,7 @@ export class LlmUca extends Uca<LlmBody> {
     const isGeminiReady = driver === LlmDriver.GEMINI && Boolean(this.body?.firebaseReady);
     const switchingAwayFromActiveFirebase =
       driver !== LlmDriver.GEMINI && Boolean(this.body?.pendingFirebaseOperation);
-    const cleared = this.buildClearedPendingOutputs();
+    const cleared = this.buildClearedPendingSlotsPatch();
     const patch: Partial<LlmBody> = {
       ...cleared,
       provider,
@@ -741,7 +765,11 @@ export class LlmUca extends Uca<LlmBody> {
             resolvedDriver: driver,
             resolvedProvider: provider,
             pendingFirebaseOperation: null,
-            firebaseCancelExecutionId: (this.body?.firebaseCancelExecutionId ?? 0) + 1,
+            nextCommandSeq: commandSeq,
+            pendingFirebaseCancel: {
+              seq: commandSeq,
+              timestamp,
+            },
           }
         : {}),
       ...(isGeminiReady ? { hasActiveSession: true } : {}),
@@ -755,14 +783,24 @@ export class LlmUca extends Uca<LlmBody> {
   private handleAvailable(signal: Signal): void {
     const payload = this.extractPayload<LlmAvailablePayload>(signal.value);
     const policy = this.body?.policy ?? LlmRoutingPolicy.AUTO;
-    const firebaseConfigurePatch = this.buildLazyFirebaseConfigurePatch(policy);
+    const commandSeq = (this.body?.nextCommandSeq ?? 0) + 1;
+    const timestamp = Date.now();
+    const firebaseConfigurePatch = this.buildLazyFirebaseConfigurePatch(
+      policy,
+      commandSeq,
+      timestamp,
+    );
     const suitability = this.assessHardwareSuitability();
-    const cleared = this.buildClearedPendingOutputs();
+    const cleared = this.buildClearedPendingSlotsPatch();
     const patch: Partial<LlmBody> = {
       ...cleared,
       driver: payload?.driver ?? this.body?.driver ?? LlmDriver.PROMPT_API,
       suitability,
-      availabilityCheckId: (this.body?.availabilityCheckId ?? 0) + 1,
+      nextCommandSeq: commandSeq,
+      pendingAvailabilityCheck: {
+        seq: commandSeq,
+        timestamp,
+      },
       ...firebaseConfigurePatch,
       status: LlmStatus.AVAILABLE,
     };
@@ -784,7 +822,7 @@ export class LlmUca extends Uca<LlmBody> {
       isFirebaseFallback;
     const isReadily = this.body?.suitability?.promptApiStatus === 'readily';
     const isAlreadyDownloaded = isRemote || isReadily;
-    const cleared = this.buildClearedPendingOutputs();
+    const cleared = this.buildClearedPendingSlotsPatch();
     const patch: Partial<LlmBody> = {
       ...cleared,
       ...(isFirebaseFallback
@@ -814,7 +852,13 @@ export class LlmUca extends Uca<LlmBody> {
   private handleCreateSession(signal: Signal): void {
     const payload = this.extractPayload<LlmCreateSessionPayload>(signal.value);
     const policy = payload?.policy ?? this.body?.policy ?? LlmRoutingPolicy.AUTO;
-    const firebaseConfigurePatch = this.buildLazyFirebaseConfigurePatch(policy);
+    const commandSeq = (this.body?.nextCommandSeq ?? 0) + 1;
+    const timestamp = Date.now();
+    const firebaseConfigurePatch = this.buildLazyFirebaseConfigurePatch(
+      policy,
+      commandSeq,
+      timestamp,
+    );
     const firebaseConfigured = Boolean(
       this.body?.firebaseConfigured || firebaseConfigurePatch.firebaseConfigured,
     );
@@ -836,7 +880,7 @@ export class LlmUca extends Uca<LlmBody> {
     const initialHistorySeed = payload?.seedPrompts?.length
       ? payload.seedPrompts
       : (payload?.initialPrompts ?? this.body?.initialPrompts ?? []);
-    const cleared = this.buildClearedPendingOutputs();
+    const cleared = this.buildClearedPendingSlotsPatch();
     const commonPatch: Partial<LlmBody> = {
       ...cleared,
       policy,
@@ -868,7 +912,7 @@ export class LlmUca extends Uca<LlmBody> {
         pendingSessionCreated: {
           created: true,
           driver: LlmDriver.GEMINI,
-          timestamp: Date.now(),
+          timestamp,
         },
         pendingStreamPrompt: undefined,
         status: LlmStatus.READY,
@@ -883,7 +927,6 @@ export class LlmUca extends Uca<LlmBody> {
         sessionRequested: true,
       };
     } else {
-      const nextSessionCreationId = (this.body?.sessionCreationId ?? 0) + 1;
       const invalidatesActiveSession = Boolean(
         payload?.force || payload?.resetBase || payload?.cloneFromBase,
       );
@@ -898,7 +941,11 @@ export class LlmUca extends Uca<LlmBody> {
         sessionCreated: false,
         isCreatingSession: true,
         sessionRequested: true,
-        sessionCreationId: nextSessionCreationId,
+        nextCommandSeq: commandSeq,
+        pendingSessionCreation: {
+          seq: commandSeq,
+          timestamp,
+        },
       };
     }
 
@@ -932,26 +979,56 @@ export class LlmUca extends Uca<LlmBody> {
         : payload
       : null;
 
-    const cleared = this.buildClearedPendingOutputs();
+    const commandSeq = (this.body?.nextCommandSeq ?? 0) + 1;
+    const timestamp = Date.now();
+    const cleared = this.buildClearedPendingSlotsPatch();
     const appendFlushPatch: Partial<LlmBody> = shouldFlushPromptApiAppends
       ? {
           pendingAppends: [],
-          pendingAppendFlushText: queuedAppends.join('\n'),
-          pendingAppendFlushRole: 'user',
-          pendingAppendFlushUseFreshClone: false,
-          pendingAppendFlushResetDraftClone: false,
-          appendFlushId: (this.body?.appendFlushId ?? 0) + 1,
+          nextCommandSeq: commandSeq,
+          pendingAppendFlush: {
+            content: queuedAppends.join('\n'),
+            role: 'user',
+            useFreshClone: false,
+            resetDraftClone: false,
+            seq: commandSeq,
+            timestamp,
+          },
         }
       : {
-          pendingAppendFlushText: undefined,
           ...(shouldInlinePromptApiAppends ? { pendingAppends: [] } : {}),
         };
     const abortStaleFirebasePatch: Partial<LlmBody> =
       effectivePayload && isGemini && this.body?.pendingFirebaseOperation
         ? {
-            firebaseCancelExecutionId: (this.body?.firebaseCancelExecutionId ?? 0) + 1,
+            nextCommandSeq: commandSeq,
+            pendingFirebaseCancel: {
+              seq: commandSeq,
+              timestamp,
+            },
           }
         : {};
+    const nextFirebaseInferSeq = (this.body?.nextFirebaseInferSeq ?? 0) + 1;
+    const inferTriggerPatch: Partial<LlmBody> =
+      effectivePayload && isGemini
+        ? {
+            nextFirebaseInferSeq,
+            pendingFirebaseInfer: {
+              requestId: `fb_infer_${nextFirebaseInferSeq}`,
+              payload: effectivePayload,
+              timestamp,
+            },
+          }
+        : effectivePayload
+          ? {
+              nextCommandSeq: commandSeq,
+              pendingPromptApiInfer: {
+                seq: commandSeq,
+                payload: effectivePayload,
+                timestamp,
+              },
+            }
+          : {};
 
     const patch: Partial<LlmBody> = {
       ...cleared,
@@ -966,15 +1043,7 @@ export class LlmUca extends Uca<LlmBody> {
       pendingInferPayload: effectivePayload,
       pendingFirebaseOperation: effectivePayload && isGemini ? 'infer' : null,
       ...appendFlushPatch,
-      ...(effectivePayload && isGemini
-        ? {
-            firebaseInferExecutionId: (this.body?.firebaseInferExecutionId ?? 0) + 1,
-          }
-        : effectivePayload
-          ? {
-              activeInferExecutionId: (this.body?.activeInferExecutionId ?? 0) + 1,
-            }
-          : {}),
+      ...inferTriggerPatch,
       status: LlmStatus.INFERRING,
     };
     const nextPatch = this.withPublishedStatusPatch(patch);
@@ -983,9 +1052,11 @@ export class LlmUca extends Uca<LlmBody> {
 
   private handleStream(signal: Signal): void {
     const payload = this.extractPayload<LlmStreamPayload>(signal.value);
+    const trimmedPrompt = payload?.prompt?.trim();
     if (payload?.stream) {
       void this.consumeIncomingStream(payload.stream, payload);
-    } else {
+    } else if (trimmedPrompt) {
+      this.executeStreamInference(trimmedPrompt, payload ?? undefined);
     }
   }
 
@@ -1007,7 +1078,8 @@ export class LlmUca extends Uca<LlmBody> {
     fallbackPrompt?: string;
     responseConstraint?: Record<string, unknown>;
     systemInstruction?: string;
-    expectIntent?: boolean;
+    emitFields?: boolean;
+    emitItemKeys?: string[];
     useFreshClone?: boolean;
     resetDraftClone?: boolean;
     adoptDraftClone?: boolean;
@@ -1021,7 +1093,8 @@ export class LlmUca extends Uca<LlmBody> {
       accumulated?: string;
       responseConstraint?: Record<string, unknown>;
       systemInstruction?: string;
-      expectIntent?: boolean;
+      emitFields?: boolean;
+      emitItemKeys?: string[];
       useFreshClone?: boolean;
       resetDraftClone?: boolean;
       adoptDraftClone?: boolean;
@@ -1032,6 +1105,7 @@ export class LlmUca extends Uca<LlmBody> {
     const isFinal = Boolean(chunk.isFinal);
     const prompt = chunk.prompt?.trim();
     const fallbackPrompt = chunk.fallbackPrompt?.trim();
+    const emitItemKeys = Array.isArray(chunk.emitItemKeys) ? chunk.emitItemKeys : undefined;
 
     return {
       isFinal,
@@ -1041,7 +1115,8 @@ export class LlmUca extends Uca<LlmBody> {
       fallbackPrompt: fallbackPrompt || undefined,
       responseConstraint: chunk.responseConstraint,
       systemInstruction: chunk.systemInstruction,
-      expectIntent: chunk.expectIntent,
+      emitFields: chunk.emitFields,
+      emitItemKeys,
       useFreshClone: chunk.useFreshClone,
       resetDraftClone: chunk.resetDraftClone,
       adoptDraftClone: chunk.adoptDraftClone,
@@ -1052,19 +1127,25 @@ export class LlmUca extends Uca<LlmBody> {
     const queued = this.body?.pendingAppends ?? [];
     const activeDriver = this.body?.resolvedDriver ?? this.body?.driver ?? LlmDriver.PROMPT_API;
     const shouldFlush = sessionReady && queued.length > 0 && activeDriver === LlmDriver.PROMPT_API;
+    const commandSeq = (this.body?.nextCommandSeq ?? 0) + 1;
+    const timestamp = Date.now();
     return shouldFlush
       ? {
           status: LlmStatus.READY,
           pendingAppends: [],
-          pendingAppendFlushText: queued.join('\n'),
-          pendingAppendFlushRole: 'user',
-          pendingAppendFlushUseFreshClone: false,
-          pendingAppendFlushResetDraftClone: false,
-          appendFlushId: (this.body?.appendFlushId ?? 0) + 1,
+          nextCommandSeq: commandSeq,
+          pendingAppendFlush: {
+            content: queued.join('\n'),
+            role: 'user',
+            useFreshClone: false,
+            resetDraftClone: false,
+            seq: commandSeq,
+            timestamp,
+          },
         }
       : {
           status: LlmStatus.READY,
-          pendingAppendFlushText: undefined,
+          pendingAppendFlush: null,
         };
   }
 
@@ -1076,7 +1157,7 @@ export class LlmUca extends Uca<LlmBody> {
   private enqueuePendingAppend(delta: string): void {
     const current = this.body?.pendingAppends ?? [];
     const nextAppends = [...current, delta].slice(-8);
-    const cleared = this.buildClearedPendingOutputs();
+    const cleared = this.buildClearedPendingSlotsPatch();
     this.updateDisposition({
       ...cleared,
       pendingAppends: nextAppends,
@@ -1094,16 +1175,23 @@ export class LlmUca extends Uca<LlmBody> {
     const queued = this.body?.pendingAppends ?? [];
     const combined = queued.length > 0 ? [...queued, delta].join('\n') : delta;
     const flushRole = queued.length > 0 ? 'user' : role;
-    const cleared = this.buildClearedPendingOutputs();
-    this.updateDisposition({
+    const commandSeq = (this.body?.nextCommandSeq ?? 0) + 1;
+    const timestamp = Date.now();
+    const cleared = this.buildClearedPendingSlotsPatch();
+    const patch: Partial<LlmBody> = {
       ...cleared,
       ...(queued.length > 0 ? { pendingAppends: [] } : {}),
-      pendingAppendFlushText: combined,
-      pendingAppendFlushRole: flushRole,
-      pendingAppendFlushUseFreshClone: false,
-      pendingAppendFlushResetDraftClone: false,
-      appendFlushId: (this.body?.appendFlushId ?? 0) + 1,
-    });
+      nextCommandSeq: commandSeq,
+      pendingAppendFlush: {
+        content: combined,
+        role: flushRole,
+        useFreshClone: false,
+        resetDraftClone: false,
+        seq: commandSeq,
+        timestamp,
+      },
+    };
+    this.updateDisposition(patch);
   }
 
   private processDraftAppend(
@@ -1115,15 +1203,22 @@ export class LlmUca extends Uca<LlmBody> {
     const isGeminiPrimary =
       this.body?.driver === LlmDriver.GEMINI || this.body?.resolvedDriver === LlmDriver.GEMINI;
     if (!isGeminiPrimary && this.body?.hasActiveSession) {
-      const cleared = this.buildClearedPendingOutputs();
-      this.updateDisposition({
+      const commandSeq = (this.body?.nextCommandSeq ?? 0) + 1;
+      const timestamp = Date.now();
+      const cleared = this.buildClearedPendingSlotsPatch();
+      const patch: Partial<LlmBody> = {
         ...cleared,
-        pendingAppendFlushText: delta,
-        pendingAppendFlushRole: role,
-        pendingAppendFlushUseFreshClone: true,
-        pendingAppendFlushResetDraftClone: resetDraftClone,
-        appendFlushId: (this.body?.appendFlushId ?? 0) + 1,
-      });
+        nextCommandSeq: commandSeq,
+        pendingAppendFlush: {
+          content: delta,
+          role,
+          useFreshClone: true,
+          resetDraftClone,
+          seq: commandSeq,
+          timestamp,
+        },
+      };
+      this.updateDisposition(patch);
       appended = true;
     }
     return appended;
@@ -1189,7 +1284,8 @@ export class LlmUca extends Uca<LlmBody> {
       fallbackPrompt?: string;
       responseConstraint?: Record<string, unknown>;
       systemInstruction?: string;
-      expectIntent?: boolean;
+      emitFields?: boolean;
+      emitItemKeys?: string[];
       useFreshClone?: boolean;
       adoptDraftClone?: boolean;
     },
@@ -1208,7 +1304,8 @@ export class LlmUca extends Uca<LlmBody> {
               : {}),
             ...(chunk.responseConstraint ? { responseConstraint: chunk.responseConstraint } : {}),
             ...(chunk.systemInstruction ? { systemInstruction: chunk.systemInstruction } : {}),
-            ...(chunk.expectIntent !== undefined ? { expectIntent: chunk.expectIntent } : {}),
+            ...(chunk.emitFields !== undefined ? { emitFields: chunk.emitFields } : {}),
+            ...(chunk.emitItemKeys !== undefined ? { emitItemKeys: chunk.emitItemKeys } : {}),
           }
         : undefined;
       this.executeStreamInference(prompt, effectivePayload);
@@ -1277,7 +1374,9 @@ export class LlmUca extends Uca<LlmBody> {
     const effectiveTopK = payload?.topK ?? this.body?.topK;
     const effectiveThinkingLevel = payload?.thinkingLevel ?? this.body?.thinkingLevel;
 
-    const cleared = this.buildClearedPendingOutputs();
+    const commandSeq = (this.body?.nextCommandSeq ?? 0) + 1;
+    const timestamp = Date.now();
+    const cleared = this.buildClearedPendingSlotsPatch();
     const basePatch: Partial<LlmBody> = {
       ...cleared,
       lastPrompt: prompt,
@@ -1285,7 +1384,6 @@ export class LlmUca extends Uca<LlmBody> {
       retriedLastPromptOnError: false,
       resolvedDriver: driver,
       resolvedProvider: provider,
-      activeStreamAccumulated: '',
       systemInstruction: effectiveSystemInstruction,
       initialPrompts: effectiveInitialPrompts,
       language: effectiveLanguage,
@@ -1297,14 +1395,24 @@ export class LlmUca extends Uca<LlmBody> {
       lastUseFreshClone: Boolean(payload?.useFreshClone),
       lastAdoptDraftClone: Boolean(payload?.adoptDraftClone),
       lastFallbackPrompt: payload?.fallbackPrompt,
-      expectIntent: payload?.expectIntent ?? true,
-      pendingAppendFlushText: undefined,
+      lastStreamImageDataUrl: payload?.imageDataUrl,
+      emitFields: payload?.emitFields ?? true,
+      emitItemKeys: payload?.emitItemKeys,
       status: LlmStatus.STREAMING,
     };
 
-    const abortStaleFirebasePatch: Partial<LlmBody> = this.body?.pendingFirebaseOperation
+    const hasActiveFirebaseStream = Boolean(
+      this.body?.pendingFirebaseOperation ||
+        (this.body?.status === LlmStatus.STREAMING &&
+          (this.body?.resolvedDriver ?? this.body?.driver) === LlmDriver.GEMINI),
+    );
+    const abortStaleFirebasePatch: Partial<LlmBody> = hasActiveFirebaseStream
       ? {
-          firebaseCancelExecutionId: (this.body?.firebaseCancelExecutionId ?? 0) + 1,
+          nextCommandSeq: commandSeq,
+          pendingFirebaseCancel: {
+            seq: commandSeq,
+            timestamp,
+          },
         }
       : {};
 
@@ -1312,7 +1420,7 @@ export class LlmUca extends Uca<LlmBody> {
 
     let patch: Partial<LlmBody>;
     if (isGemini) {
-      const nextFirebaseStreamId = (this.body?.firebaseStreamExecutionId ?? 0) + 1;
+      const nextFirebaseStreamSeq = (this.body?.nextFirebaseStreamSeq ?? 0) + 1;
       const queuedAppends = skipPendingAppends ? [] : (this.body?.pendingAppends ?? []);
       const effectiveCloudPrompt =
         queuedAppends.length > 0 ? [...queuedAppends, prompt].join('\n##\n') : prompt;
@@ -1321,19 +1429,19 @@ export class LlmUca extends Uca<LlmBody> {
         ...abortStaleFirebasePatch,
         lastPrompt: effectiveCloudPrompt,
         lastFirebaseTurnPrompt: effectiveCloudPrompt,
-        pendingAppends: [],
+        ...(skipPendingAppends ? {} : { pendingAppends: [] }),
         pendingFirebaseOperation: 'stream',
-        firebaseStreamExecutionId: nextFirebaseStreamId,
-        activeTransformStreamId: `fb_${nextFirebaseStreamId}`,
+        nextFirebaseStreamSeq,
+        activeTransformStreamId: `fb_${nextFirebaseStreamSeq}`,
+        pendingFirebaseStream: {
+          requestId: `fb_stream_${nextFirebaseStreamSeq}`,
+          prompt: effectiveCloudPrompt,
+          timestamp,
+        },
         pendingStreamPrompt: undefined,
       };
     } else if (isPromptApi && !this.body?.hasActiveSession) {
       const needsSession = !this.body?.isCreatingSession;
-      const nextSessionCreationId = needsSession
-        ? (this.body?.sessionCreationId ?? 0) + 1
-        : this.body?.sessionCreationId;
-
-
       patch = {
         ...basePatch,
         ...abortStaleFirebasePatch,
@@ -1346,12 +1454,16 @@ export class LlmUca extends Uca<LlmBody> {
               sessionCreated: false,
               sessionRequested: true,
               isCreatingSession: true,
-              sessionCreationId: nextSessionCreationId,
+              nextCommandSeq: commandSeq,
+              pendingSessionCreation: {
+                seq: commandSeq,
+                timestamp,
+              },
             }
           : {}),
       };
     } else {
-      const nextExecutionId = (this.body?.activeStreamExecutionId ?? 0) + 1;
+      const nextPromptApiStreamSeq = (this.body?.nextPromptApiStreamSeq ?? 0) + 1;
       const queuedAppends = skipPendingAppends ? [] : (this.body?.pendingAppends ?? []);
       patch = {
         ...basePatch,
@@ -1360,17 +1472,27 @@ export class LlmUca extends Uca<LlmBody> {
         ...(queuedAppends.length > 0
           ? {
               pendingAppends: [],
-              pendingAppendFlushText: queuedAppends.join('\n'),
-              pendingAppendFlushRole: 'user' as const,
-              pendingAppendFlushUseFreshClone: false,
-              pendingAppendFlushResetDraftClone: false,
-              appendFlushId: (this.body?.appendFlushId ?? 0) + 1,
+              nextCommandSeq: commandSeq,
+              pendingAppendFlush: {
+                content: queuedAppends.join('\n'),
+                role: 'user' as const,
+                useFreshClone: false,
+                resetDraftClone: false,
+                seq: commandSeq,
+                timestamp,
+              },
             }
-          : {
-              pendingAppendFlushText: undefined,
-            }),
-        activeStreamExecutionId: nextExecutionId,
-        activeTransformStreamId: `pa_${nextExecutionId}`,
+          : {}),
+        nextPromptApiStreamSeq,
+        activeTransformStreamId: `pa_${nextPromptApiStreamSeq}`,
+        pendingPromptApiStream: {
+          executionId: nextPromptApiStreamSeq,
+          prompt,
+          ...(payload?.fallbackPrompt ? { fallbackPrompt: payload.fallbackPrompt } : {}),
+          useFreshClone: Boolean(payload?.useFreshClone),
+          adoptDraftClone: Boolean(payload?.adoptDraftClone),
+          timestamp,
+        },
         pendingStreamPrompt: undefined,
       };
     }
@@ -1394,21 +1516,33 @@ export class LlmUca extends Uca<LlmBody> {
           pendingAppends: nextQueuedWithDirective,
         }
       : this.buildReadyStatusUpdate();
-    if (afterCancelDirective) {
-    }
-    const cleared = this.buildClearedPendingOutputs();
+    const commandSeq = (this.body?.nextCommandSeq ?? 0) + 1;
+    const timestamp = Date.now();
+    const cleared = this.buildClearedPendingSlotsPatch();
     return {
       ...cleared,
+      ...readyPatch,
+      nextCommandSeq: commandSeq,
       ...(isGemini
-        ? { firebaseCancelExecutionId: (this.body?.firebaseCancelExecutionId ?? 0) + 1 }
-        : { cancelExecutionId: (this.body?.cancelExecutionId ?? 0) + 1 }),
+        ? {
+            pendingFirebaseCancel: {
+              seq: commandSeq,
+              timestamp,
+            },
+          }
+        : {
+            pendingPromptApiCancel: {
+              seq: commandSeq,
+              timestamp,
+            },
+          }),
+      pendingInferPayload: null,
       pendingFirebaseOperation: null,
       activeTransformStreamId: null,
       pendingStreamPrompt: undefined,
+      lastStreamImageDataUrl: undefined,
+      emitItemKeys: undefined,
       activePromptApiStreamReader: null,
-      activeStreamAccumulated: '',
-      ...(readyPatch.pendingAppendFlushText ? {} : { pendingAppendFlushText: undefined }),
-      ...readyPatch,
     };
   }
 
@@ -1423,27 +1557,48 @@ export class LlmUca extends Uca<LlmBody> {
           this.body?.pendingFirebaseOperation ||
           this.body?.activePromptApiStreamReader,
       );
+    let nextPatch: Partial<LlmBody> | null = null;
     if (wasBusy) {
       this.cancelActiveStreamReader();
       const patch = this.buildBusyCancelPatch(afterCancelDirective);
-      const nextPatch = this.withPublishedStatusPatch(patch);
+      nextPatch = this.withPublishedStatusPatch(patch);
+    } else if (
+      afterCancelDirective ||
+      this.body?.activeTransformStreamId ||
+      this.body?.emitItemKeys?.length
+    ) {
+      const cleared = this.buildClearedPendingSlotsPatch();
+      const current = this.body?.pendingAppends ?? [];
+      const nextAppends = afterCancelDirective
+        ? [...current, afterCancelDirective].slice(-8)
+        : current;
+      nextPatch = {
+        ...cleared,
+        pendingAppends: nextAppends,
+        activeTransformStreamId: null,
+        lastStreamImageDataUrl: undefined,
+        emitItemKeys: undefined,
+      };
+    }
+    if (nextPatch) {
       this.updateDisposition(nextPatch);
-    } else if (afterCancelDirective) {
-      this.enqueuePendingAppend(afterCancelDirective);
     }
   }
 
   private handleClear(_signal: Signal): void {
-    const cleared = this.buildClearedPendingOutputs();
+    const cleared = this.buildClearedPendingSlotsPatch();
     const patch: Partial<LlmBody> = {
       ...cleared,
+      pendingInferPayload: null,
+      pendingFirebaseOperation: null,
       lastPrompt: undefined,
       lastResponse: undefined,
       lastFirebaseTurnPrompt: undefined,
+      lastStreamImageDataUrl: undefined,
+      emitItemKeys: undefined,
       cloudHistory: [],
       pendingStreamPrompt: undefined,
       pendingAppends: [],
-      activeStreamAccumulated: undefined,
       status: LlmStatus.READY,
     };
     const nextPatch = this.withPublishedStatusPatch(patch);
@@ -1451,15 +1606,18 @@ export class LlmUca extends Uca<LlmBody> {
   }
 
   private handleDestroy(_signal: Signal): void {
-    const cleared = this.buildClearedPendingOutputs();
+    const cleared = this.buildClearedPendingSlotsPatch();
     const patch: Partial<LlmBody> = {
       ...cleared,
+      pendingInferPayload: null,
+      pendingFirebaseOperation: null,
       hasActiveSession: false,
       isCreatingSession: false,
       pendingStreamPrompt: undefined,
       lastPrompt: undefined,
       lastResponse: undefined,
-      activeStreamAccumulated: undefined,
+      lastStreamImageDataUrl: undefined,
+      emitItemKeys: undefined,
       status: LlmStatus.NOT_AVAILABLE,
     };
     const nextPatch = this.withPublishedStatusPatch(patch);
@@ -1491,7 +1649,7 @@ export class LlmUca extends Uca<LlmBody> {
       Boolean(this.body?.firebaseConfigured) &&
       isOnline;
 
-    const cleared = this.buildClearedPendingOutputs();
+    const cleared = this.buildClearedPendingSlotsPatch();
     let patch: Partial<LlmBody>;
     if (firebaseReadyFallback) {
       const fulfillRequestedSession = Boolean(this.body?.sessionRequested && !this.body?.sessionCreated);
@@ -1545,7 +1703,7 @@ export class LlmUca extends Uca<LlmBody> {
     const payload = this.extractPayload<PromptApiProgressResult>(signal.value);
     const percentage = payload?.percentage ?? 0;
     const isDownloaded = percentage >= 100;
-    const cleared = this.buildClearedPendingOutputs();
+    const cleared = this.buildClearedPendingSlotsPatch();
     const patch: Partial<LlmBody> = {
       ...cleared,
       downloadProgress: percentage,
@@ -1561,7 +1719,7 @@ export class LlmUca extends Uca<LlmBody> {
     const payload = this.extractPayload<PromptApiInferredResult>(signal.value);
     const responseText = payload?.text ?? '';
     const responseDriver = this.body?.resolvedDriver ?? this.body?.driver ?? LlmDriver.PROMPT_API;
-    const cleared = this.buildClearedPendingOutputs();
+    const cleared = this.buildClearedPendingSlotsPatch();
     const patch: Partial<LlmBody> = {
       ...cleared,
       lastResponse: responseText,
@@ -1571,7 +1729,6 @@ export class LlmUca extends Uca<LlmBody> {
       pendingResponse: {
         text: responseText,
         status: 'complete',
-        ...(this.body?.tokenUsage ? { usage: this.body.tokenUsage } : {}),
         inferenceSource: 'on_device',
         driver: responseDriver,
         timestamp: Date.now(),
@@ -1584,7 +1741,7 @@ export class LlmUca extends Uca<LlmBody> {
 
   private handlePromptApiSessionCreated(_signal: Signal): void {
     const pendingPrompt = this.body?.pendingStreamPrompt;
-    const cleared = this.buildClearedPendingOutputs();
+    const cleared = this.buildClearedPendingSlotsPatch();
     const baseCreatedPatch: Partial<LlmBody> = {
       ...cleared,
       hasActiveSession: true,
@@ -1603,26 +1760,40 @@ export class LlmUca extends Uca<LlmBody> {
 
     let patch: Partial<LlmBody>;
     if (pendingPrompt) {
-      const nextExecutionId = (this.body?.activeStreamExecutionId ?? 0) + 1;
+      const nextPromptApiStreamSeq = (this.body?.nextPromptApiStreamSeq ?? 0) + 1;
+      const commandSeq = (this.body?.nextCommandSeq ?? 0) + 1;
+      const timestamp = Date.now();
       const queuedAppends = this.body?.pendingAppends ?? [];
       patch = {
         ...baseCreatedPatch,
         ...(queuedAppends.length > 0
           ? {
               pendingAppends: [],
-              pendingAppendFlushText: queuedAppends.join('\n'),
-              pendingAppendFlushRole: 'user' as const,
-              pendingAppendFlushUseFreshClone: false,
-              pendingAppendFlushResetDraftClone: false,
-              appendFlushId: (this.body?.appendFlushId ?? 0) + 1,
+              nextCommandSeq: commandSeq,
+              pendingAppendFlush: {
+                content: queuedAppends.join('\n'),
+                role: 'user' as const,
+                useFreshClone: false,
+                resetDraftClone: false,
+                seq: commandSeq,
+                timestamp,
+              },
             }
-          : {
-              pendingAppendFlushText: undefined,
-            }),
+          : {}),
         pendingStreamPrompt: undefined,
         lastPrompt: pendingPrompt,
-        activeStreamExecutionId: nextExecutionId,
-        activeTransformStreamId: `pa_${nextExecutionId}`,
+        nextPromptApiStreamSeq,
+        activeTransformStreamId: `pa_${nextPromptApiStreamSeq}`,
+        pendingPromptApiStream: {
+          executionId: nextPromptApiStreamSeq,
+          prompt: pendingPrompt,
+          ...(this.body?.lastFallbackPrompt
+            ? { fallbackPrompt: this.body.lastFallbackPrompt }
+            : {}),
+          useFreshClone: Boolean(this.body?.lastUseFreshClone),
+          adoptDraftClone: Boolean(this.body?.lastAdoptDraftClone),
+          timestamp,
+        },
         status: LlmStatus.STREAMING,
       };
     } else {
@@ -1655,8 +1826,8 @@ export class LlmUca extends Uca<LlmBody> {
   ): void {
     if (stream) {
       const executionId = isFirebase
-        ? this.body?.firebaseStreamExecutionId
-        : this.body?.activeStreamExecutionId;
+        ? this.body?.nextFirebaseStreamSeq
+        : this.body?.nextPromptApiStreamSeq;
       const streamId =
         typeof executionId === 'number'
           ? `${isFirebase ? 'fb' : 'pa'}_${executionId}`
@@ -1665,10 +1836,14 @@ export class LlmUca extends Uca<LlmBody> {
         'getReader' in stream && typeof stream.getReader === 'function'
           ? this.wrapStreamWithCompletionTracker(stream, executionId, isFirebase)
           : stream;
+      const responseConstraint = this.body?.responseConstraint;
+      const emitItemKeys = this.body?.emitItemKeys;
       this.pulse(StreamTransformerSignalType.TRANSFORM, {
         stream: trackedStream,
+        ...(responseConstraint ? { schema: responseConstraint } : {}),
         ...(streamId ? { streamId } : {}),
-        expectIntent: this.body?.expectIntent ?? true,
+        emitFields: this.body?.emitFields ?? true,
+        ...(emitItemKeys?.length ? { emitItemKeys } : {}),
       });
     } else {
     }
@@ -1682,8 +1857,8 @@ export class LlmUca extends Uca<LlmBody> {
     const ownerTag = this.resolveOwnerTag();
     return createObservedTextStream(sourceStream, (rawResponse: string) => {
       const currentExecutionId = isFirebase
-        ? this.body?.firebaseStreamExecutionId
-        : this.body?.activeStreamExecutionId;
+        ? this.body?.nextFirebaseStreamSeq
+        : this.body?.nextPromptApiStreamSeq;
       const isCurrentStream = executionId === undefined || currentExecutionId === executionId;
       if (isCurrentStream && this.body?.status === LlmStatus.STREAMING) {
         const completedTurnPrompt = (
@@ -1691,7 +1866,7 @@ export class LlmUca extends Uca<LlmBody> {
         ).trim();
         const trimmedReply = rawResponse.trim();
         const cloudHistoryPatch: Partial<LlmBody> =
-          isFirebase && completedTurnPrompt && trimmedReply
+          !this.body?.lastUseFreshClone && isFirebase && completedTurnPrompt && trimmedReply
             ? {
                 cloudHistory: this.normalizeCloudHistory([
                   ...(this.body?.cloudHistory ?? []),
@@ -1700,12 +1875,13 @@ export class LlmUca extends Uca<LlmBody> {
                 ]),
               }
             : {};
-        const cleared = this.buildClearedPendingOutputs();
+        const cleared = this.buildClearedPendingSlotsPatch();
         const readyPatch = this.buildReadyStatusUpdate();
         const patch: Partial<LlmBody> = {
           ...cleared,
           ...readyPatch,
           ...cloudHistoryPatch,
+          lastStreamImageDataUrl: undefined,
         };
         const nextPatch = this.withPublishedStatusPatch(patch);
         this.updateDisposition(nextPatch);
@@ -1726,15 +1902,13 @@ export class LlmUca extends Uca<LlmBody> {
         activeDriver === LlmDriver.PROMPT_API
           ? ('on_device' as const)
           : this.body?.lastInferenceSource;
-      const cleared = this.buildClearedPendingOutputs();
+      const cleared = this.buildClearedPendingSlotsPatch();
 
       this.updateDisposition({
         ...cleared,
         pendingFirebaseOperation: null,
         pendingStreamed: {
           stream: payload.stream,
-          speechStream: payload.speechStream,
-          chatStream: payload.chatStream,
           ...(inferenceSource ? { inferenceSource } : {}),
           driver: activeDriver,
           timestamp: Date.now(),
@@ -1742,35 +1916,46 @@ export class LlmUca extends Uca<LlmBody> {
       });
     } else if (payload?.stream && isStaleTransform) {
       this.cancelStaleFirebaseStream(payload.stream);
-      this.cancelStaleFirebaseStream(payload.speechStream);
-      this.cancelStaleFirebaseStream(payload.chatStream);
     }
   }
 
-  private handleStreamTransformerIntent(signal: Signal): void {
-    const intent = this.extractPayload<
-      StreamTransformerIntentResult & { brainAim?: string | null; streamId?: string }
-    >(signal.value);
+  private handleStreamTransformerItem(signal: Signal): void {
+    const result = this.extractPayload<StreamTransformerItemResult>(signal.value);
     const expectedStreamId = this.body?.activeTransformStreamId ?? null;
     const matchesStream = Boolean(
-      expectedStreamId &&
-        (!intent?.streamId || intent.streamId === expectedStreamId),
+      expectedStreamId && (!result?.streamId || result.streamId === expectedStreamId),
     );
-    if (intent && typeof intent === 'object' && intent.stateUpdate && matchesStream) {
-      const cleared = this.buildClearedPendingOutputs();
+    if (matchesStream && typeof result?.key === 'string') {
+      const cleared = this.buildClearedPendingSlotsPatch();
+      const timestamp = Date.now();
       this.updateDisposition({
         ...cleared,
-        pendingResolvedIntent: {
-          ...(intent.speech !== undefined ? { speech: intent.speech } : {}),
-          ...(intent.brain !== undefined ? { brain: intent.brain } : {}),
-          ...(intent.navigation !== undefined ? { navigation: intent.navigation } : {}),
-          ...(intent.reasoning !== undefined ? { reasoning: intent.reasoning } : {}),
-          ...(intent.pipMode !== undefined ? { pipMode: intent.pipMode } : {}),
-          ...(intent.navigationAim !== undefined ? { navigationAim: intent.navigationAim } : {}),
-          ...(intent.dispatcherAim !== undefined ? { dispatcherAim: intent.dispatcherAim } : {}),
-          ...(intent.brainAim !== undefined ? { brainAim: intent.brainAim } : {}),
-          stateUpdate: intent.stateUpdate,
-          timestamp: Date.now(),
+        pendingStreamItem: {
+          key: result.key,
+          item: result.item,
+          index: result.index,
+          ...(result.streamId ? { streamId: result.streamId } : {}),
+          timestamp,
+        },
+      });
+    }
+  }
+
+  private handleStreamTransformerFields(signal: Signal): void {
+    const result = this.extractPayload<StreamTransformerFieldsResult>(signal.value);
+    const expectedStreamId = this.body?.activeTransformStreamId ?? null;
+    const matchesStream = Boolean(
+      expectedStreamId && (!result?.streamId || result.streamId === expectedStreamId),
+    );
+    const fields = result?.fields;
+    if (fields && typeof fields === 'object' && matchesStream) {
+      const cleared = this.buildClearedPendingSlotsPatch();
+      const timestamp = Date.now();
+      this.updateDisposition({
+        ...cleared,
+        pendingResolvedFields: {
+          ...fields,
+          timestamp,
         },
       });
     }
@@ -1783,20 +1968,21 @@ export class LlmUca extends Uca<LlmBody> {
     const policy = this.body?.policy ?? LlmRoutingPolicy.AUTO;
     const isPersistentStreamFailure =
       isStreamError &&
-      !this.body?.activeStreamAccumulated &&
       Boolean(this.body?.retriedLastPromptOnError);
     const canPromoteToFirebase =
       (isCreateSessionFailure || isPersistentStreamFailure) &&
       policy !== LlmRoutingPolicy.LOCAL_ONLY &&
       Boolean(this.body?.firebaseReady || this.body?.firebaseConfigured) &&
       this.isNetworkOnline();
-    const cleared = this.buildClearedPendingOutputs();
+    const cleared = this.buildClearedPendingSlotsPatch();
 
     let patch: Partial<LlmBody>;
     if (canPromoteToFirebase) {
       const firebaseReady = Boolean(this.body?.firebaseReady);
-      const pendingPrompt = this.body?.pendingStreamPrompt ?? (isPersistentStreamFailure ? this.body?.lastPrompt : undefined);
-      const nextFirebaseStreamId = (this.body?.firebaseStreamExecutionId ?? 0) + 1;
+      const pendingPrompt =
+        this.body?.pendingStreamPrompt ?? (isPersistentStreamFailure ? this.body?.lastPrompt : undefined);
+      const nextFirebaseStreamSeq = (this.body?.nextFirebaseStreamSeq ?? 0) + 1;
+      const timestamp = Date.now();
       patch = {
         ...cleared,
         suitability: this.assessHardwareSuitability('no'),
@@ -1816,15 +2002,20 @@ export class LlmUca extends Uca<LlmBody> {
               pendingSessionCreated: {
                 created: true,
                 driver: LlmDriver.GEMINI,
-                timestamp: Date.now(),
+                timestamp,
               },
               pendingStreamPrompt: undefined,
               ...(pendingPrompt
                 ? {
                     lastPrompt: pendingPrompt,
                     pendingFirebaseOperation: 'stream' as const,
-                    firebaseStreamExecutionId: nextFirebaseStreamId,
-                    activeTransformStreamId: `fb_${nextFirebaseStreamId}`,
+                    nextFirebaseStreamSeq,
+                    activeTransformStreamId: `fb_${nextFirebaseStreamSeq}`,
+                    pendingFirebaseStream: {
+                      requestId: `fb_stream_${nextFirebaseStreamSeq}`,
+                      prompt: pendingPrompt,
+                      timestamp,
+                    },
                     status: LlmStatus.STREAMING,
                   }
                 : { status: LlmStatus.READY }),
@@ -1834,12 +2025,10 @@ export class LlmUca extends Uca<LlmBody> {
     } else {
       const canRetryPending =
         isStreamError &&
-        !this.body?.activeStreamAccumulated &&
         Boolean(this.body?.lastPrompt?.trim()) &&
         !this.body?.retriedLastPromptOnError;
-      const nextSessionCreationId = isCreateSessionFailure
-        ? this.body?.sessionCreationId
-        : (this.body?.sessionCreationId ?? 0) + 1;
+      const commandSeq = (this.body?.nextCommandSeq ?? 0) + 1;
+      const timestamp = Date.now();
       const errorDetail: LlmErrorDetail = {
         operation: payload?.operation ?? 'prompt-api',
         message: payload?.message ?? 'Unknown Prompt API error',
@@ -1848,6 +2037,7 @@ export class LlmUca extends Uca<LlmBody> {
 
       patch = {
         ...cleared,
+        pendingInferPayload: null,
         hasActiveSession: false,
         isCreatingSession: !isCreateSessionFailure,
         sessionRequested: !isCreateSessionFailure,
@@ -1857,9 +2047,17 @@ export class LlmUca extends Uca<LlmBody> {
         sessionCreated: false,
         pendingStreamPrompt: canRetryPending ? this.body?.lastPrompt : undefined,
         retriedLastPromptOnError: canRetryPending ? true : this.body?.retriedLastPromptOnError,
-        ...(isCreateSessionFailure ? {} : { sessionCreationId: nextSessionCreationId }),
+        ...(isCreateSessionFailure
+          ? {}
+          : {
+              nextCommandSeq: commandSeq,
+              pendingSessionCreation: {
+                seq: commandSeq,
+                timestamp,
+              },
+            }),
         lastError: errorDetail,
-        pendingError: { ...errorDetail, timestamp: Date.now() },
+        pendingError: { ...errorDetail, timestamp },
         status: LlmStatus.ERROR,
       };
     }
@@ -1885,7 +2083,7 @@ export class LlmUca extends Uca<LlmBody> {
     const fulfillRequestedSession =
       shouldPromoteToPrimary &&
       Boolean(this.body?.sessionRequested && !this.body?.sessionCreated);
-    const cleared = this.buildClearedPendingOutputs();
+    const cleared = this.buildClearedPendingSlotsPatch();
     const patch: Partial<LlmBody> = {
       ...cleared,
       firebaseConfigured: configured,
@@ -1922,7 +2120,7 @@ export class LlmUca extends Uca<LlmBody> {
   private handleFirebaseAiAvailability(signal: Signal): void {
     const payload = this.extractPayload<FirebaseAiAvailabilityResult>(signal.value);
     const online = payload?.online ?? this.isNetworkOnline();
-    const cleared = this.buildClearedPendingOutputs();
+    const cleared = this.buildClearedPendingSlotsPatch();
     this.updateDisposition({
       ...cleared,
       firebaseOnline: online,
@@ -1969,7 +2167,7 @@ export class LlmUca extends Uca<LlmBody> {
           }
         : undefined;
     const responseDriver = this.body?.resolvedDriver ?? this.body?.driver ?? LlmDriver.GEMINI;
-    const cleared = this.buildClearedPendingOutputs();
+    const cleared = this.buildClearedPendingSlotsPatch();
 
     return {
       ...cleared,
@@ -1979,7 +2177,6 @@ export class LlmUca extends Uca<LlmBody> {
       pendingInferPayload: null,
       pendingFirebaseOperation: null,
       ...(consumedPendingAppends ? { pendingAppends: [] } : {}),
-      ...(usage ? { tokenUsage: usage } : {}),
       pendingResponse: {
         text: responseText,
         status: 'complete',
@@ -1998,8 +2195,8 @@ export class LlmUca extends Uca<LlmBody> {
       signal.value,
     );
     const expectedRequestId =
-      typeof this.body?.firebaseInferExecutionId === 'number'
-        ? `fb_infer_${this.body.firebaseInferExecutionId}`
+      typeof this.body?.nextFirebaseInferSeq === 'number'
+        ? `fb_infer_${this.body.nextFirebaseInferSeq}`
         : undefined;
     const isSupersededRequest = Boolean(
       payload?.requestId && expectedRequestId && payload.requestId !== expectedRequestId,
@@ -2022,8 +2219,8 @@ export class LlmUca extends Uca<LlmBody> {
   private handleFirebaseAiStreamed(signal: Signal): void {
     const payload = signal.value as (FirebaseAiStreamedResult & { requestId?: string }) | undefined;
     const expectedRequestId =
-      typeof this.body?.firebaseStreamExecutionId === 'number'
-        ? `fb_stream_${this.body.firebaseStreamExecutionId}`
+      typeof this.body?.nextFirebaseStreamSeq === 'number'
+        ? `fb_stream_${this.body.nextFirebaseStreamSeq}`
         : undefined;
     const isSupersededRequest = Boolean(
       payload?.requestId && expectedRequestId && payload.requestId !== expectedRequestId,
@@ -2051,7 +2248,7 @@ export class LlmUca extends Uca<LlmBody> {
       message: payload?.message ?? 'Unknown Firebase AI configuration error',
       code: payload?.code ?? 'FIREBASE_AI_ERROR',
     };
-    const cleared = this.buildClearedPendingOutputs();
+    const cleared = this.buildClearedPendingSlotsPatch();
     return {
       ...cleared,
       firebaseReady: false,
@@ -2071,7 +2268,10 @@ export class LlmUca extends Uca<LlmBody> {
   private buildFirebaseStreamFallbackPatch(): Partial<LlmBody> {
     const hasSession = Boolean(this.body?.hasActiveSession);
     const needsSession = !hasSession && !this.body?.isCreatingSession;
-    const cleared = this.buildClearedPendingOutputs();
+    const nextPromptApiStreamSeq = (this.body?.nextPromptApiStreamSeq ?? 0) + 1;
+    const commandSeq = (this.body?.nextCommandSeq ?? 0) + 1;
+    const timestamp = Date.now();
+    const cleared = this.buildClearedPendingSlotsPatch();
     return {
       ...cleared,
       resolvedDriver: LlmDriver.PROMPT_API,
@@ -2080,8 +2280,18 @@ export class LlmUca extends Uca<LlmBody> {
       status: LlmStatus.STREAMING,
       ...(hasSession
         ? {
-            activeStreamExecutionId: (this.body?.activeStreamExecutionId ?? 0) + 1,
-            activeTransformStreamId: `pa_${(this.body?.activeStreamExecutionId ?? 0) + 1}`,
+            nextPromptApiStreamSeq,
+            activeTransformStreamId: `pa_${nextPromptApiStreamSeq}`,
+            pendingPromptApiStream: {
+              executionId: nextPromptApiStreamSeq,
+              prompt: this.body?.lastPrompt ?? '',
+              ...(this.body?.lastFallbackPrompt
+                ? { fallbackPrompt: this.body.lastFallbackPrompt }
+                : {}),
+              useFreshClone: Boolean(this.body?.lastUseFreshClone),
+              adoptDraftClone: Boolean(this.body?.lastAdoptDraftClone),
+              timestamp,
+            },
           }
         : {
             pendingStreamPrompt: this.body?.lastPrompt,
@@ -2092,7 +2302,11 @@ export class LlmUca extends Uca<LlmBody> {
                   sessionCreated: false,
                   sessionRequested: true,
                   isCreatingSession: true,
-                  sessionCreationId: (this.body?.sessionCreationId ?? 0) + 1,
+                  nextCommandSeq: commandSeq,
+                  pendingSessionCreation: {
+                    seq: commandSeq,
+                    timestamp,
+                  },
                 }
               : {}),
           }),
@@ -2112,22 +2326,22 @@ export class LlmUca extends Uca<LlmBody> {
       operation === FirebaseAiSignalType.CONFIGURE ||
       operation === 'check-availability' ||
       operation === FirebaseAiSignalType.CHECK_AVAILABILITY;
+    const pendingInferPayload = this.body?.pendingInferPayload;
     const isInferFallback =
       canFallbackToPromptApi &&
       (operation === 'infer' || operation === FirebaseAiSignalType.INFER) &&
-      Boolean(this.body?.pendingInferPayload);
+      Boolean(pendingInferPayload);
     const isStreamFallback =
       canFallbackToPromptApi &&
       (operation === 'stream' || operation === FirebaseAiSignalType.STREAM) &&
-      Boolean(this.body?.lastPrompt?.trim()) &&
-      !this.body?.activeStreamAccumulated;
+      Boolean(this.body?.lastPrompt?.trim());
     const expectedStreamRequestId =
-      typeof this.body?.firebaseStreamExecutionId === 'number'
-        ? `fb_stream_${this.body.firebaseStreamExecutionId}`
+      typeof this.body?.nextFirebaseStreamSeq === 'number'
+        ? `fb_stream_${this.body.nextFirebaseStreamSeq}`
         : undefined;
     const expectedInferRequestId =
-      typeof this.body?.firebaseInferExecutionId === 'number'
-        ? `fb_infer_${this.body.firebaseInferExecutionId}`
+      typeof this.body?.nextFirebaseInferSeq === 'number'
+        ? `fb_infer_${this.body.nextFirebaseInferSeq}`
         : undefined;
     const errorPayload = payload as (FirebaseAiErrorResult & { requestId?: string }) | undefined;
     const isSupersededStreamError = Boolean(
@@ -2151,35 +2365,44 @@ export class LlmUca extends Uca<LlmBody> {
       (!isConfigureError &&
         !this.body?.pendingFirebaseOperation &&
         this.body?.driver !== LlmDriver.GEMINI);
-    const cleared = this.buildClearedPendingOutputs();
+    const cleared = this.buildClearedPendingSlotsPatch();
+    const commandSeq = (this.body?.nextCommandSeq ?? 0) + 1;
+    const timestamp = Date.now();
     const errorDetail: LlmErrorDetail = {
       operation,
       message: payload?.message ?? 'Unknown Firebase AI error',
       code: payload?.code ?? 'FIREBASE_AI_ERROR',
     };
+    const inferFallbackPayload = isInferFallback ? pendingInferPayload : null;
 
     return isStaleError
       ? null
       : isConfigureError
         ? this.buildFirebaseConfigureErrorPatch(operation, payload, policy, promptApiStatus)
-        : isInferFallback
+        : inferFallbackPayload
           ? {
               ...cleared,
               resolvedDriver: LlmDriver.PROMPT_API,
               resolvedProvider: LlmProvider.LOCAL,
               pendingFirebaseOperation: null,
-              activeInferExecutionId: (this.body?.activeInferExecutionId ?? 0) + 1,
+              nextCommandSeq: commandSeq,
+              pendingPromptApiInfer: {
+                seq: commandSeq,
+                payload: inferFallbackPayload,
+                timestamp,
+              },
               status: LlmStatus.INFERRING,
             }
           : isStreamFallback
             ? this.buildFirebaseStreamFallbackPatch()
             : {
                 ...cleared,
+                pendingInferPayload: null,
                 pendingFirebaseOperation: null,
                 isCreatingSession: false,
                 sessionRequested: false,
                 lastError: errorDetail,
-                pendingError: { ...errorDetail, timestamp: Date.now() },
+                pendingError: { ...errorDetail, timestamp },
                 status: LlmStatus.ERROR,
               };
   }
@@ -2194,15 +2417,25 @@ export class LlmUca extends Uca<LlmBody> {
     }
   }
 
-  private buildClearedPendingOutputs(): Partial<LlmBody> {
+  private buildClearedPendingSlotsPatch(): Partial<LlmBody> {
     return {
       pendingSessionCreated: null,
       pendingResponse: null,
       pendingStreamed: null,
-      pendingResolvedIntent: null,
+      pendingStreamItem: null,
+      pendingResolvedFields: null,
       pendingError: null,
       pendingPublishedStatus: null,
-      pendingAppendFlushText: undefined,
+      pendingAppendFlush: null,
+      pendingAvailabilityCheck: null,
+      pendingPromptApiInfer: null,
+      pendingPromptApiStream: null,
+      pendingSessionCreation: null,
+      pendingPromptApiCancel: null,
+      pendingFirebaseConfigure: null,
+      pendingFirebaseCancel: null,
+      pendingFirebaseInfer: null,
+      pendingFirebaseStream: null,
     };
   }
 
@@ -2285,18 +2518,58 @@ export class LlmUca extends Uca<LlmBody> {
     });
   }
 
-  @onDispositionChanged<number>('appendFlushId')
-  private onAppendFlushIdChanged(flushId?: number): void {
-    const content = this.body?.pendingAppendFlushText;
-    if (flushId && content && this.body?.hasActiveSession) {
-      const role = this.body?.pendingAppendFlushRole ?? 'user';
-      const useFreshClone = Boolean(this.body?.pendingAppendFlushUseFreshClone);
-      const resetDraftClone = Boolean(this.body?.pendingAppendFlushResetDraftClone);
+  @onDispositionPresent<LlmPendingFirebaseConfigure>('pendingFirebaseConfigure')
+  private onPendingFirebaseConfigurePresent(_payload: LlmPendingFirebaseConfigure): void {
+    const buildConfig = getFirebaseBuildConfig();
+    if (buildConfig) {
+      this.pulse(FirebaseAiSignalType.CONFIGURE, {
+        ...buildConfig,
+        ...(this.body?.isolatedBridge ? { isolatedBridge: true } : {}),
+      });
+    }
+  }
+
+  @onDispositionPresent<LlmPendingFirebaseCancel>('pendingFirebaseCancel')
+  private onPendingFirebaseCancelPresent(_payload: LlmPendingFirebaseCancel): void {
+    this.pulse(FirebaseAiSignalType.ABORT, {});
+  }
+
+  @onDispositionPresent<LlmPendingSessionCreation>('pendingSessionCreation')
+  private onPendingSessionCreationPresent(_payload: LlmPendingSessionCreation): void {
+    if ((this.body?.driver ?? LlmDriver.PROMPT_API) === LlmDriver.PROMPT_API) {
+      const profile = this.resolveIntentParameters(this.body?.lastIntent ?? LlmIntent.CONVERSATIONAL);
+      this.pulse(PromptApiSignalType.CREATE_SESSION, {
+        systemInstruction: this.body?.systemInstruction,
+        initialPrompts: this.body?.initialPrompts,
+        ...(this.body?.seedPrompts?.length ? { seedPrompts: this.body.seedPrompts } : {}),
+        language: this.body?.language,
+        temperature: this.body?.temperature ?? profile.temperature,
+        topK: this.body?.topK ?? profile.topK,
+        force: Boolean(this.body?.forceRecreateSession),
+        cloneFromBase: Boolean(this.body?.cloneFromBaseSession),
+        resetBase: Boolean(this.body?.resetBaseSession),
+        isolatedBridge: Boolean(this.body?.isolatedBridge),
+      });
+    }
+  }
+
+  @onDispositionPresent<LlmPendingPromptApiCancel>('pendingPromptApiCancel')
+  private onPendingPromptApiCancelPresent(_payload: LlmPendingPromptApiCancel): void {
+    const effectiveDriver =
+      this.body?.resolvedDriver ?? this.body?.driver ?? LlmDriver.PROMPT_API;
+    if (effectiveDriver === LlmDriver.PROMPT_API) {
+      this.pulse(PromptApiSignalType.ABORT, {});
+    }
+  }
+
+  @onDispositionPresent<LlmPendingAppendFlush>('pendingAppendFlush')
+  private onPendingAppendFlushPresent(payload: LlmPendingAppendFlush): void {
+    if (payload.content && this.body?.hasActiveSession) {
       this.pulse(PromptApiSignalType.APPEND, {
-        content,
-        role,
-        ...(useFreshClone ? { useFreshClone: true } : {}),
-        ...(resetDraftClone ? { resetDraftClone: true } : {}),
+        content: payload.content,
+        role: payload.role,
+        ...(payload.useFreshClone ? { useFreshClone: true } : {}),
+        ...(payload.resetDraftClone ? { resetDraftClone: true } : {}),
       });
     }
   }
@@ -2307,26 +2580,28 @@ export class LlmUca extends Uca<LlmBody> {
     this.pulse(SignalType.STREAMED, streamedPayload);
   }
 
-  @onDispositionChanged<number>('availabilityCheckId')
-  private onAvailabilityCheckIdChanged(checkId?: number): void {
-    if (checkId) {
-      this.pulse(PromptApiSignalType.CHECK_AVAILABILITY, {});
-    }
+  @onDispositionPresent<LlmPendingAvailabilityCheck>('pendingAvailabilityCheck')
+  private onPendingAvailabilityCheckPresent(_payload: LlmPendingAvailabilityCheck): void {
+    this.pulse(PromptApiSignalType.CHECK_AVAILABILITY, {});
   }
 
-  @onDispositionPresent<LlmPendingIntent>('pendingResolvedIntent')
-  private onPendingResolvedIntentPresent(payload: LlmPendingIntent): void {
-    const { timestamp: _ts, ...intentPayload } = payload;
-    this.pulse(SignalType.INTENT, intentPayload);
+  @onDispositionPresent<LlmPendingItem>('pendingStreamItem')
+  private onPendingStreamItemPresent(payload: LlmPendingItem): void {
+    this.pulse(SignalType.ITEM, payload);
   }
 
-  @onDispositionChanged<number>('activeInferExecutionId')
-  private onInferExecutionIdChanged(executionId?: number): void {
-    const payload = this.body?.pendingInferPayload;
+  @onDispositionPresent<LlmPendingFields>('pendingResolvedFields')
+  private onPendingResolvedFieldsPresent(payload: LlmPendingFields): void {
+    const { timestamp: _ts, ...fieldsPayload } = payload;
+    this.pulse(SignalType.FIELDS, fieldsPayload);
+  }
+
+  @onDispositionPresent<LlmPendingPromptApiInfer>('pendingPromptApiInfer')
+  private onPendingPromptApiInferPresent(entry: LlmPendingPromptApiInfer): void {
     const effectiveDriver =
       this.body?.resolvedDriver ?? this.body?.driver ?? LlmDriver.PROMPT_API;
-    if (executionId && payload && effectiveDriver === LlmDriver.PROMPT_API) {
-      const ownerTag = this.resolveOwnerTag();
+    if (effectiveDriver === LlmDriver.PROMPT_API) {
+      const { payload } = entry;
       const effectiveIntent = payload.intent ?? this.body?.lastIntent;
       const profile = this.resolveIntentParameters(effectiveIntent);
       const effectiveTemperature =
@@ -2350,20 +2625,15 @@ export class LlmUca extends Uca<LlmBody> {
     }
   }
 
-  @onDispositionChanged<number>('activeStreamExecutionId')
-  private onStreamExecutionIdChanged(executionId?: number): void {
+  @onDispositionPresent<LlmPendingPromptApiStream>('pendingPromptApiStream')
+  private onPendingPromptApiStreamPresent(payload: LlmPendingPromptApiStream): void {
     const effectiveDriver =
       this.body?.resolvedDriver ?? this.body?.driver ?? LlmDriver.PROMPT_API;
-    if (executionId && effectiveDriver === LlmDriver.PROMPT_API) {
-      const ownerTag = this.resolveOwnerTag();
+    if (effectiveDriver === LlmDriver.PROMPT_API) {
       const profile = this.resolveIntentParameters(this.body?.lastIntent ?? LlmIntent.CONVERSATIONAL);
-      const prompt = this.body?.lastPrompt ?? '';
-      const useFreshClone = Boolean(this.body?.lastUseFreshClone);
-      const adoptDraftClone = Boolean(this.body?.lastAdoptDraftClone);
-      const fallbackPrompt = this.body?.lastFallbackPrompt;
       this.pulse(PromptApiSignalType.STREAM, {
-        prompt,
-        ...(fallbackPrompt ? { fallbackPrompt } : {}),
+        prompt: payload.prompt,
+        ...(payload.fallbackPrompt ? { fallbackPrompt: payload.fallbackPrompt } : {}),
         systemInstruction: this.body?.systemInstruction,
         initialPrompts: this.body?.initialPrompts,
         language: this.body?.language,
@@ -2371,154 +2641,95 @@ export class LlmUca extends Uca<LlmBody> {
         topK: this.body?.topK ?? profile.topK,
         responseConstraint: this.body?.responseConstraint,
         omitResponseConstraintInput: this.body?.omitResponseConstraintInput,
-        useFreshClone,
-        ...(adoptDraftClone ? { adoptDraftClone: true } : {}),
+        useFreshClone: payload.useFreshClone,
+        ...(payload.adoptDraftClone ? { adoptDraftClone: true } : {}),
       });
     }
   }
 
-  @onDispositionChanged<number>('sessionCreationId')
-  private onSessionCreationIdChanged(creationId?: number): void {
-    if (creationId && (this.body?.driver ?? LlmDriver.PROMPT_API) === LlmDriver.PROMPT_API) {
-      const ownerTag = this.resolveOwnerTag();
-      const profile = this.resolveIntentParameters(this.body?.lastIntent ?? LlmIntent.CONVERSATIONAL);
-      const sysInst = this.body?.systemInstruction ?? '';
-      this.pulse(PromptApiSignalType.CREATE_SESSION, {
-        systemInstruction: this.body?.systemInstruction,
-        initialPrompts: this.body?.initialPrompts,
-        ...(this.body?.seedPrompts?.length ? { seedPrompts: this.body.seedPrompts } : {}),
-        language: this.body?.language,
-        temperature: this.body?.temperature ?? profile.temperature,
-        topK: this.body?.topK ?? profile.topK,
-        force: Boolean(this.body?.forceRecreateSession),
-        cloneFromBase: Boolean(this.body?.cloneFromBaseSession),
-        resetBase: Boolean(this.body?.resetBaseSession),
-        isolatedBridge: Boolean(this.body?.isolatedBridge),
-      });
-    }
+  @onDispositionPresent<LlmPendingFirebaseInfer>('pendingFirebaseInfer')
+  private onPendingFirebaseInferPresent(entry: LlmPendingFirebaseInfer): void {
+    const { requestId, payload } = entry;
+    const tools = payload.tools;
+    const hasTools = Boolean(tools?.length);
+    const effectiveIntent = payload.intent ?? this.body?.lastIntent;
+    const profile = this.resolveIntentParameters(effectiveIntent);
+    const skipPendingAppends = Boolean(payload.useFreshClone || payload.adoptDraftClone);
+    const history = this.toFirebaseHistory(
+      payload.initialPrompts ?? this.body?.initialPrompts,
+      skipPendingAppends ? undefined : this.body?.pendingAppends,
+    );
+    const systemInstruction = payload.systemInstruction ?? this.body?.systemInstruction;
+    const temperature = payload.temperature ?? this.body?.temperature ?? profile.temperature;
+    const topK = payload.topK ?? this.body?.topK ?? profile.topK;
+    const thinkingLevel =
+      payload.thinkingLevel ?? this.body?.thinkingLevel ?? profile.thinkingLevel;
+    const maxOutputTokens = payload.maxTokens ?? profile.maxTokens;
+    const language = payload.language ?? this.body?.language;
+    const selectedModel = this.resolveFirebaseModel(effectiveIntent);
+
+    const resolvedMode = this.resolveFirebaseMode(effectiveIntent, hasTools);
+    this.pulse(FirebaseAiSignalType.INFER, {
+      requestId,
+      prompt: payload.prompt,
+      ...(systemInstruction ? { systemInstruction } : {}),
+      ...(history ? { history } : {}),
+      ...(selectedModel ? { model: selectedModel } : {}),
+      mode: resolvedMode,
+      ...(temperature !== undefined ? { temperature } : {}),
+      ...(topK !== undefined ? { topK } : {}),
+      ...(thinkingLevel ? { thinkingLevel } : {}),
+      ...(maxOutputTokens ? { maxOutputTokens } : {}),
+      ...(!hasTools && payload.responseConstraint
+        ? { responseJsonSchema: payload.responseConstraint }
+        : {}),
+      ...(hasTools && tools
+        ? {
+            tools,
+            functionCallingMode:
+              effectiveIntent === LlmIntent.TOOLING
+                ? FirebaseAiFunctionCallingMode.ANY
+                : FirebaseAiFunctionCallingMode.AUTO,
+            allowedFunctionNames: tools.map((tool) => tool.name),
+          }
+        : {}),
+      ...(payload.imageDataUrl ? { imageDataUrl: payload.imageDataUrl } : {}),
+      ...(language ? { language } : {}),
+      ...(payload.isolatedBridge || this.body?.isolatedBridge ? { isolatedBridge: true } : {}),
+    });
   }
 
-  @onDispositionChanged<number>('cancelExecutionId')
-  private onCancelExecutionIdChanged(cancelId?: number): void {
-    const effectiveDriver =
-      this.body?.resolvedDriver ?? this.body?.driver ?? LlmDriver.PROMPT_API;
-    if (cancelId && effectiveDriver === LlmDriver.PROMPT_API) {
-      this.pulse(PromptApiSignalType.ABORT, {});
-    }
-  }
-
-  @onDispositionChanged<number>('firebaseConfigureExecutionId')
-  private onFirebaseConfigureExecutionIdChanged(executionId?: number): void {
-    const buildConfig = getFirebaseBuildConfig();
-    if (executionId && buildConfig) {
-      this.pulse(FirebaseAiSignalType.CONFIGURE, {
-        ...buildConfig,
-        ...(this.body?.isolatedBridge ? { isolatedBridge: true } : {}),
-      });
-    }
-  }
-
-  @onDispositionChanged<number>('firebaseCancelExecutionId')
-  private onFirebaseCancelExecutionIdChanged(cancelId?: number): void {
-    if (cancelId) {
-      this.pulse(FirebaseAiSignalType.ABORT, {});
-    }
-  }
-
-  @onDispositionChanged<number>('firebaseInferExecutionId')
-  private onFirebaseInferExecutionIdChanged(executionId?: number): void {
-    const payload = this.body?.pendingInferPayload;
-    if (executionId && payload) {
-      const tools = payload.tools;
-      const hasTools = Boolean(tools?.length);
-      const effectiveIntent = payload.intent ?? this.body?.lastIntent;
-      const profile = this.resolveIntentParameters(effectiveIntent);
-      const skipPendingAppends = Boolean(payload.useFreshClone || payload.adoptDraftClone);
-      const history = this.toFirebaseHistory(
-        payload.initialPrompts ?? this.body?.initialPrompts,
-        skipPendingAppends ? undefined : this.body?.pendingAppends,
-      );
-      const systemInstruction = payload.systemInstruction ?? this.body?.systemInstruction;
-      const temperature = payload.temperature ?? this.body?.temperature ?? profile.temperature;
-      const topK = payload.topK ?? this.body?.topK ?? profile.topK;
-      const thinkingLevel =
-        payload.thinkingLevel ?? this.body?.thinkingLevel ?? profile.thinkingLevel;
-      const maxOutputTokens = payload.maxTokens ?? profile.maxTokens;
-      const language = payload.language ?? this.body?.language;
-      const selectedModel = this.resolveFirebaseModel(effectiveIntent);
-
-      const resolvedMode = this.resolveFirebaseMode(effectiveIntent, hasTools);
-      const ownerTag = this.resolveOwnerTag();
-      const historyBlock =
-        history && history.length > 0
-          ? `\n[HISTORY]:\n${history.map((turn) => `${turn.role}: ${turn.content}`).join('\n')}`
-          : '';
-      this.pulse(FirebaseAiSignalType.INFER, {
-        requestId: `fb_infer_${executionId}`,
-        prompt: payload.prompt,
-        ...(systemInstruction ? { systemInstruction } : {}),
-        ...(history ? { history } : {}),
-        ...(selectedModel ? { model: selectedModel } : {}),
-        mode: resolvedMode,
-        ...(temperature !== undefined ? { temperature } : {}),
-        ...(topK !== undefined ? { topK } : {}),
-        ...(thinkingLevel ? { thinkingLevel } : {}),
-        ...(maxOutputTokens ? { maxOutputTokens } : {}),
-        ...(!hasTools && payload.responseConstraint
-          ? { responseJsonSchema: payload.responseConstraint }
-          : {}),
-        ...(hasTools && tools
-          ? {
-              tools,
-              functionCallingMode:
-                effectiveIntent === LlmIntent.TOOLING
-                  ? FirebaseAiFunctionCallingMode.ANY
-                  : FirebaseAiFunctionCallingMode.AUTO,
-              allowedFunctionNames: tools.map((tool) => tool.name),
-            }
-          : {}),
-        ...(payload.imageDataUrl ? { imageDataUrl: payload.imageDataUrl } : {}),
-        ...(language ? { language } : {}),
-        ...(payload.isolatedBridge || this.body?.isolatedBridge ? { isolatedBridge: true } : {}),
-      });
-    }
-  }
-
-  @onDispositionChanged<number>('firebaseStreamExecutionId')
-  private onFirebaseStreamExecutionIdChanged(executionId?: number): void {
-    const prompt = this.body?.lastPrompt;
-    if (executionId && prompt) {
-      const effectiveIntent = this.body?.lastIntent;
-      const profile = this.resolveIntentParameters(effectiveIntent);
-      const effectiveTemperature = this.body?.temperature ?? profile.temperature;
-      const effectiveTopK = this.body?.topK ?? profile.topK;
-      const effectiveThinkingLevel = this.body?.thinkingLevel ?? profile.thinkingLevel;
-      const selectedModel = this.resolveFirebaseModel(effectiveIntent);
-      const history = this.toFirebaseHistory(
-        this.body?.cloudHistory?.length ? this.body.cloudHistory : this.body?.initialPrompts,
-      );
-      const resolvedMode = this.resolveFirebaseMode(effectiveIntent, false);
-      const ownerTag = this.resolveOwnerTag();
-      const historyBlock =
-        history && history.length > 0
-          ? `\n[HISTORY]:\n${history.map((turn) => `${turn.role}: ${turn.content}`).join('\n')}`
-          : '';
-      this.pulse(FirebaseAiSignalType.STREAM, {
-        requestId: `fb_stream_${executionId}`,
-        prompt,
-        ...(this.body?.systemInstruction ? { systemInstruction: this.body.systemInstruction } : {}),
-        ...(history ? { history } : {}),
-        ...(selectedModel ? { model: selectedModel } : {}),
-        mode: resolvedMode,
-        ...(effectiveTemperature !== undefined ? { temperature: effectiveTemperature } : {}),
-        ...(effectiveTopK !== undefined ? { topK: effectiveTopK } : {}),
-        ...(effectiveThinkingLevel ? { thinkingLevel: effectiveThinkingLevel } : {}),
-        ...(profile.maxTokens ? { maxOutputTokens: profile.maxTokens } : {}),
-        ...(this.body?.responseConstraint ? { responseJsonSchema: this.body.responseConstraint } : {}),
-        ...(this.body?.language ? { language: this.body.language } : {}),
-        ...(this.body?.isolatedBridge ? { isolatedBridge: true } : {}),
-      });
-    }
+  @onDispositionPresent<LlmPendingFirebaseStream>('pendingFirebaseStream')
+  private onPendingFirebaseStreamPresent(entry: LlmPendingFirebaseStream): void {
+    const { requestId, prompt } = entry;
+    const effectiveIntent = this.body?.lastIntent;
+    const profile = this.resolveIntentParameters(effectiveIntent);
+    const effectiveTemperature = this.body?.temperature ?? profile.temperature;
+    const effectiveTopK = this.body?.topK ?? profile.topK;
+    const effectiveThinkingLevel = this.body?.thinkingLevel ?? profile.thinkingLevel;
+    const selectedModel = this.resolveFirebaseModel(effectiveIntent);
+    const history = this.body?.lastUseFreshClone
+      ? undefined
+      : this.toFirebaseHistory(
+          this.body?.cloudHistory?.length ? this.body.cloudHistory : this.body?.initialPrompts,
+        );
+    const resolvedMode = this.resolveFirebaseMode(effectiveIntent, false);
+    this.pulse(FirebaseAiSignalType.STREAM, {
+      requestId,
+      prompt,
+      ...(this.body?.systemInstruction ? { systemInstruction: this.body.systemInstruction } : {}),
+      ...(history ? { history } : {}),
+      ...(selectedModel ? { model: selectedModel } : {}),
+      mode: resolvedMode,
+      ...(effectiveTemperature !== undefined ? { temperature: effectiveTemperature } : {}),
+      ...(effectiveTopK !== undefined ? { topK: effectiveTopK } : {}),
+      ...(effectiveThinkingLevel ? { thinkingLevel: effectiveThinkingLevel } : {}),
+      ...(profile.maxTokens ? { maxOutputTokens: profile.maxTokens } : {}),
+      ...(this.body?.responseConstraint ? { responseJsonSchema: this.body.responseConstraint } : {}),
+      ...(this.body?.lastStreamImageDataUrl ? { imageDataUrl: this.body.lastStreamImageDataUrl } : {}),
+      ...(this.body?.language ? { language: this.body.language } : {}),
+      ...(this.body?.isolatedBridge ? { isolatedBridge: true } : {}),
+    });
   }
 
   @onDispositionPresent<LlmPendingSessionCreated>('pendingSessionCreated')
@@ -2560,22 +2771,6 @@ export class LlmUca extends Uca<LlmBody> {
   private onPendingResponsePresent(payload: LlmPendingResponse): void {
     const { timestamp: _ts, ...responsePayload } = payload;
     this.pulse(SignalType.RESPONSE, responsePayload);
-  }
-
-  @onDispositionPresent<string>('activeStreamAccumulated')
-  private onActiveStreamAccumulated(accumulated: string): void {
-    this.pulse(SignalType.STREAM_CHUNK, {
-      chunk: accumulated,
-      accumulated,
-      done: this.body?.status === LlmStatus.READY,
-    });
-  }
-
-  @onDispositionPresent<LlmTokenUsage>('tokenUsage')
-  private onTokenUsage(usage: LlmTokenUsage): void {
-    this.pulse(SignalType.TOKENS, {
-      usage,
-    });
   }
 
   @onDispositionPresent<LlmPendingError>('pendingError')

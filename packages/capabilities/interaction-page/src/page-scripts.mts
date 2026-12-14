@@ -524,17 +524,34 @@ export async function pageScrollScript(args: PageScrollScriptArgs): Promise<Reco
     return Boolean(!isRoot && isScrollOverflow && isVisible && hasScrollRoom);
   };
 
+  const deepElementFromPoint = (normX: number, normY: number): Element | null => {
+    const clampedX = Math.max(0, Math.min(1000, normX));
+    const clampedY = Math.max(0, Math.min(1000, normY));
+    const px = Math.round((clampedX / 1000) * window.innerWidth);
+    const py = Math.round((clampedY / 1000) * window.innerHeight);
+    let hit: Element | null =
+      typeof document.elementFromPoint === 'function' ? document.elementFromPoint(px, py) : null;
+    for (let depth = 0; depth < 8 && hit?.shadowRoot; depth += 1) {
+      const inner = hit.shadowRoot.elementFromPoint(px, py);
+      if (inner && inner !== hit) {
+        hit = inner;
+      }
+    }
+    return hit;
+  };
+
   const findScrollableAncestorFromPoint = (normX: number, normY: number): HTMLElement | null => {
-    const px = Math.round((Math.max(0, Math.min(1000, normX)) / 1000) * window.innerWidth);
-    const py = Math.round((Math.max(0, Math.min(1000, normY)) / 1000) * window.innerHeight);
-    let current: Element | null = document.elementFromPoint(px, py);
+    let current: Element | null = deepElementFromPoint(normX, normY);
     let found: HTMLElement | null = null;
     while (current) {
       if (isScrollableContainer(current)) {
         found = current;
         break;
       }
-      current = current.parentElement;
+      const rootNode = typeof current.getRootNode === 'function' ? current.getRootNode() : null;
+      const shadowHost =
+        rootNode && 'host' in rootNode ? ((rootNode as ShadowRoot).host ?? null) : null;
+      current = current.parentElement ?? shadowHost;
     }
     return found;
   };
@@ -573,6 +590,53 @@ export async function pageScrollScript(args: PageScrollScriptArgs): Promise<Reco
       matched = attrValue === cleanEid ? (node as HTMLElement) : null;
     }
     return matched;
+  };
+
+  const resolveSemanticPointTarget = (el: HTMLElement, vh: number): HTMLElement => {
+    const tag = el.tagName?.toUpperCase() ?? '';
+    const isMedia =
+      tag === 'IMG' ||
+      tag === 'PICTURE' ||
+      tag === 'VIDEO' ||
+      tag === 'FIGURE' ||
+      tag === 'CANVAS';
+    const mediaAncestor =
+      !isMedia && typeof el.closest === 'function' ? el.closest('picture,figure') : null;
+    const isSelfCard =
+      typeof el.matches === 'function' && el.matches('article,[role="article"],li');
+    const cardCandidate = isSelfCard
+      ? el
+      : typeof el.closest === 'function'
+        ? el.closest('article,[role="article"],li')
+        : null;
+    const cardRect =
+      cardCandidate && typeof cardCandidate.getBoundingClientRect === 'function'
+        ? cardCandidate.getBoundingClientRect()
+        : null;
+    const fitsCardBounds = Boolean(
+      cardRect && cardRect.height >= 80 && cardRect.height <= vh * 1.15,
+    );
+    let target = el;
+    if (mediaAncestor) {
+      target = mediaAncestor as HTMLElement;
+    } else if (!isMedia && fitsCardBounds && cardCandidate) {
+      target = cardCandidate as HTMLElement;
+    }
+    return target;
+  };
+
+  const resolveCenterElementFromPoint = (
+    normX: number,
+    normY: number,
+    vh: number,
+  ): HTMLElement | null => {
+    const hit = deepElementFromPoint(normX, normY);
+    const isRootHit = !hit || hit === document.body || hit === document.documentElement;
+    let target: HTMLElement | null = null;
+    if (!isRootHit) {
+      target = resolveSemanticPointTarget(hit as HTMLElement, vh);
+    }
+    return target;
   };
 
   const detectStickyHeaderPx = (vh: number): number => {
@@ -680,6 +744,17 @@ export async function pageScrollScript(args: PageScrollScriptArgs): Promise<Reco
   const maxScrollY = readMaxScrollY(targetContainer);
   const currentY = Math.round(targetContainer ? targetContainer.scrollTop : window.scrollY || 0);
   const eidEl = args.direction === 'to' ? findElementByEid(args.eid) : null;
+  const shouldResolvePoint = Boolean(
+    args.direction === 'to' &&
+      !eidEl &&
+      typeof args.x === 'number' &&
+      typeof args.y === 'number' &&
+      typeof args.targetY !== 'number',
+  );
+  const pointEl = shouldResolvePoint
+    ? resolveCenterElementFromPoint(args.x as number, args.y as number, viewportHeight)
+    : null;
+  const centerEl = eidEl ?? pointEl;
   const stickyHeaderPx = targetContainer ? 0 : detectStickyHeaderPx(viewportHeight);
 
   let targetY = currentY + effectiveAmount;
@@ -697,9 +772,9 @@ export async function pageScrollScript(args: PageScrollScriptArgs): Promise<Reco
       const clampedRawY = Math.round(args.targetY ?? currentY);
       const boundedY = Math.min(maxScrollY, clampedRawY);
       const fallbackY = Math.max(0, boundedY);
-      targetY = eidEl
+      targetY = centerEl
         ? computeCenteredTargetY(
-            eidEl,
+            centerEl,
             targetContainer,
             currentY,
             maxScrollY,
@@ -722,11 +797,11 @@ export async function pageScrollScript(args: PageScrollScriptArgs): Promise<Reco
 
   const settledMaxScrollY = readMaxScrollY(targetContainer);
   const settledCurrentY = Math.round(targetContainer ? targetContainer.scrollTop : window.scrollY || 0);
-  const canRecenter = Boolean(args.direction === 'to' && eidEl && eidEl.isConnected);
+  const canRecenter = Boolean(args.direction === 'to' && centerEl && centerEl.isConnected);
   const correctedTargetY =
-    canRecenter && eidEl
+    canRecenter && centerEl
       ? computeCenteredTargetY(
-          eidEl,
+          centerEl,
           targetContainer,
           settledCurrentY,
           settledMaxScrollY,
@@ -756,6 +831,7 @@ export async function pageScrollScript(args: PageScrollScriptArgs): Promise<Reco
     scrolled: true,
     scrolledContainer: Boolean(targetContainer),
     centeredEid: Boolean(eidEl),
+    centeredPoint: Boolean(!eidEl && pointEl),
     direction: args.direction,
     viewport: {
       width: Math.round(window.innerWidth || 0),

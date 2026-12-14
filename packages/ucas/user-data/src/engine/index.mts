@@ -6,6 +6,7 @@ import {
   type Disposition,
   type Signal,
 } from '@christian-marino-alvarez/uca-core';
+import { dispatchStorageChanged } from '@nhiko/capability-communication/decorators';
 import {
   Communication,
   SignalType as CommunicationSignalType,
@@ -60,6 +61,8 @@ import {
   type UserDataStorageWrite,
   type UserDataToolName,
 } from '../types.mts';
+
+let userDataTokenSequence = 0;
 
 export class EngineUserDataUca extends Uca<UserDataBody> {
   public static readonly __ID__: string = USER_DATA_UCA_ID;
@@ -229,7 +232,7 @@ export class EngineUserDataUca extends Uca<UserDataBody> {
   }
 
   private handleCommunicationChanged(signal: Signal): void {
-    this.handleUserDataCallFromStorage(signal as Signal<Record<string, unknown>>);
+    dispatchStorageChanged(this, signal);
   }
 
   private handleStorageGot(signal: Signal): void {
@@ -277,7 +280,7 @@ export class EngineUserDataUca extends Uca<UserDataBody> {
         pendingStorageWrite: null,
         lastSelfWrite: null,
         pendingEvent: {
-          eventId: `ud_evt_${now}_${Math.random().toString(36).slice(2, 7)}`,
+          eventId: `ud_evt_${now}_${++userDataTokenSequence}`,
           collection,
           action: 'changed',
           origin: 'user',
@@ -530,14 +533,14 @@ export class EngineUserDataUca extends Uca<UserDataBody> {
         ]
       : [op.storageKey];
     return {
-      token: `${op.storageKey}:${Date.now()}:${Math.random().toString(36).slice(2, 7)}`,
+      token: `${op.storageKey}:${Date.now()}:${++userDataTokenSequence}`,
       keys,
     };
   }
 
   private createStorageWrite(storageKey: string, value: unknown): UserDataStorageWrite {
     return {
-      token: `${storageKey}:${Date.now()}:${Math.random().toString(36).slice(2, 7)}`,
+      token: `${storageKey}:${Date.now()}:${++userDataTokenSequence}`,
       entries: { [storageKey]: value },
     };
   }
@@ -830,7 +833,7 @@ export class EngineUserDataUca extends Uca<UserDataBody> {
             timestamp: now,
           },
           pendingEvent: {
-            eventId: `ud_evt_${now}_${Math.random().toString(36).slice(2, 7)}`,
+            eventId: `ud_evt_${now}_${++userDataTokenSequence}`,
             collection: collectionCheck.data,
             action,
             origin: 'assisted' as const,

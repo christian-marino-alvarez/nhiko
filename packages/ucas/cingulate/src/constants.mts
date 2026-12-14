@@ -88,6 +88,7 @@ Rules:
 - For "brain_completed" and "brain_preempted", NEVER store generic page or listing descriptions in "directItems"; leave directItems: [] for routine clean executions (actionable improvements belong to Phase 2).
 - Use "directItems" ONLY for non-error "user_preference" events or concrete "episodic" / "session" milestones on clean "turn_completed" turns.
 - For "turn_completed", NEVER emit "preferences", "constraint", "identity", "self", "learning", or "lessons" in "directItems"; use only "session" or "episodic" when a concrete session milestone occurred.
+- On clean "turn_completed" turns, explicit user decisions to reject, discard, rule out, or shortlist a specific viewed listing or option are concrete "episodic" milestones worth storing in "directItems" (include "hostname" in "tags" when present) so long-term recall prevents re-suggesting discarded options.
 - For "user_preference", restrict "identity", "self", "preferences", and "constraint" strictly to how the assistant should communicate, address the user, or behave; NEVER store task search criteria or listing facts under those topics.
 - Write every "directItems" "content" string strictly in the exact requested SessionLanguage, with confidence between 0 and 1 (only items >= 0.65 are stored).`;
 

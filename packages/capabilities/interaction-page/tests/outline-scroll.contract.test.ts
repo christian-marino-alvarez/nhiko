@@ -5,7 +5,9 @@ import {
   INTERACTION_PAGE_OUTLINE_MAX_SNIPPET_CHARS,
   INTERACTION_PAGE_POST_CLICK_SETTLE_MS,
   INTERACTION_PAGE_SCROLL_RECENTER_THRESHOLD_PX,
+  SignalType,
 } from '../src/constants.mjs';
+import { EngineInteractionPage } from '../src/engine/index.mjs';
 import { pageScrollScript } from '../src/page-scripts.mjs';
 import { pageEventSchema, scrollPayloadSchema } from '../src/schema.mjs';
 import { buildPageOutline, installPageEventObserver } from '../src/shards/index.mjs';
@@ -74,6 +76,7 @@ class MockElement {
   public scrollTop = 0;
   public scrollLeft = 0;
   public onGetRect?: () => RectBox;
+  public shadowRoot: { elementFromPoint: (px: number, py: number) => MockElement | null } | null = null;
   private attrs = new Map<string, string>();
   private getScrollY: () => number;
 
@@ -240,6 +243,7 @@ interface TestHarness {
   setScrollY: (y: number) => void;
   setScrollHeight: (h: number) => void;
   setUrl: (url: string) => void;
+  setElementFromPoint: (fn: (px: number, py: number) => MockElement | null) => void;
   setAssistedAction: (actionHash: string | null) => void;
   advance: (ms: number) => void;
   dispatchWindow: (type: string) => void;
@@ -258,6 +262,7 @@ function createHarness(mockTimers = true): TestHarness {
 
   let scrollY = 0;
   let href = 'https://listings.example/madrid';
+  let elementFromPointHandler: (px: number, py: number) => MockElement | null = () => bodyElement;
   const getScrollY = () => scrollY;
 
   const origDateNow = Date.now;
@@ -335,7 +340,7 @@ function createHarness(mockTimers = true): TestHarness {
     body: bodyElement,
     activeElement: bodyElement,
     querySelectorAll: (selector: string) => querySubtree([bodyElement], selector),
-    elementFromPoint: () => bodyElement,
+    elementFromPoint: (px: number, py: number) => elementFromPointHandler(px, py),
     createTreeWalker: (root: MockElement) => {
       const nodes = collectTextNodes(root);
       let cursor = -1;
@@ -422,6 +427,9 @@ function createHarness(mockTimers = true): TestHarness {
     },
     setUrl: (nextUrl: string) => {
       href = nextUrl;
+    },
+    setElementFromPoint: (fn: (px: number, py: number) => MockElement | null) => {
+      elementFromPointHandler = fn;
     },
     setAssistedAction: (actionHash: string | null) => {
       if (actionHash) {
@@ -673,6 +681,176 @@ test('scrollPayloadSchema accepts eid alone or with targetY, and pageScrollScrip
     assert.equal(result.scrolled, true);
     assert.equal(result.scrollY, 1100);
     assert.deepEqual(harness.scrollCalls, [860, 1100]);
+  } finally {
+    harness.cleanup();
+  }
+});
+
+test('EngineInteractionPage handleScroll accepts direction "to" with normalized (x, y) without targetY/eid and rejects incomplete target', async () => {
+  const harness = createHarness(false);
+  try {
+    const executedCalls: Array<{ func?: unknown; args?: unknown[] }> = [];
+    const g = globalThis as Record<string, unknown>;
+    g.chrome = {
+      tabs: {
+        query: async () => [{ id: 12, url: 'https://listings.example/madrid', title: 'Listings', active: true }],
+        get: async () => ({ id: 12, url: 'https://listings.example/madrid', title: 'Listings', active: true }),
+      },
+      scripting: {
+        executeScript: async (details: { func?: unknown; args?: unknown[]; files?: string[] }) => {
+          if (details.func) {
+            executedCalls.push({ func: details.func, args: details.args });
+            return [{ result: { scrolled: true, centeredPoint: true, url: 'https://listings.example/madrid', title: 'Listings' } }];
+          }
+          return [];
+        },
+      },
+      runtime: {
+        id: 'test-ext',
+        onMessage: { addListener: () => {}, removeListener: () => {} },
+      },
+    };
+
+    const engine = new EngineInteractionPage();
+    const updates: Array<Record<string, unknown>> = [];
+    (engine as unknown as { updateDisposition: (patch: Record<string, unknown>) => void }).updateDisposition = (
+      patch,
+    ) => {
+      updates.push(patch);
+    };
+
+    const handleScroll = (
+      engine as unknown as {
+        handleScroll: (signal: { signal: string; value: Record<string, unknown> }) => void;
+      }
+    ).handleScroll.bind(engine);
+
+    handleScroll({
+      signal: SignalType.SCROLL,
+      value: { callId: 'call_pt_1', direction: 'to', x: 520, y: 840, actionHash: 'act_pt' },
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(executedCalls.length, 1);
+    assert.equal(executedCalls[0].func, pageScrollScript);
+    const forwardedArgs = (executedCalls[0].args?.[0] ?? {}) as Record<string, unknown>;
+    assert.equal(forwardedArgs.direction, 'to');
+    assert.equal(forwardedArgs.x, 520);
+    assert.equal(forwardedArgs.y, 840);
+    assert.equal(forwardedArgs.targetY, undefined);
+    assert.equal(forwardedArgs.eid, undefined);
+    assert.ok(updates.some((u) => Boolean(u.pendingResult) && !u.pendingError));
+
+    updates.length = 0;
+    handleScroll({
+      signal: SignalType.SCROLL,
+      value: { callId: 'call_pt_bad', direction: 'to', x: 520 },
+    });
+    assert.equal(executedCalls.length, 1);
+    assert.ok(updates.some((u) => Boolean(u.pendingError)));
+  } finally {
+    harness.cleanup();
+  }
+});
+
+test('pageScrollScript direction "to" with normalized (x, y) centers an <img> directly and centers an <article> card below sticky header', async () => {
+  const harness = createHarness(false);
+  try {
+    const stickyHeader = new MockElement('header', harness.getScrollY, {
+      rect: makeRect(0, 0, 1280, 80),
+      style: { position: 'fixed' },
+    });
+
+    const card = new MockElement('article', harness.getScrollY, {
+      rect: makeRect(60, 1000, 500, 320),
+    });
+    const photo = new MockElement('img', harness.getScrollY, {
+      rect: makeRect(60, 1020, 500, 180),
+    });
+    const priceLabel = new MockElement('span', harness.getScrollY, {
+      rect: makeRect(80, 1240, 200, 24),
+    });
+    priceLabel.appendText('450,000 EUR');
+    card.append(photo, priceLabel);
+
+    const shadowHost = new MockElement('div', harness.getScrollY, {
+      rect: makeRect(620, 1400, 400, 220),
+    });
+    const shadowImg = new MockElement('img', harness.getScrollY, {
+      rect: makeRect(620, 1420, 400, 180),
+    });
+    shadowHost.shadowRoot = {
+      elementFromPoint: () => shadowImg,
+    };
+
+    harness.bodyElement.append(stickyHeader, card, shadowHost);
+
+    // 1. Hit <img> inside <article> -> centers <img> directly (1020 + 90 - 440 = 670, not card 720)
+    harness.setScrollY(400);
+    const pointHits: Array<[number, number]> = [];
+    harness.setElementFromPoint((px, py) => {
+      pointHits.push([px, py]);
+      return photo;
+    });
+
+    const imgResult = await pageScrollScript({
+      direction: 'to',
+      x: 250,
+      y: 888,
+      recenterThresholdPx: INTERACTION_PAGE_SCROLL_RECENTER_THRESHOLD_PX,
+      behavior: 'smooth',
+      settleMs: 10,
+      actionHash: 'act_img_center',
+    });
+
+    assert.deepEqual(pointHits[0], [320, 710]);
+    assert.equal(imgResult.centeredPoint, true);
+    assert.equal(imgResult.centeredEid, false);
+    assert.equal(imgResult.scrollY, 670);
+    assert.deepEqual(harness.scrollCalls, [670]);
+
+    // 2. Hit <span> inside <article> (80 <= 320 <= 800*1.15) -> centers <article> (1000 + 160 - 440 = 720)
+    //    plus lazy shift (+100px) re-centering to 820
+    harness.scrollCalls.length = 0;
+    harness.setScrollY(500);
+    let lazyShiftPx = 0;
+    card.onGetRect = () => makeRect(60, 1000 + lazyShiftPx, 500, 320);
+    harness.setElementFromPoint(() => priceLabel);
+
+    const cardScrollPromise = pageScrollScript({
+      direction: 'to',
+      x: 150,
+      y: 940,
+      recenterThresholdPx: INTERACTION_PAGE_SCROLL_RECENTER_THRESHOLD_PX,
+      behavior: 'smooth',
+      settleMs: 15,
+      actionHash: 'act_card_center',
+    });
+    assert.deepEqual(harness.scrollCalls, [720]);
+    lazyShiftPx = 100;
+    const cardResult = await cardScrollPromise;
+    assert.equal(cardResult.centeredPoint, true);
+    assert.equal(cardResult.centeredEid, false);
+    assert.equal(cardResult.scrollY, 820);
+    assert.deepEqual(harness.scrollCalls, [720, 820]);
+
+    // 3. Hit element inside open Shadow DOM -> traverses shadowRoot.elementFromPoint and centers shadowImg (1420 + 90 - 440 = 1070)
+    harness.scrollCalls.length = 0;
+    harness.setScrollY(800);
+    harness.setElementFromPoint(() => shadowHost);
+
+    const shadowResult = await pageScrollScript({
+      direction: 'to',
+      x: 640,
+      y: 888,
+      recenterThresholdPx: INTERACTION_PAGE_SCROLL_RECENTER_THRESHOLD_PX,
+      behavior: 'smooth',
+      settleMs: 10,
+      actionHash: 'act_shadow_center',
+    });
+    assert.equal(shadowResult.centeredPoint, true);
+    assert.equal(shadowResult.centeredEid, false);
+    assert.equal(shadowResult.scrollY, 1070);
   } finally {
     harness.cleanup();
   }

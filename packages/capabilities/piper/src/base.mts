@@ -1813,17 +1813,17 @@ export class Piper extends Capability<PiperBody> {
       deHarsh.Q.value = 1.5;
       deHarsh.gain.value = -0.5;
 
-      // 6. Filtro anti-aliasing / anti-escáner en agudos (corte limpio a 7.9 kHz antes de resamplear a 48 kHz)
+      // 6. Filtro anti-aliasing / anti-escáner en agudos (corte limpio a 8.2 kHz para aire vocal natural)
       const lowpass = audioCtx.createBiquadFilter();
       lowpass.type = 'lowpass';
-      lowpass.frequency.value = 7900;
+      lowpass.frequency.value = 8200;
       lowpass.Q.value = 0.707;
 
-      // 7. Control de dinámica y picos (oclusivas y uniformidad de sonoridad entre frases)
+      // 7. Control ligero de dinámica y picos (preservando contraste y naturalidad conversacional)
       const compressor = audioCtx.createDynamicsCompressor();
-      compressor.threshold.value = -14;
+      compressor.threshold.value = -12;
       compressor.knee.value = 12;
-      compressor.ratio.value = 3;
+      compressor.ratio.value = 2.5;
       compressor.attack.value = 0.005;
       compressor.release.value = 0.12;
 

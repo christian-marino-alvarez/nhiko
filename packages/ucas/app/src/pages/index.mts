@@ -22,7 +22,7 @@ import {
   getPayloadSchema,
   setPayloadSchema,
 } from '@nhiko/capability-communication/pages';
-import { onStorageChanged } from '@nhiko/capability-communication/decorators';
+import { dispatchStorageChanged, onStorageChanged } from '@nhiko/capability-communication/decorators';
 import { OnboardingUca } from '@nhiko/uca-onboarding/pages';
 import { SignalType as OnboardingSignalType } from '@nhiko/uca-onboarding/types';
 import { SetupUca } from '@nhiko/uca-setup/pages';
@@ -734,7 +734,6 @@ export class PageAppUca extends Uca<PageBody> {
 
     this.updateDisposition({
       ...cleared,
-      modelProgress: percentage,
       ...(isDone && isDownloading ? { isModelDownloaded: true } : {}),
     });
   }
@@ -1022,9 +1021,7 @@ export class PageAppUca extends Uca<PageBody> {
   }
 
   private handleCommunicationChanged(signal: Signal): void {
-    this.handleUserDataSnapshotChanged(signal as any);
-    this.handleBrainConfirmationRequired(signal as any);
-    this.handlePipCompactPromptChanged(signal as any);
+    dispatchStorageChanged(this, signal);
   }
 
   private handleAssistantError(_signal: Signal): void {
@@ -1733,7 +1730,85 @@ export class PageAppUca extends Uca<PageBody> {
     return `No se cumplen los requisitos mínimos para ejecutar Nhiko: ${readable}.`;
   }
 
-  // --- Reactive Disposition & Storage Decorators ---
+  // --- Reactive Storage & Disposition Decorators ---
+
+  @onStorageChanged<{ requirements?: Record<string, unknown> }>('user-data.snapshot')
+  private handleUserDataSnapshotChanged(
+    signal: Signal<{ requirements?: Record<string, unknown> }>,
+  ): void {
+    const req = signal?.value?.requirements;
+    if (req) {
+      const cleared = this.buildClearedPendingSlotsPatch();
+      this.updateDisposition({
+        ...cleared,
+        latestUserRequirements: req,
+        ...(this.body?.isExploring || this.body?.step === 'explore'
+          ? {
+              pendingExploreUpdate: {
+                requirements: req,
+                ...(this.body?.language ? { language: this.body.language } : {}),
+              },
+            }
+          : {}),
+      });
+    }
+  }
+
+  @onStorageChanged<{
+    cleared?: boolean;
+    taskId?: string;
+    confirmationId?: string;
+    title?: string;
+    summary?: string;
+    voiceCommand?: string;
+    expiresAt?: number;
+  }>('brain.confirmation-required')
+  private handleBrainConfirmationRequired(
+    signal: Signal<{
+      cleared?: boolean;
+      taskId?: string;
+      confirmationId?: string;
+      title?: string;
+      summary?: string;
+      voiceCommand?: string;
+      expiresAt?: number;
+    }>,
+  ): void {
+    const patch = this.buildBrainConfirmationPatch(signal?.value);
+    if (patch) {
+      const cleared = this.buildClearedPendingSlotsPatch();
+      this.updateDisposition({ ...cleared, ...patch });
+    }
+  }
+
+  @onStorageChanged<{
+    mode?: 'compact' | 'expand';
+    reason?: 'voice' | 'navigation';
+    timestamp?: number;
+  }>('pip.compact-prompt')
+  private handlePipCompactPromptChanged(
+    signal: Signal<{
+      mode?: 'compact' | 'expand';
+      reason?: 'voice' | 'navigation';
+      timestamp?: number;
+    }>,
+  ): void {
+    const data = signal?.value;
+    if (this.body?.isPipOpen && (data?.mode === 'compact' || data?.mode === 'expand')) {
+      const cleared = this.buildClearedPendingSlotsPatch();
+      this.updateDisposition({
+        ...cleared,
+        pendingExploreUpdate: {
+          compactPrompt: {
+            mode: data.mode,
+            reason: data.reason ?? 'voice',
+            timestamp: data.timestamp ?? Date.now(),
+          },
+          ...(this.body?.language ? { language: this.body.language } : {}),
+        },
+      });
+    }
+  }
 
   @onDispositionPresent('browser')
   private onBrowserHydrateUserData(): void {
@@ -1946,84 +2021,6 @@ export class PageAppUca extends Uca<PageBody> {
     });
   }
 
-  @onStorageChanged<{ requirements?: Record<string, unknown> }>('user-data.snapshot')
-  private handleUserDataSnapshotChanged(
-    signal: Signal<{ requirements?: Record<string, unknown> }>,
-  ): void {
-    const req = signal?.value?.requirements;
-    if (req) {
-      const cleared = this.buildClearedPendingSlotsPatch();
-      this.updateDisposition({
-        ...cleared,
-        latestUserRequirements: req,
-        ...(this.body?.isExploring || this.body?.step === 'explore'
-          ? {
-              pendingExploreUpdate: {
-                requirements: req,
-                ...(this.body?.language ? { language: this.body.language } : {}),
-              },
-            }
-          : {}),
-      });
-    }
-  }
-
-  @onStorageChanged<{
-    cleared?: boolean;
-    taskId?: string;
-    confirmationId?: string;
-    title?: string;
-    summary?: string;
-    voiceCommand?: string;
-    expiresAt?: number;
-  }>('brain.confirmation-required')
-  private handleBrainConfirmationRequired(
-    signal: Signal<{
-      cleared?: boolean;
-      taskId?: string;
-      confirmationId?: string;
-      title?: string;
-      summary?: string;
-      voiceCommand?: string;
-      expiresAt?: number;
-    }>,
-  ): void {
-    const patch = this.buildBrainConfirmationPatch(signal?.value);
-    if (patch) {
-      const cleared = this.buildClearedPendingSlotsPatch();
-      this.updateDisposition({ ...cleared, ...patch });
-    }
-  }
-
-  @onStorageChanged<{
-    mode?: 'compact' | 'expand';
-    reason?: 'voice' | 'navigation';
-    timestamp?: number;
-  }>('pip.compact-prompt')
-  private handlePipCompactPromptChanged(
-    signal: Signal<{
-      mode?: 'compact' | 'expand';
-      reason?: 'voice' | 'navigation';
-      timestamp?: number;
-    }>,
-  ): void {
-    const data = signal?.value;
-    if (this.body?.isPipOpen && (data?.mode === 'compact' || data?.mode === 'expand')) {
-      const cleared = this.buildClearedPendingSlotsPatch();
-      this.updateDisposition({
-        ...cleared,
-        pendingExploreUpdate: {
-          compactPrompt: {
-            mode: data.mode,
-            reason: data.reason ?? 'voice',
-            timestamp: data.timestamp ?? Date.now(),
-          },
-          ...(this.body?.language ? { language: this.body.language } : {}),
-        },
-      });
-    }
-  }
-
   @onDispositionPresent<{
     taskId: string;
     confirmationId: string;
@@ -2095,7 +2092,7 @@ export class PageAppUca extends Uca<PageBody> {
       {
         prompt,
         context,
-        expectIntent: false,
+        emitFields: false,
       },
       `${this.id}:${PagesAssistantUca.__ID__}`,
     );

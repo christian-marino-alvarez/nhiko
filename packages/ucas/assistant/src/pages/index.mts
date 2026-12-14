@@ -5,11 +5,14 @@ import {
   type Signal,
 } from '@christian-marino-alvarez/uca-core';
 import {
+  dispatchStorageChanged,
+  onStorageChanged,
+} from '@nhiko/capability-communication/decorators';
+import {
   Communication,
   SignalType as CommunicationSignalType,
   DataType as CommunicationDataType,
 } from '@nhiko/capability-communication/pages';
-import type { ChangedPayload } from '@nhiko/capability-communication/types';
 import {
   __ID__,
   SignalType,
@@ -23,7 +26,6 @@ import {
   assistantSpeakPayloadSchema,
   assistantThinkPayloadSchema,
   assistantWaitPayloadSchema,
-  assistantTypePayloadSchema,
   assistantListenPayloadSchema,
   assistantAppendPayloadSchema,
   assistantSuitabilityResultSchema,
@@ -43,7 +45,6 @@ import type {
   AssistantSpeakResult,
   AssistantThinkPayload,
   AssistantWaitPayload,
-  AssistantTypePayload,
   AssistantListenPayload,
   AssistantAppendPayload,
   AssistantSuitabilityResult,
@@ -83,7 +84,6 @@ export class PagesAssistantUca extends Uca<AssistantBody> {
       SignalType.SPEAK,
       SignalType.THINK,
       SignalType.WAIT,
-      SignalType.TYPE,
       SignalType.LISTEN,
       SignalType.APPEND,
       CommunicationSignalType.CHANGED,
@@ -137,13 +137,6 @@ export class PagesAssistantUca extends Uca<AssistantBody> {
         schema: assistantWaitPayloadSchema,
         description: 'Reenviar comando de espera a Offscreen',
         handler: PagesAssistantUca.prototype.handleWait,
-      },
-      {
-        signal: SignalType.TYPE,
-        type: DataType.TYPE_PAYLOAD,
-        schema: assistantTypePayloadSchema,
-        description: 'Reenviar comando de mecanografía a Offscreen',
-        handler: PagesAssistantUca.prototype.handleType,
       },
       {
         signal: SignalType.LISTEN,
@@ -288,14 +281,6 @@ export class PagesAssistantUca extends Uca<AssistantBody> {
     });
   }
 
-  private handleType(signal: Signal): void {
-    const payload = this.extractPayload<AssistantTypePayload>(signal.value);
-    this.pulse(CommunicationSignalType.SET, {
-      event: 'assistant.type',
-      value: payload ?? {},
-    });
-  }
-
   private handleListen(signal: Signal): void {
     const payload = this.extractPayload<AssistantListenPayload>(signal.value);
     this.pulse(CommunicationSignalType.SET, {
@@ -315,92 +300,57 @@ export class PagesAssistantUca extends Uca<AssistantBody> {
   // --- Reacciones desde Storage emitidas por Offscreen ---
 
   private handleCommunicationChanged(signal: Signal): void {
-    const payload = signal?.value as ChangedPayload | undefined;
-    const event = payload?.event ?? (payload as { key?: string } | undefined)?.key;
-    switch (event) {
-      case 'assistant.suitability':
-        this.handleStorageSuitability(signal);
-        break;
-      case 'assistant.progress':
-        this.handleStorageProgress(signal);
-        break;
-      case 'assistant.available':
-        this.handleStorageAvailable(signal);
-        break;
-      case 'assistant.ready':
-        this.handleStorageReady(signal);
-        break;
-      case 'assistant.stream':
-        this.handleStorageStream(signal);
-        break;
-      case 'assistant.response':
-        this.handleStorageResponse(signal);
-        break;
-      case 'assistant.spoken':
-        this.handleStorageSpoken(signal);
-        break;
-      case 'assistant.speaking':
-        this.handleStorageSpeaking(signal);
-        break;
-      case 'assistant.transcript':
-        this.handleStorageTranscript(signal);
-        break;
-      default:
-        break;
-    }
+    dispatchStorageChanged(this, signal);
   }
 
-  private handleStorageSuitability(signal: Signal): void {
-    const payload = signal?.value as ChangedPayload | undefined;
-    const value = payload?.value as AssistantSuitabilityResult;
-    this.pulse(SignalType.SUITABILITY, value);
+  // --- Decoradores reactivos (@onStorageChanged) ---
+
+  @onStorageChanged<AssistantSuitabilityResult>(SignalType.SUITABILITY)
+  private handleStorageSuitability(signal: Signal<AssistantSuitabilityResult>): void {
+    this.pulse(SignalType.SUITABILITY, signal.value);
   }
 
-  private handleStorageProgress(signal: Signal): void {
-    const payload = signal?.value as ChangedPayload | undefined;
-    const value = payload?.value as AssistantProgressResult;
-    this.pulse(SignalType.PROGRESS, value);
+  @onStorageChanged<AssistantProgressResult>(SignalType.PROGRESS)
+  private handleStorageProgress(signal: Signal<AssistantProgressResult>): void {
+    this.pulse(SignalType.PROGRESS, signal.value);
   }
 
-  private handleStorageAvailable(signal: Signal): void {
-    const payload = signal?.value as ChangedPayload | undefined;
-    const value = payload?.value as AssistantAvailableResult;
-    this.pulse(SignalType.AVAILABLE, value);
+  @onStorageChanged<AssistantAvailableResult>(SignalType.AVAILABLE)
+  private handleStorageAvailable(signal: Signal<AssistantAvailableResult>): void {
+    this.pulse(SignalType.AVAILABLE, signal.value);
   }
 
-  private handleStorageReady(signal: Signal): void {
-    const payload = signal?.value as ChangedPayload | undefined;
-    const value = payload?.value as AssistantStatusResult;
-    this.pulse(SignalType.READY, value);
+  @onStorageChanged<AssistantStatusResult>(SignalType.READY)
+  private handleStorageReady(signal: Signal<AssistantStatusResult>): void {
+    this.pulse(SignalType.READY, signal.value);
   }
 
-  private handleStorageStream(signal: Signal): void {
-    const payload = signal?.value as any;
-    const value = payload?.value ?? payload?.chunk ?? payload?.accumulated;
-    this.pulse(SignalType.STREAM, value ?? {});
+  @onStorageChanged<AssistantStreamResult>(SignalType.STREAM)
+  private handleStorageStream(signal: Signal<AssistantStreamResult>): void {
+    const value = signal.value ?? {};
+    this.pulse(SignalType.STREAM, value);
   }
 
-  private handleStorageSpeaking(signal: Signal): void {
-    const payload = signal?.value as ChangedPayload | undefined;
-    const value = payload?.value as any;
-    this.pulse(SignalType.SPEAKING, value ?? { status: 'speaking' });
+  @onStorageChanged<Record<string, unknown>>(SignalType.SPEAKING)
+  private handleStorageSpeaking(signal: Signal<Record<string, unknown>>): void {
+    const value = signal.value ?? { status: 'speaking' };
+    this.pulse(SignalType.SPEAKING, value);
   }
 
-  private handleStorageResponse(signal: Signal): void {
-    const payload = signal?.value as ChangedPayload | undefined;
-    const value = payload?.value as AssistantResponseResult;
-    this.pulse(SignalType.RESPONSE, value);
+  @onStorageChanged<AssistantResponseResult>(SignalType.RESPONSE)
+  private handleStorageResponse(signal: Signal<AssistantResponseResult>): void {
+    this.pulse(SignalType.RESPONSE, signal.value);
   }
 
-  private handleStorageSpoken(signal: Signal): void {
-    const payload = signal?.value as ChangedPayload | undefined;
-    const value = payload?.value as AssistantSpeakResult;
-    this.pulse(SignalType.SPOKEN, value ?? { success: true });
+  @onStorageChanged<AssistantSpeakResult>(SignalType.SPOKEN)
+  private handleStorageSpoken(signal: Signal<AssistantSpeakResult>): void {
+    const value = signal.value ?? { success: true };
+    this.pulse(SignalType.SPOKEN, value);
   }
 
-  private handleStorageTranscript(signal: Signal): void {
-    const payload = signal?.value as ChangedPayload | undefined;
-    const value = payload?.value;
+  @onStorageChanged<unknown>(SignalType.TRANSCRIPT)
+  private handleStorageTranscript(signal: Signal<unknown>): void {
+    const value = signal.value;
     if (value) {
       this.pulse(SignalType.TRANSCRIPT, value);
     }

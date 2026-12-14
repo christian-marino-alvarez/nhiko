@@ -32,12 +32,24 @@ import type {
   llmErrorResultSchema,
   llmInferPayloadSchema,
   llmInitialMessageSchema,
-  llmIntentResultSchema,
+  llmItemResultSchema,
+  llmFieldsResultSchema,
+  llmPendingAppendFlushSchema,
+  llmPendingAvailabilityCheckSchema,
   llmPendingErrorSchema,
-  llmPendingIntentSchema,
+  llmPendingFieldsSchema,
+  llmPendingFirebaseCancelSchema,
+  llmPendingFirebaseConfigureSchema,
+  llmPendingFirebaseInferSchema,
+  llmPendingFirebaseStreamSchema,
+  llmPendingItemSchema,
+  llmPendingPromptApiCancelSchema,
+  llmPendingPromptApiInferSchema,
+  llmPendingPromptApiStreamSchema,
   llmPendingPublishedStatusSchema,
   llmPendingResponseSchema,
   llmPendingSessionCreatedSchema,
+  llmPendingSessionCreationSchema,
   llmPendingStreamedSchema,
   llmProgressResultSchema,
   llmQuotaResultSchema,
@@ -46,9 +58,7 @@ import type {
   llmStatusResultSchema,
   llmStreamedResultSchema,
   llmStreamPayloadSchema,
-  llmStreamResultSchema,
   llmSuitabilitySchema,
-  llmTokensResultSchema,
   llmTokenUsageSchema,
   llmToolDefinitionSchema,
 } from './schema.mjs';
@@ -97,18 +107,28 @@ export type LlmStatusResult = z.infer<typeof llmStatusResultSchema>;
 export type LlmProgressResult = z.infer<typeof llmProgressResultSchema>;
 export type LlmSessionCreatedResult = z.infer<typeof llmSessionCreatedResultSchema>;
 export type LlmResponseResult = z.infer<typeof llmResponseResultSchema>;
-export type LlmStreamResult = z.infer<typeof llmStreamResultSchema>;
 export type LlmStreamedResult = z.infer<typeof llmStreamedResultSchema>;
-export type LlmIntentResult = z.infer<typeof llmIntentResultSchema>;
-export type LlmTokensResult = z.infer<typeof llmTokensResultSchema>;
+export type LlmItemResult = z.infer<typeof llmItemResultSchema>;
+export type LlmFieldsResult = z.infer<typeof llmFieldsResultSchema>;
 export type LlmQuotaResult = z.infer<typeof llmQuotaResultSchema>;
 export type LlmErrorResult = z.infer<typeof llmErrorResultSchema>;
 export type LlmPendingSessionCreated = z.infer<typeof llmPendingSessionCreatedSchema>;
 export type LlmPendingResponse = z.infer<typeof llmPendingResponseSchema>;
 export type LlmPendingStreamed = z.infer<typeof llmPendingStreamedSchema>;
-export type LlmPendingIntent = z.infer<typeof llmPendingIntentSchema>;
+export type LlmPendingItem = z.infer<typeof llmPendingItemSchema>;
+export type LlmPendingFields = z.infer<typeof llmPendingFieldsSchema>;
 export type LlmPendingError = z.infer<typeof llmPendingErrorSchema>;
 export type LlmPendingPublishedStatus = z.infer<typeof llmPendingPublishedStatusSchema>;
+export type LlmPendingAppendFlush = z.infer<typeof llmPendingAppendFlushSchema>;
+export type LlmPendingAvailabilityCheck = z.infer<typeof llmPendingAvailabilityCheckSchema>;
+export type LlmPendingPromptApiInfer = z.infer<typeof llmPendingPromptApiInferSchema>;
+export type LlmPendingPromptApiStream = z.infer<typeof llmPendingPromptApiStreamSchema>;
+export type LlmPendingSessionCreation = z.infer<typeof llmPendingSessionCreationSchema>;
+export type LlmPendingPromptApiCancel = z.infer<typeof llmPendingPromptApiCancelSchema>;
+export type LlmPendingFirebaseConfigure = z.infer<typeof llmPendingFirebaseConfigureSchema>;
+export type LlmPendingFirebaseCancel = z.infer<typeof llmPendingFirebaseCancelSchema>;
+export type LlmPendingFirebaseInfer = z.infer<typeof llmPendingFirebaseInferSchema>;
+export type LlmPendingFirebaseStream = z.infer<typeof llmPendingFirebaseStreamSchema>;
 
 export interface LlmBody {
   status: LlmStatusValue;
@@ -129,7 +149,10 @@ export interface LlmBody {
   topK?: number;
   thinkingLevel?: LlmThinkingLevelValue;
   sessionRequested?: boolean;
-  sessionCreationId?: number;
+  nextCommandSeq?: number;
+  nextPromptApiStreamSeq?: number;
+  nextFirebaseInferSeq?: number;
+  nextFirebaseStreamSeq?: number;
   forceRecreateSession?: boolean;
   cloneFromBaseSession?: boolean;
   resetBaseSession?: boolean;
@@ -137,11 +160,7 @@ export interface LlmBody {
   pendingStreamPrompt?: string;
   retriedLastPromptOnError?: boolean;
   pendingAppends?: string[];
-  pendingAppendFlushText?: string;
-  pendingAppendFlushRole?: 'system' | 'user' | 'assistant';
-  pendingAppendFlushUseFreshClone?: boolean;
-  pendingAppendFlushResetDraftClone?: boolean;
-  appendFlushId?: number;
+  pendingAppendFlush?: LlmPendingAppendFlush | null;
   pendingStreamed?: LlmPendingStreamed | null;
   downloadProgress?: number;
   downloadLoaded?: number;
@@ -149,33 +168,35 @@ export interface LlmBody {
   lastPrompt?: string;
   lastResponse?: string;
   pendingResponse?: LlmPendingResponse | null;
-  activeStreamAccumulated?: string;
-  tokenUsage?: LlmTokenUsage;
   lastError?: LlmErrorDetail;
   pendingError?: LlmPendingError | null;
   hasActiveSession?: boolean;
   isCreatingSession?: boolean;
   isolatedBridge?: boolean;
-  activeInferExecutionId?: number;
   pendingInferPayload?: LlmInferPayload | null;
-  pendingResolvedIntent?: LlmPendingIntent | null;
-  availabilityCheckId?: number;
-  activeStreamExecutionId?: number;
-  cancelExecutionId?: number;
+  pendingAvailabilityCheck?: LlmPendingAvailabilityCheck | null;
+  pendingSessionCreation?: LlmPendingSessionCreation | null;
+  pendingPromptApiCancel?: LlmPendingPromptApiCancel | null;
+  pendingPromptApiInfer?: LlmPendingPromptApiInfer | null;
+  pendingPromptApiStream?: LlmPendingPromptApiStream | null;
+  pendingStreamItem?: LlmPendingItem | null;
+  pendingResolvedFields?: LlmPendingFields | null;
   activePromptApiStreamReader?: ReadableStreamDefaultReader<string> | null;
   responseConstraint?: Record<string, unknown>;
   omitResponseConstraintInput?: boolean;
   lastUseFreshClone?: boolean;
   lastAdoptDraftClone?: boolean;
   lastFallbackPrompt?: string;
-  expectIntent?: boolean;
+  lastStreamImageDataUrl?: string;
+  emitFields?: boolean;
+  emitItemKeys?: string[];
   firebaseConfigured?: boolean;
   firebaseReady?: boolean;
   firebaseOnline?: boolean;
-  firebaseConfigureExecutionId?: number;
-  firebaseInferExecutionId?: number;
-  firebaseStreamExecutionId?: number;
-  firebaseCancelExecutionId?: number;
+  pendingFirebaseConfigure?: LlmPendingFirebaseConfigure | null;
+  pendingFirebaseCancel?: LlmPendingFirebaseCancel | null;
+  pendingFirebaseInfer?: LlmPendingFirebaseInfer | null;
+  pendingFirebaseStream?: LlmPendingFirebaseStream | null;
   activeTransformStreamId?: string | null;
   pendingFirebaseOperation?: 'infer' | 'stream' | null;
   lastIntent?: LlmIntentValue;

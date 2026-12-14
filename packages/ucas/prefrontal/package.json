@@ -6,12 +6,14 @@
   "exports": {
     "./engine/offscreen": "./src/engine/offscreen.mts",
     "./constants": "./src/constants.mts",
+    "./prompts": "./src/prompts.mts",
     "./schema": "./src/schema.mts",
     "./types": "./src/types.mts"
   },
   "peerDependencies": {
     "@christian-marino-alvarez/uca-core": "*",
     "@nhiko/capability-session-memory": "*",
+    "@nhiko/capability-stream-transformer": "*",
     "@nhiko/uca-brain": "*",
     "@nhiko/uca-hearing": "*",
     "@nhiko/uca-llm": "*",
@@ -21,6 +23,7 @@
   "dependencies": {
     "@christian-marino-alvarez/uca-core": "^0.1.5",
     "@nhiko/capability-session-memory": "*",
+    "@nhiko/capability-stream-transformer": "*",
     "@nhiko/uca-brain": "*",
     "@nhiko/uca-hearing": "*",
     "@nhiko/uca-llm": "*",

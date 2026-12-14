@@ -5,6 +5,8 @@ export const TASK_PLANNER_CONFIRMATION_TIMEOUT_MS = 60_000;
 
 export const SignalType = {
   COMMIT: 'task-planner.commit',
+  ENQUEUE: 'task-planner.enqueue',
+  SEAL: 'task-planner.seal',
   RECORD_RESULT: 'task-planner.record-result',
   CANCEL: 'task-planner.cancel',
   CONFIRM: 'task-planner.confirm',
@@ -18,6 +20,8 @@ export const SignalType = {
 
 export const DataType = {
   COMMIT_PAYLOAD: 'task-planner.commit.payload',
+  ENQUEUE_PAYLOAD: 'task-planner.enqueue.payload',
+  SEAL_PAYLOAD: 'task-planner.seal.payload',
   RECORD_RESULT_PAYLOAD: 'task-planner.record-result.payload',
   CANCEL_PAYLOAD: 'task-planner.cancel.payload',
   CONFIRM_PAYLOAD: 'task-planner.confirm.payload',
@@ -32,6 +36,29 @@ export const DEFAULT_TASK_PLANNER_BODY = {
   taskId: null as string | null,
   goal: null as string | null,
   phase: 'idle' as 'idle' | 'executing' | 'awaiting_confirmation' | 'completed',
+  streamOpen: false as boolean,
+  activeConfirmation: null as {
+    taskId: string;
+    confirmationId: string;
+    goal: string;
+    steps: Array<{
+      id: string;
+      action: string;
+      args: Record<string, unknown>;
+      mutex?: string;
+      resource?: string;
+      mutates?: boolean;
+      persistOnCancel?: boolean;
+      delayMs?: number;
+      requiresConfirmation?: boolean;
+      confirmationTitle?: string;
+      confirmationSummary?: string;
+    }>;
+    title: string;
+    summary: string;
+    expiresAt: number;
+    timestamp: number;
+  } | null,
   inFlightSteps: [] as Array<{
     id: string;
     action: string;

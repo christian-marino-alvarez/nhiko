@@ -32,17 +32,13 @@ export const assistantSpeakPayloadSchema = z.object({
 export const assistantThinkPayloadSchema = z.object({
   prompt: z.string().min(1),
   context: z.record(z.string(), z.unknown()).optional(),
-  expectIntent: z.boolean().optional(),
+  emitFields: z.boolean().optional(),
 });
 
 export const assistantWaitPayloadSchema = z.object({
   reason: z.string().optional(),
   muted: z.boolean().optional(),
   timestamp: z.number().optional(),
-});
-
-export const assistantTypePayloadSchema = z.object({
-  text: z.string(),
 });
 
 export const assistantListenPayloadSchema = z.object({
@@ -59,17 +55,6 @@ export const assistantStatusResultSchema = z.object({
 export const assistantSpeakResultSchema = z.object({
   text: z.string(),
   status: z.enum(['speaking', 'spoken']),
-});
-
-export const assistantThinkResultSchema = z.object({
-  prompt: z.string(),
-  result: z.string().optional(),
-  status: z.enum(['thinking', 'thought']),
-});
-
-export const assistantTypeResultSchema = z.object({
-  text: z.string(),
-  status: z.enum(['typing', 'typed']),
 });
 
 export const assistantListenResultSchema = z.object({
@@ -222,7 +207,7 @@ export const offscreenAssistantBodySchema = z.object({
   pendingCancelPrefrontalPayload: z.record(z.string(), z.unknown()).nullable().optional(),
   pendingBrainTurnPayload: z.record(z.string(), z.unknown()).nullable().optional(),
   pendingBrainCancelPayload: z.record(z.string(), z.unknown()).nullable().optional(),
-  pendingBrainSetSyncPayload: z.record(z.string(), z.unknown()).nullable().optional(),
+  pendingBrainResumePayload: z.record(z.string(), z.unknown()).nullable().optional(),
   pendingBrainCompletedPayload: z.record(z.string(), z.unknown()).nullable().optional(),
   pendingBrainFailedPayload: z.record(z.string(), z.unknown()).nullable().optional(),
   pendingBrainActionPendingPayload: z.record(z.string(), z.unknown()).nullable().optional(),

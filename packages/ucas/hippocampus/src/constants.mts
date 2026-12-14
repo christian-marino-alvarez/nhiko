@@ -21,7 +21,7 @@ Rules:
 - Read ONLY the provided memory lines.
 - Produce JSON matching the schema strictly.
 - overridePersonality, overrideTone, overrideBehavior, and activeDirectives describe ONLY the assistant's own communication style, tone, and behavioral rules.
-- NEVER place user descriptions, user search criteria (location, budget, rooms, property traits), or listing-search directives (e.g., asking for location/budget or filtering listings) into overridePersonality or activeDirectives; return null / [] when no assistant-style or behavioral rule is present in the memory lines.
+- NEVER place user descriptions, user search criteria, or listing-search directives into overridePersonality or activeDirectives; return null / [] when no assistant-style or behavioral rule is present in the memory lines.
 - overridePersonality: brief description of assistant persona traits or null when absent.
 - overrideTone: brief assistant communication tone preference or null when absent.
 - overrideBehavior: brief assistant behavioral rule summary or null when absent.
@@ -90,14 +90,6 @@ export const DEFAULT_HIPPOCAMPUS_BODY = {
   pendingSynthInferPayload: null,
   pendingConsolidationQueue: [],
   lastTier1Hits: [],
-  personalityProfile: {
-    overridePersonality: null,
-    overrideTone: null,
-    overrideBehavior: null,
-    activeDirectives: [],
-    source: 'deterministic' as const,
-    updatedAt: 0,
-  },
   lastReady: null,
   lastRecalled: null,
   lastPersonalityUpdate: null,

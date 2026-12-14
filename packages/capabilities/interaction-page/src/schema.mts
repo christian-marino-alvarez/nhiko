@@ -89,14 +89,18 @@ export const scrollPayloadSchema = z.object({
     .enum(INTERACTION_PAGE_SCROLL_DIRECTIONS)
     .optional()
     .default('down')
-    .describe('Scroll direction: down, up, top, bottom, or to (jumps directly to targetY and/or centers eid).'),
+    .describe(
+      'Scroll direction: down, up, top, bottom, or to (jumps directly to targetY, centers eid, or centers the visible element, listing card, or image at normalized viewport coordinates (x, y)).',
+    ),
   targetY: z
     .number()
     .int()
     .min(0)
     .max(500000)
     .optional()
-    .describe('Target vertical document offset in pixels when direction is "to" (optional fallback when eid is provided).'),
+    .describe(
+      'Target vertical document offset in pixels when direction is "to". Serves as a fallback when eid is provided, and MUST be omitted when using normalized (x, y) to center a visible element, listing card, or image (passing targetY together with (x, y) jumps the scrollable container at (x, y) to targetY instead of centering).',
+    ),
   eid: z
     .string()
     .min(1)
@@ -120,13 +124,17 @@ export const scrollPayloadSchema = z.object({
     .min(0)
     .max(1000)
     .optional()
-    .describe('Optional normalized horizontal coordinate (0..1000) inside a scrollable panel, modal, or drawer.'),
+    .describe(
+      'Optional normalized horizontal coordinate (0..1000) to resolve a scrollable panel, modal, or drawer, or when direction is "to" (with y and targetY omitted) to center the visible element, listing card, or image at that point in the viewport.',
+    ),
   y: z
     .number()
     .min(0)
     .max(1000)
     .optional()
-    .describe('Optional normalized vertical coordinate (0..1000) inside a scrollable panel, modal, or drawer.'),
+    .describe(
+      'Optional normalized vertical coordinate (0..1000) to resolve a scrollable panel, modal, or drawer, or when direction is "to" (with x and targetY omitted) to center the visible element, listing card, or image at that point in the viewport.',
+    ),
 });
 
 export const pressKeyPayloadSchema = z.object({

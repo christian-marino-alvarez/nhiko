@@ -112,7 +112,8 @@ export const TELEMETRY_INLINE_PREVIEW_MAX_CHARS = 600;
 
 export const TELEMETRY_INLINE_PREVIEW_SIGNALS = [
   'llm.response',
-  'llm.intent',
+  'llm.fields',
+  'llm.item',
   'brain.completed',
   'voice.spoken',
   'prefrontal.speak',

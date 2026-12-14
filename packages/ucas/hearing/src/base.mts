@@ -1,6 +1,5 @@
 import {
   Uca,
-  onDispositionChanged,
   onDispositionPresent,
   type Disposition,
   type Signal,
@@ -355,9 +354,10 @@ export class HearingUca extends Uca<HearingBody> {
   public handlePrepare(_signal: Signal): void {
     if (!this.body?.vadPrepared && !this.body?.vadActive && !this.body?.pendingVadPrepare) {
       const cleared = this.buildClearedPendingSlotsPatch();
+      const timestamp = this.nextTriggerTimestamp(this.body?.pendingVadPrepare);
       this.updateDisposition({
         ...cleared,
-        pendingVadPrepare: { timestamp: Date.now() },
+        pendingVadPrepare: { timestamp },
       });
     }
   }
@@ -381,6 +381,20 @@ export class HearingUca extends Uca<HearingBody> {
       this.body?.currentVadTtsMode || this.body?.isAssistantSpeaking,
     );
     const cleared = this.buildClearedPendingSlotsPatch();
+    const semanticConfigTimestamp = this.nextTriggerTimestamp(
+      this.body?.pendingSemanticConfig,
+    );
+    const vadStartTimestamp = this.nextTriggerTimestamp(this.body?.pendingVadStart);
+    const pendingVadStart = requestedDeviceId
+      ? {
+          ttsActive: currentVadTtsMode,
+          deviceId: requestedDeviceId,
+          timestamp: vadStartTimestamp,
+        }
+      : {
+          ttsActive: currentVadTtsMode,
+          timestamp: vadStartTimestamp,
+        };
 
     this.updateDisposition({
       ...cleared,
@@ -400,55 +414,30 @@ export class HearingUca extends Uca<HearingBody> {
         lang: requestedLang,
         isWebSpeechSuspended: false,
         resetTimers: true,
+        timestamp: semanticConfigTimestamp,
       },
-      semanticConfigId: (this.body?.semanticConfigId ?? 0) + 1,
-      pendingVadStart: {
-        ttsActive: currentVadTtsMode,
-        ...(requestedDeviceId ? { deviceId: requestedDeviceId } : {}),
-      },
-      vadStartId: (this.body?.vadStartId ?? 0) + 1,
+      pendingVadStart,
     });
   }
 
   public handleVadStarted(_signal: Signal): void {
-    const shouldStartStt = Boolean(this.body?.pendingStart && this.body?.isListening);
     const cleared = this.buildClearedPendingSlotsPatch();
+    const sttStartPatch = this.buildSttStartPatch(true);
     this.updateDisposition({
       ...cleared,
       vadActive: true,
       vadPrepared: true,
-      ...(shouldStartStt
-        ? {
-            pendingSttStart: {
-              lang: this.body?.requestedLang ?? DEFAULT_LANGUAGE,
-              continuous: this.body?.requestedContinuous ?? DEFAULT_CONTINUOUS,
-              interimResults: this.body?.requestedInterimResults ?? DEFAULT_INTERIM_RESULTS,
-              maxAlternatives: this.body?.requestedMaxAlternatives ?? DEFAULT_MAX_ALTERNATIVES,
-              skipMicProbe: true,
-            },
-            sttStartId: (this.body?.sttStartId ?? 0) + 1,
-          }
-        : {}),
+      ...sttStartPatch,
     });
   }
 
   public handleVadError(_signal: Signal): void {
-    const shouldStartStt = Boolean(this.body?.pendingStart && this.body?.isListening);
     const cleared = this.buildClearedPendingSlotsPatch();
+    const sttStartPatch = this.buildSttStartPatch(false);
     this.updateDisposition({
       ...cleared,
       vadActive: false,
-      ...(shouldStartStt
-        ? {
-            pendingSttStart: {
-              lang: this.body?.requestedLang ?? DEFAULT_LANGUAGE,
-              continuous: this.body?.requestedContinuous ?? DEFAULT_CONTINUOUS,
-              interimResults: this.body?.requestedInterimResults ?? DEFAULT_INTERIM_RESULTS,
-              maxAlternatives: this.body?.requestedMaxAlternatives ?? DEFAULT_MAX_ALTERNATIVES,
-            },
-            sttStartId: (this.body?.sttStartId ?? 0) + 1,
-          }
-        : {}),
+      ...sttStartPatch,
     });
   }
 
@@ -457,14 +446,15 @@ export class HearingUca extends Uca<HearingBody> {
     const rawStream = payload?.stream;
     if (rawStream) {
       const cleared = this.buildClearedPendingSlotsPatch();
+      const timestamp = this.nextTriggerTimestamp(this.body?.pendingAttachStream);
       this.updateDisposition({
         ...cleared,
         pendingStart: false,
         pendingAttachStream: {
           stream: rawStream,
           lang: payload?.lang ?? this.body?.requestedLang ?? DEFAULT_LANGUAGE,
+          timestamp,
         },
-        attachStreamId: (this.body?.attachStreamId ?? 0) + 1,
       });
     }
   }
@@ -480,51 +470,32 @@ export class HearingUca extends Uca<HearingBody> {
   }
 
   public handleStop(_signal: Signal): void {
-    const vadActive = Boolean(this.body?.vadActive);
-    const cleared = this.buildClearedPendingSlotsPatch();
-    this.updateDisposition({
-      ...cleared,
-      status: 'stopped',
-      isListening: false,
-      pendingStart: false,
-      isWebSpeechSuspended: false,
-      stopMode: 'stop',
-      semanticStopId: (this.body?.semanticStopId ?? 0) + 1,
-      ...(vadActive
-        ? { vadStopId: (this.body?.vadStopId ?? 0) + 1 }
-        : { sttStopMode: 'stop', sttStopId: (this.body?.sttStopId ?? 0) + 1 }),
-    });
+    const patch = this.buildStopPatch('stop');
+    this.updateDisposition(patch);
   }
 
   public handleAbort(_signal: Signal): void {
-    const vadActive = Boolean(this.body?.vadActive);
-    const cleared = this.buildClearedPendingSlotsPatch();
-    this.updateDisposition({
-      ...cleared,
-      status: 'stopped',
-      isListening: false,
-      pendingStart: false,
-      isWebSpeechSuspended: false,
-      stopMode: 'abort',
-      semanticStopId: (this.body?.semanticStopId ?? 0) + 1,
-      ...(vadActive
-        ? { vadStopId: (this.body?.vadStopId ?? 0) + 1 }
-        : { sttStopMode: 'abort', sttStopId: (this.body?.sttStopId ?? 0) + 1 }),
-    });
+    const patch = this.buildStopPatch('abort');
+    this.updateDisposition(patch);
   }
 
   public handleVadStopped(_signal: Signal): void {
     const shouldStopStt = !this.body?.isListening;
     const cleared = this.buildClearedPendingSlotsPatch();
+    let sttStopPatch: Partial<HearingBody> = {};
+    if (shouldStopStt) {
+      const timestamp = this.nextTriggerTimestamp(this.body?.pendingSttStop);
+      sttStopPatch = {
+        pendingSttStop: {
+          mode: this.body?.stopMode ?? 'stop',
+          timestamp,
+        },
+      };
+    }
     this.updateDisposition({
       ...cleared,
       vadActive: false,
-      ...(shouldStopStt
-        ? {
-            sttStopMode: this.body?.stopMode ?? 'stop',
-            sttStopId: (this.body?.sttStopId ?? 0) + 1,
-          }
-        : {}),
+      ...sttStopPatch,
     });
   }
 
@@ -539,16 +510,16 @@ export class HearingUca extends Uca<HearingBody> {
     const operation = payload?.error ?? 'speech-recognition-error';
     const message = payload?.message ?? operation;
     const cleared = this.buildClearedPendingSlotsPatch();
+    const timestamp = this.nextTriggerTimestamp(this.body?.pendingError);
     this.updateDisposition({
       ...cleared,
       status: 'error',
-      lastError: operation,
       isListening: false,
       pendingStart: false,
       pendingError: {
         operation,
         message,
-        timestamp: Date.now(),
+        timestamp,
       },
     });
   }
@@ -563,31 +534,8 @@ export class HearingUca extends Uca<HearingBody> {
   public handleFeedSpoken(signal: Signal): void {
     const payload = this.extractPayload<HearingFeedSpokenPayload>(signal.value);
     if (payload) {
-      const vadActive = Boolean(this.body?.vadActive);
-      const currentVadTtsMode = Boolean(this.body?.currentVadTtsMode);
-      const shouldUpdateVadMode =
-        vadActive &&
-        payload.isSpeaking !== undefined &&
-        payload.isSpeaking !== currentVadTtsMode;
-      const cleared = this.buildClearedPendingSlotsPatch();
-      const fallbackHalfDuplexPatch = this.resolveFallbackHalfDuplexPatch(
-        payload.isSpeaking,
-      );
-
-      this.updateDisposition({
-        ...cleared,
-        ...(payload.isSpeaking !== undefined ? { isAssistantSpeaking: payload.isSpeaking } : {}),
-        pendingFeedSpoken: payload as Record<string, unknown>,
-        feedSpokenId: (this.body?.feedSpokenId ?? 0) + 1,
-        ...fallbackHalfDuplexPatch,
-        ...(shouldUpdateVadMode
-          ? {
-              currentVadTtsMode: payload.isSpeaking,
-              pendingVadMode: { ttsActive: Boolean(payload.isSpeaking) },
-              vadModeId: (this.body?.vadModeId ?? 0) + 1,
-            }
-          : {}),
-      });
+      const patch = this.buildFeedSpokenPatch(payload);
+      this.updateDisposition(patch);
     }
   }
 
@@ -609,11 +557,11 @@ export class HearingUca extends Uca<HearingBody> {
   public handleSemanticTurnResumeReady(_signal: Signal): void {
     if (this.body?.isListening && !this.body?.isAssistantSpeaking) {
       const cleared = this.buildClearedPendingSlotsPatch();
+      const timestamp = this.nextTriggerTimestamp(this.body?.pendingSttResume);
       this.updateDisposition({
         ...cleared,
         isWebSpeechSuspended: false,
-        pendingSttResume: {},
-        sttResumeId: (this.body?.sttResumeId ?? 0) + 1,
+        pendingSttResume: { timestamp },
       });
     }
   }
@@ -632,17 +580,23 @@ export class HearingUca extends Uca<HearingBody> {
     const payload = signal.value as SileroVadSpeechEventResult | undefined;
     if (this.body?.isListening && this.body?.isAssistantSpeaking) {
       const cleared = this.buildClearedPendingSlotsPatch();
+      const vadModeTimestamp = this.nextTriggerTimestamp(this.body?.pendingVadMode);
+      const bargeInTimestamp = this.nextTriggerTimestamp(this.body?.pendingBargeIn);
+      const sttResumeTimestamp = this.nextTriggerTimestamp(this.body?.pendingSttResume);
       this.updateDisposition({
         ...cleared,
         currentVadTtsMode: false,
-        pendingVadMode: { ttsActive: false },
-        vadModeId: (this.body?.vadModeId ?? 0) + 1,
+        pendingVadMode: {
+          ttsActive: false,
+          timestamp: vadModeTimestamp,
+        },
         isAssistantSpeaking: false,
         isWebSpeechSuspended: false,
-        pendingBargeIn: (payload ?? {}) as Record<string, unknown>,
-        bargeInId: (this.body?.bargeInId ?? 0) + 1,
-        pendingSttResume: {},
-        sttResumeId: (this.body?.sttResumeId ?? 0) + 1,
+        pendingBargeIn: {
+          payload: payload ? { ...payload } : {},
+          timestamp: bargeInTimestamp,
+        },
+        pendingSttResume: { timestamp: sttResumeTimestamp },
       });
     }
   }
@@ -655,19 +609,110 @@ export class HearingUca extends Uca<HearingBody> {
     this.pulse(SemanticTurnSignalType.VAD_SPEECH_END, signal.value ?? {});
   }
 
+  private nextTriggerTimestamp(previous?: { timestamp: number } | null): number {
+    const now = Date.now();
+    const minNext = (previous?.timestamp ?? 0) + 1;
+    return Math.max(now, minNext);
+  }
+
   private buildClearedPendingSlotsPatch(): Partial<HearingBody> {
     return {
       pendingVadPrepare: null,
+      pendingSemanticConfig: null,
       pendingVadStart: null,
+      pendingVadStop: null,
       pendingVadMode: null,
       pendingSttStart: null,
+      pendingSttStop: null,
+      pendingSttSuspend: null,
       pendingSttResume: null,
-      pendingSemanticConfig: null,
       pendingAttachStream: null,
       pendingFeedSpoken: null,
       pendingBargeIn: null,
       pendingScheduleResume: null,
+      pendingCancelResume: null,
+      pendingSemanticStop: null,
       pendingError: null,
+    };
+  }
+
+  private buildSttStartPatch(skipMicProbe: boolean): Partial<HearingBody> {
+    const shouldStartStt = Boolean(this.body?.pendingStart && this.body?.isListening);
+    let patch: Partial<HearingBody> = {};
+    if (shouldStartStt) {
+      const timestamp = this.nextTriggerTimestamp(this.body?.pendingSttStart);
+      patch = {
+        pendingSttStart: {
+          lang: this.body?.requestedLang ?? DEFAULT_LANGUAGE,
+          continuous: this.body?.requestedContinuous ?? DEFAULT_CONTINUOUS,
+          interimResults: this.body?.requestedInterimResults ?? DEFAULT_INTERIM_RESULTS,
+          maxAlternatives: this.body?.requestedMaxAlternatives ?? DEFAULT_MAX_ALTERNATIVES,
+          ...(skipMicProbe ? { skipMicProbe: true } : {}),
+          timestamp,
+        },
+      };
+    }
+    return patch;
+  }
+
+  private buildStopPatch(mode: 'stop' | 'abort'): Partial<HearingBody> {
+    const vadActive = Boolean(this.body?.vadActive);
+    const cleared = this.buildClearedPendingSlotsPatch();
+    const semanticStopTimestamp = this.nextTriggerTimestamp(this.body?.pendingSemanticStop);
+    const targetTimestamp = vadActive
+      ? this.nextTriggerTimestamp(this.body?.pendingVadStop)
+      : this.nextTriggerTimestamp(this.body?.pendingSttStop);
+    const targetStopPatch: Partial<HearingBody> = vadActive
+      ? { pendingVadStop: { timestamp: targetTimestamp } }
+      : { pendingSttStop: { mode, timestamp: targetTimestamp } };
+
+    return {
+      ...cleared,
+      status: 'stopped',
+      isListening: false,
+      pendingStart: false,
+      isWebSpeechSuspended: false,
+      stopMode: mode,
+      pendingSemanticStop: { timestamp: semanticStopTimestamp },
+      ...targetStopPatch,
+    };
+  }
+
+  private buildFeedSpokenPatch(
+    payload: NonNullable<HearingFeedSpokenPayload>,
+  ): Partial<HearingBody> {
+    const vadActive = Boolean(this.body?.vadActive);
+    const currentVadTtsMode = Boolean(this.body?.currentVadTtsMode);
+    const shouldUpdateVadMode =
+      vadActive &&
+      payload.isSpeaking !== undefined &&
+      payload.isSpeaking !== currentVadTtsMode;
+    const cleared = this.buildClearedPendingSlotsPatch();
+    const fallbackHalfDuplexPatch = this.resolveFallbackHalfDuplexPatch(
+      payload.isSpeaking,
+    );
+    const feedSpokenTimestamp = this.nextTriggerTimestamp(this.body?.pendingFeedSpoken);
+    let vadModePatch: Partial<HearingBody> = {};
+    if (shouldUpdateVadMode) {
+      const vadModeTimestamp = this.nextTriggerTimestamp(this.body?.pendingVadMode);
+      vadModePatch = {
+        currentVadTtsMode: payload.isSpeaking,
+        pendingVadMode: {
+          ttsActive: Boolean(payload.isSpeaking),
+          timestamp: vadModeTimestamp,
+        },
+      };
+    }
+
+    return {
+      ...cleared,
+      ...(payload.isSpeaking !== undefined ? { isAssistantSpeaking: payload.isSpeaking } : {}),
+      pendingFeedSpoken: {
+        payload,
+        timestamp: feedSpokenTimestamp,
+      },
+      ...fallbackHalfDuplexPatch,
+      ...vadModePatch,
     };
   }
 
@@ -677,16 +722,30 @@ export class HearingUca extends Uca<HearingBody> {
   ): Partial<HearingBody> | null {
     let patch: Partial<HearingBody> | null = null;
     if (ttsActive && !isWebSpeechSuspended) {
+      const semanticConfigTimestamp = this.nextTriggerTimestamp(
+        this.body?.pendingSemanticConfig,
+      );
+      const cancelResumeTimestamp = this.nextTriggerTimestamp(
+        this.body?.pendingCancelResume,
+      );
+      const sttSuspendTimestamp = this.nextTriggerTimestamp(
+        this.body?.pendingSttSuspend,
+      );
       patch = {
         isWebSpeechSuspended: true,
-        pendingSemanticConfig: { isWebSpeechSuspended: true },
-        semanticConfigId: (this.body?.semanticConfigId ?? 0) + 1,
-        cancelResumeId: (this.body?.cancelResumeId ?? 0) + 1,
-        sttSuspendId: (this.body?.sttSuspendId ?? 0) + 1,
+        pendingSemanticConfig: {
+          isWebSpeechSuspended: true,
+          timestamp: semanticConfigTimestamp,
+        },
+        pendingCancelResume: { timestamp: cancelResumeTimestamp },
+        pendingSttSuspend: { timestamp: sttSuspendTimestamp },
       };
     } else if (!ttsActive) {
+      const scheduleResumeTimestamp = this.nextTriggerTimestamp(
+        this.body?.pendingScheduleResume,
+      );
       patch = {
-        pendingScheduleResume: { timestamp: Date.now() },
+        pendingScheduleResume: { timestamp: scheduleResumeTimestamp },
       };
     }
     return patch;
@@ -728,121 +787,111 @@ export class HearingUca extends Uca<HearingBody> {
   // Reactive disposition pulse emitters (1 decorator = 1 pulse)
   // --------------------------------------------------
 
-  @onDispositionPresent<{ timestamp: number }>('pendingVadPrepare')
+  @onDispositionPresent<NonNullable<HearingBody['pendingVadPrepare']>>('pendingVadPrepare')
   private onVadPrepareRequested(): void {
     this.pulse(SileroVadSignalType.PREPARE, {});
   }
 
-  @onDispositionChanged<number>('semanticConfigId')
-  private onSemanticConfigRequested(eventId?: number): void {
-    const pending = this.body?.pendingSemanticConfig;
-    if (eventId && pending) {
-      this.pulse(SemanticTurnSignalType.CONFIGURE, pending);
-    }
+  @onDispositionPresent<NonNullable<HearingBody['pendingSemanticConfig']>>('pendingSemanticConfig')
+  private onSemanticConfigRequested(
+    pending: NonNullable<HearingBody['pendingSemanticConfig']>,
+  ): void {
+    const { timestamp: _timestamp, ...payload } = pending;
+    this.pulse(SemanticTurnSignalType.CONFIGURE, payload);
   }
 
-  @onDispositionChanged<number>('vadStartId')
-  private onVadStartRequested(eventId?: number): void {
-    const pending = this.body?.pendingVadStart;
-    if (eventId && pending) {
-      this.pulse(SileroVadSignalType.START, pending);
-    }
+  @onDispositionPresent<NonNullable<HearingBody['pendingVadStart']>>('pendingVadStart')
+  private onVadStartRequested(
+    pending: NonNullable<HearingBody['pendingVadStart']>,
+  ): void {
+    const { timestamp: _timestamp, ...payload } = pending;
+    this.pulse(SileroVadSignalType.START, payload);
   }
 
-  @onDispositionChanged<number>('vadStopId')
-  private onVadStopRequested(eventId?: number): void {
-    if (eventId) {
-      this.pulse(SileroVadSignalType.STOP, {});
-    }
+  @onDispositionPresent<NonNullable<HearingBody['pendingVadStop']>>('pendingVadStop')
+  private onVadStopRequested(): void {
+    this.pulse(SileroVadSignalType.STOP, {});
   }
 
-  @onDispositionChanged<number>('vadModeId')
-  private onVadModeRequested(eventId?: number): void {
-    const pending = this.body?.pendingVadMode;
-    if (eventId && pending) {
-      this.pulse(SileroVadSignalType.SET_MODE, pending);
-    }
+  @onDispositionPresent<NonNullable<HearingBody['pendingVadMode']>>('pendingVadMode')
+  private onVadModeRequested(
+    pending: NonNullable<HearingBody['pendingVadMode']>,
+  ): void {
+    this.pulse(SileroVadSignalType.SET_MODE, { ttsActive: pending.ttsActive });
   }
 
-  @onDispositionChanged<number>('sttStartId')
-  private onSttStartRequested(eventId?: number): void {
-    const pending = this.body?.pendingSttStart;
-    if (eventId && pending) {
-      this.pulse(SpeechRecognitionSignalType.START, pending);
-    }
+  @onDispositionPresent<NonNullable<HearingBody['pendingSttStart']>>('pendingSttStart')
+  private onSttStartRequested(
+    pending: NonNullable<HearingBody['pendingSttStart']>,
+  ): void {
+    const { timestamp: _timestamp, ...payload } = pending;
+    this.pulse(SpeechRecognitionSignalType.START, payload);
   }
 
-  @onDispositionChanged<number>('sttStopId')
-  private onSttStopRequested(eventId?: number): void {
-    if (eventId) {
-      const nextSignal =
-        this.body?.sttStopMode === 'abort'
-          ? SpeechRecognitionSignalType.ABORT
-          : SpeechRecognitionSignalType.STOP;
-      this.pulse(nextSignal, {});
-    }
+  @onDispositionPresent<NonNullable<HearingBody['pendingSttStop']>>('pendingSttStop')
+  private onSttStopRequested(
+    pending: NonNullable<HearingBody['pendingSttStop']>,
+  ): void {
+    const nextSignal =
+      pending.mode === 'abort'
+        ? SpeechRecognitionSignalType.ABORT
+        : SpeechRecognitionSignalType.STOP;
+    this.pulse(nextSignal, {});
   }
 
-  @onDispositionChanged<number>('sttSuspendId')
-  private onSttSuspendRequested(eventId?: number): void {
-    if (eventId) {
-      this.pulse(SpeechRecognitionSignalType.SUSPEND, {});
-    }
+  @onDispositionPresent<NonNullable<HearingBody['pendingSttSuspend']>>('pendingSttSuspend')
+  private onSttSuspendRequested(): void {
+    this.pulse(SpeechRecognitionSignalType.SUSPEND, {});
   }
 
-  @onDispositionChanged<number>('sttResumeId')
-  private onSttResumeRequested(eventId?: number): void {
-    const pending = this.body?.pendingSttResume;
-    if (eventId && pending) {
-      this.pulse(SpeechRecognitionSignalType.RESUME, pending);
-    }
+  @onDispositionPresent<NonNullable<HearingBody['pendingSttResume']>>('pendingSttResume')
+  private onSttResumeRequested(): void {
+    this.pulse(SpeechRecognitionSignalType.RESUME, {});
   }
 
-  @onDispositionChanged<number>('attachStreamId')
-  private onAttachStreamRequested(eventId?: number): void {
-    const pending = this.body?.pendingAttachStream;
-    if (eventId && pending) {
-      this.pulse(SemanticTurnSignalType.ATTACH_STREAM, pending);
-    }
+  @onDispositionPresent<NonNullable<HearingBody['pendingAttachStream']>>('pendingAttachStream')
+  private onAttachStreamRequested(
+    pending: NonNullable<HearingBody['pendingAttachStream']>,
+  ): void {
+    this.pulse(SemanticTurnSignalType.ATTACH_STREAM, {
+      stream: pending.stream,
+      lang: pending.lang,
+    });
   }
 
-  @onDispositionChanged<number>('feedSpokenId')
-  private onFeedSpokenRequested(eventId?: number): void {
-    const pending = this.body?.pendingFeedSpoken;
-    if (eventId && pending) {
-      this.pulse(SemanticTurnSignalType.FEED_SPOKEN, pending);
-    }
+  @onDispositionPresent<NonNullable<HearingBody['pendingFeedSpoken']>>('pendingFeedSpoken')
+  private onFeedSpokenRequested(
+    pending: NonNullable<HearingBody['pendingFeedSpoken']>,
+  ): void {
+    this.pulse(SemanticTurnSignalType.FEED_SPOKEN, pending.payload);
   }
 
-  @onDispositionChanged<number>('bargeInId')
-  private onBargeInRequested(eventId?: number): void {
-    const pending = this.body?.pendingBargeIn;
-    if (eventId && pending) {
-      this.pulse(SemanticTurnSignalType.VAD_BARGE_IN, pending);
-    }
+  @onDispositionPresent<NonNullable<HearingBody['pendingBargeIn']>>('pendingBargeIn')
+  private onBargeInRequested(
+    pending: NonNullable<HearingBody['pendingBargeIn']>,
+  ): void {
+    this.pulse(SemanticTurnSignalType.VAD_BARGE_IN, pending.payload);
   }
 
-  @onDispositionPresent<{ timestamp: number }>('pendingScheduleResume')
+  @onDispositionPresent<NonNullable<HearingBody['pendingScheduleResume']>>('pendingScheduleResume')
   private onScheduleResumeRequested(): void {
     this.pulse(SemanticTurnSignalType.SCHEDULE_RESUME, {});
   }
 
-  @onDispositionChanged<number>('cancelResumeId')
-  private onCancelResumeRequested(eventId?: number): void {
-    if (eventId) {
-      this.pulse(SemanticTurnSignalType.CANCEL_RESUME, {});
-    }
+  @onDispositionPresent<NonNullable<HearingBody['pendingCancelResume']>>('pendingCancelResume')
+  private onCancelResumeRequested(): void {
+    this.pulse(SemanticTurnSignalType.CANCEL_RESUME, {});
   }
 
-  @onDispositionChanged<number>('semanticStopId')
-  private onSemanticStopRequested(eventId?: number): void {
-    if (eventId) {
-      this.pulse(SemanticTurnSignalType.STOP, {});
-    }
+  @onDispositionPresent<NonNullable<HearingBody['pendingSemanticStop']>>('pendingSemanticStop')
+  private onSemanticStopRequested(): void {
+    this.pulse(SemanticTurnSignalType.STOP, {});
   }
 
-  @onDispositionPresent<{ operation: string; message: string; timestamp: number }>('pendingError')
-  private onErrorRecorded(payload: { operation: string; message: string }): void {
+  @onDispositionPresent<NonNullable<HearingBody['pendingError']>>('pendingError')
+  private onErrorRecorded(
+    payload: NonNullable<HearingBody['pendingError']>,
+  ): void {
     this.pulse(SignalType.ERROR, {
       error: payload.operation,
       message: payload.message,

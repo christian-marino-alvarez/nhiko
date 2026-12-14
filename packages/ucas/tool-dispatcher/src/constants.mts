@@ -6,47 +6,66 @@ import { USER_DATA_STORAGE_EVENTS } from '@nhiko/uca-user-data/constants';
 export const TOOL_DISPATCHER_UCA_ID = 'offscreen-tool-dispatcher';
 
 export const TOOL_DISPATCHER_AIM =
-  'Deterministic cross-context tool registry, FIFO execution dispatcher, and NavigationSession bridge over Communication and OffscreenNavigationUca.';
+  'Deterministic 0-LLM cross-context tool registry, TaskPlanner orchestrator, confirmation coordinator, FIFO execution dispatcher, and NavigationSession bridge.';
+
+export const TOOL_DISPATCHER_DEFAULT_LANGUAGE = 'es';
+export const TOOL_DISPATCHER_MAX_FLOW_STEPS = 12;
+export const TOOL_DISPATCHER_CONFIRMATION_TITLE_MAX_WORDS = 5;
+export const TOOL_DISPATCHER_CONFIRMATION_TITLE_MAX_CHARS = 36;
+export const TOOL_DISPATCHER_CONFIRMATION_SUMMARY_MAX_CHARS = 140;
+export const TOOL_DISPATCHER_SERP_SITE_ACCESS_TOOLS = ['page.click_at', 'navigate', 'open_tab'] as const;
+export const TOOL_DISPATCHER_SERP_QUERY_PARAMS = ['q', 'query', 'p', 'text', 'wd'] as const;
+export const TOOL_DISPATCHER_MAX_KNOWN_SEARCH_ORIGINS = 4;
+
+export const TOOL_DISPATCHER_CONFIRMATION_VOICE_PREFIX_BY_LANGUAGE: Readonly<Record<string, string>> = {
+  es: 'Confirmo',
+  en: 'Confirm',
+  fr: 'Je confirme',
+  de: 'Ich bestätige',
+  ja: '確認します',
+};
 
 export const SignalType = {
-  EXECUTE_BATCH: 'tool-dispatcher.execute-batch',
+  DISPATCH_TASK: 'tool-dispatcher.dispatch-task',
+  ENQUEUE_TOOL: 'tool-dispatcher.enqueue-tool',
+  SEAL_TASK: 'tool-dispatcher.seal-task',
+  CONFIRMATION_DECISION: 'tool-dispatcher.confirmation-decision',
   CANCEL: 'tool-dispatcher.cancel',
   REFRESH_TOOLS: 'tool-dispatcher.refresh-tools',
   CAPTURE_VISIBLE: 'tool-dispatcher.capture-visible',
-  GET_SESSION: 'tool-dispatcher.get-session',
-  SET_SESSION: 'tool-dispatcher.set-session',
-  PUBLISH_CONFIRMATION: 'tool-dispatcher.publish-confirmation',
-  CLEAR_CONFIRMATION: 'tool-dispatcher.clear-confirmation',
 
   TOOLS_UPDATED: 'tool-dispatcher.tools-updated',
-  STEP_COMPLETED: 'tool-dispatcher.step-completed',
+  TASK_COMPLETED: 'tool-dispatcher.task-completed',
+  TASK_CANCELLED: 'tool-dispatcher.task-cancelled',
+  CONFIRMATION_REQUIRED: 'tool-dispatcher.confirmation-required',
+  CONFIRMATION_RESOLVED: 'tool-dispatcher.confirmation-resolved',
   VISUAL_CAPTURED: 'tool-dispatcher.visual-captured',
   VISUAL_CAPTURE_FAILED: 'tool-dispatcher.visual-capture-failed',
   PAGE_CHANGED: 'tool-dispatcher.page-changed',
   PAGE_EVENT: 'tool-dispatcher.page-event',
   SESSION_UPDATED: 'tool-dispatcher.session-updated',
-  CONFIRMATION_RESPONSE: 'tool-dispatcher.confirmation-response',
   FAILED: 'tool-dispatcher.failed',
 } as const;
 
 export const DataType = {
-  EXECUTE_BATCH_PAYLOAD: 'tool-dispatcher.execute-batch.payload',
+  DISPATCH_TASK_PAYLOAD: 'tool-dispatcher.dispatch-task.payload',
+  ENQUEUE_TOOL_PAYLOAD: 'tool-dispatcher.enqueue-tool.payload',
+  SEAL_TASK_PAYLOAD: 'tool-dispatcher.seal-task.payload',
+  CONFIRMATION_DECISION_PAYLOAD: 'tool-dispatcher.confirmation-decision.payload',
   CANCEL_PAYLOAD: 'tool-dispatcher.cancel.payload',
   REFRESH_TOOLS_PAYLOAD: 'tool-dispatcher.refresh-tools.payload',
   CAPTURE_VISIBLE_PAYLOAD: 'tool-dispatcher.capture-visible.payload',
-  GET_SESSION_PAYLOAD: 'tool-dispatcher.get-session.payload',
-  SET_SESSION_PAYLOAD: 'tool-dispatcher.set-session.payload',
-  PUBLISH_CONFIRMATION_PAYLOAD: 'tool-dispatcher.publish-confirmation.payload',
-  CLEAR_CONFIRMATION_PAYLOAD: 'tool-dispatcher.clear-confirmation.payload',
 
   TOOLS_UPDATED_RESULT: 'tool-dispatcher.tools-updated.result',
-  STEP_COMPLETED_RESULT: 'tool-dispatcher.step-completed.result',
+  TASK_COMPLETED_RESULT: 'tool-dispatcher.task-completed.result',
+  TASK_CANCELLED_RESULT: 'tool-dispatcher.task-cancelled.result',
+  CONFIRMATION_REQUIRED_RESULT: 'tool-dispatcher.confirmation-required.result',
+  CONFIRMATION_RESOLVED_RESULT: 'tool-dispatcher.confirmation-resolved.result',
   VISUAL_CAPTURED_RESULT: 'tool-dispatcher.visual-captured.result',
   VISUAL_CAPTURE_FAILED_RESULT: 'tool-dispatcher.visual-capture-failed.result',
   PAGE_CHANGED_RESULT: 'tool-dispatcher.page-changed.result',
   PAGE_EVENT_RESULT: 'tool-dispatcher.page-event.result',
   SESSION_UPDATED_RESULT: 'tool-dispatcher.session-updated.result',
-  CONFIRMATION_RESPONSE_RESULT: 'tool-dispatcher.confirmation-response.result',
   FAILED_RESULT: 'tool-dispatcher.failed.result',
 } as const;
 

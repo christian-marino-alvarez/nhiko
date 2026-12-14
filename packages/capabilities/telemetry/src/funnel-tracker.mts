@@ -35,14 +35,25 @@ export interface FunnelCursor {
   activeRequestId: string | null;
   requestStartedAt: number;
   stepIndex: number;
+  plannedTaskId?: string;
 }
 
 interface TelemetryTransportState extends FunnelCursor {
+  plannedTaskId: string;
   clientId: string | null;
   sessionId: string;
   lastActivityAt: number;
   queue: Ga4TrackingEvent[];
   flushTimer: ReturnType<typeof setTimeout> | null;
+}
+
+export function resetFunnelCursor(): FunnelCursor {
+  return {
+    activeRequestId: null,
+    requestStartedAt: 0,
+    stepIndex: 0,
+    plannedTaskId: '',
+  };
 }
 
 const transportStates = new WeakMap<object, TelemetryTransportState>();
@@ -234,6 +245,29 @@ function mapErrorSignal(
   };
 }
 
+function buildEnqueuedPlannedEvent(
+  taskId: string,
+  rawStep: unknown,
+  stepIndex: number,
+  durationMs: number,
+  tsMicros: number,
+  debugMode: boolean,
+): Ga4TrackingEvent {
+  const step = asRecord(rawStep);
+  const toolName = toShortString(step.action, 32);
+  const baseParams = buildBaseParams(taskId, stepIndex, durationMs, debugMode);
+  return {
+    kind: 'event',
+    name: TELEMETRY_GA4_EVENTS.REQ_PLANNED,
+    timestampMicros: tsMicros,
+    params: {
+      ...baseParams,
+      steps_count: 1,
+      ...(toolName ? { tool: toolName, tools: toolName } : {}),
+    },
+  };
+}
+
 export function mapSignalToGa4Event(
   signal: { property?: string; value?: unknown; timestamp?: number },
   cursor: FunnelCursor,
@@ -249,13 +283,16 @@ export function mapSignalToGa4Event(
   let activeRequestId = cursor.activeRequestId;
   let requestStartedAt = cursor.requestStartedAt;
   let stepIndex = cursor.stepIndex;
+  let plannedTaskId = cursor.plannedTaskId ?? '';
   let event: Ga4TrackingEvent | null = null;
 
   switch (property) {
     case 'prefrontal.user-speech-end': {
+      const freshCursor = resetFunnelCursor();
       activeRequestId = createId('req');
       requestStartedAt = now;
       stepIndex = 1;
+      plannedTaskId = freshCursor.plannedTaskId ?? '';
       const baseParams = buildBaseParams(activeRequestId, stepIndex, 0, debugMode);
       event = {
         kind: 'event',
@@ -265,15 +302,20 @@ export function mapSignalToGa4Event(
       };
       break;
     }
-    case 'llm.intent': {
+    case 'llm.fields': {
       const hasBrainBool = typeof val.brain === 'boolean';
       if (hasBrainBool) {
         const reqId = activeRequestId ?? createId('req');
         const started = requestStartedAt || now;
-        activeRequestId = val.brain ? reqId : null;
-        requestStartedAt = val.brain ? started : 0;
-        stepIndex = val.brain ? stepIndex + 1 : 0;
-        const baseParams = buildBaseParams(reqId, Math.max(2, stepIndex), now - started, debugMode);
+        const reset = resetFunnelCursor();
+        const nextStep = val.brain ? stepIndex + 1 : reset.stepIndex;
+        const routedStep = Math.max(2, nextStep);
+        const durationMs = now - started;
+        activeRequestId = val.brain ? reqId : reset.activeRequestId;
+        requestStartedAt = val.brain ? started : reset.requestStartedAt;
+        stepIndex = nextStep;
+        plannedTaskId = val.brain ? plannedTaskId : (reset.plannedTaskId ?? '');
+        const baseParams = buildBaseParams(reqId, routedStep, durationMs, debugMode);
         event = {
           kind: 'event',
           name: TELEMETRY_GA4_EVENTS.REQ_ROUTED,
@@ -290,10 +332,11 @@ export function mapSignalToGa4Event(
       requestStartedAt = requestStartedAt || now;
       stepIndex = Math.max(2, stepIndex + 1);
       if (property === 'brain.turn') {
+        const durationMs = now - requestStartedAt;
         const baseParams = buildBaseParams(
           activeRequestId,
           stepIndex,
-          now - requestStartedAt,
+          durationMs,
           debugMode,
         );
         event = {
@@ -312,18 +355,21 @@ export function mapSignalToGa4Event(
     case 'task-planner.commit': {
       const taskId = toShortString(val.taskId, 80);
       activeRequestId = taskId || activeRequestId || createId('req');
+      plannedTaskId = taskId || activeRequestId || '';
       requestStartedAt = requestStartedAt || now;
       stepIndex += 1;
       const steps = Array.isArray(val.steps) ? (val.steps as Array<Record<string, unknown>>) : [];
       const toolNames = steps
         .map((step) => toShortString(step.action, 32))
         .filter((name) => name.length > 0);
+      const durationMs = now - requestStartedAt;
       const baseParams = buildBaseParams(
         activeRequestId,
         stepIndex,
-        now - requestStartedAt,
+        durationMs,
         debugMode,
       );
+      const joinedTools = toolNames.join(',').slice(0, 80);
       event = {
         kind: 'event',
         name: TELEMETRY_GA4_EVENTS.REQ_PLANNED,
@@ -332,9 +378,28 @@ export function mapSignalToGa4Event(
           ...baseParams,
           steps_count: steps.length,
           ...(toolNames[0] ? { tool: toolNames[0] } : {}),
-          ...(toolNames.length > 0 ? { tools: toolNames.join(',').slice(0, 80) } : {}),
+          ...(toolNames.length > 0 ? { tools: joinedTools } : {}),
         },
       };
+      break;
+    }
+    case 'task-planner.enqueue': {
+      const taskId = toShortString(val.taskId, 80);
+      if (taskId.length > 0 && taskId !== plannedTaskId) {
+        plannedTaskId = taskId;
+        activeRequestId = taskId;
+        requestStartedAt = requestStartedAt || now;
+        stepIndex += 1;
+        const durationMs = now - requestStartedAt;
+        event = buildEnqueuedPlannedEvent(
+          taskId,
+          val.step,
+          stepIndex,
+          durationMs,
+          tsMicros,
+          debugMode,
+        );
+      }
       break;
     }
     case 'task-planner.confirmation-required':
@@ -349,10 +414,12 @@ export function mapSignalToGa4Event(
             : val.reason === 'confirmation_timeout'
               ? 'timeout'
               : 'rejected';
+      const confirmTaskId = toShortString(val.taskId, 80) || activeRequestId;
+      const confirmDuration = requestStartedAt ? now - requestStartedAt : 0;
       const baseParams = buildBaseParams(
-        toShortString(val.taskId, 80) || activeRequestId,
+        confirmTaskId,
         stepIndex,
-        requestStartedAt ? now - requestStartedAt : 0,
+        confirmDuration,
         debugMode,
       );
       event = {
@@ -373,10 +440,11 @@ export function mapSignalToGa4Event(
     case 'interaction.page.result':
     case 'user-data.result': {
       stepIndex += 1;
+      const stepDuration = requestStartedAt ? now - requestStartedAt : 0;
       const baseParams = buildBaseParams(
         activeRequestId,
         stepIndex,
-        requestStartedAt ? now - requestStartedAt : 0,
+        stepDuration,
         debugMode,
       );
       event = mapStepSignal(property, val, baseParams, tsMicros);
@@ -385,10 +453,11 @@ export function mapSignalToGa4Event(
     case 'brain.completed': {
       const reqId = toShortString(val.requestId, 80) || activeRequestId;
       stepIndex += 1;
+      const durationMs = requestStartedAt ? now - requestStartedAt : 0;
       const baseParams = buildBaseParams(
         reqId,
         stepIndex,
-        requestStartedAt ? now - requestStartedAt : 0,
+        durationMs,
         debugMode,
       );
       event = {
@@ -402,17 +471,20 @@ export function mapSignalToGa4Event(
           ...(typeof val.tool === 'string' ? { tool: toShortString(val.tool, 40) } : {}),
         },
       };
-      activeRequestId = null;
-      requestStartedAt = 0;
-      stepIndex = 0;
+      const reset = resetFunnelCursor();
+      activeRequestId = reset.activeRequestId;
+      requestStartedAt = reset.requestStartedAt;
+      stepIndex = reset.stepIndex;
+      plannedTaskId = reset.plannedTaskId ?? '';
       break;
     }
     case 'brain.cancelled': {
       stepIndex += 1;
+      const durationMs = requestStartedAt ? now - requestStartedAt : 0;
       const baseParams = buildBaseParams(
         activeRequestId,
         stepIndex,
-        requestStartedAt ? now - requestStartedAt : 0,
+        durationMs,
         debugMode,
       );
       event = {
@@ -425,9 +497,11 @@ export function mapSignalToGa4Event(
           reason: toShortString(val.reason ?? 'cancelled', 40) || 'cancelled',
         },
       };
-      activeRequestId = null;
-      requestStartedAt = 0;
-      stepIndex = 0;
+      const reset = resetFunnelCursor();
+      activeRequestId = reset.activeRequestId;
+      requestStartedAt = reset.requestStartedAt;
+      stepIndex = reset.stepIndex;
+      plannedTaskId = reset.plannedTaskId ?? '';
       break;
     }
     default: {
@@ -435,17 +509,21 @@ export function mapSignalToGa4Event(
         property.endsWith('.error') || property.endsWith('.failed') || property === 'error';
       if (isErrorProp) {
         stepIndex += 1;
+        const errRequestId = toShortString(val.requestId, 80) || activeRequestId;
+        const errDuration = requestStartedAt ? now - requestStartedAt : 0;
         const baseParams = buildBaseParams(
-          toShortString(val.requestId, 80) || activeRequestId,
+          errRequestId,
           stepIndex,
-          requestStartedAt ? now - requestStartedAt : 0,
+          errDuration,
           debugMode,
         );
         event = mapErrorSignal(property, val, baseParams, tsMicros);
         const resetCursor = property === 'brain.failed';
-        activeRequestId = resetCursor ? null : activeRequestId;
-        requestStartedAt = resetCursor ? 0 : requestStartedAt;
-        stepIndex = resetCursor ? 0 : stepIndex;
+        const reset = resetFunnelCursor();
+        activeRequestId = resetCursor ? reset.activeRequestId : activeRequestId;
+        requestStartedAt = resetCursor ? reset.requestStartedAt : requestStartedAt;
+        stepIndex = resetCursor ? reset.stepIndex : stepIndex;
+        plannedTaskId = resetCursor ? (reset.plannedTaskId ?? '') : plannedTaskId;
       }
       break;
     }
@@ -453,7 +531,7 @@ export function mapSignalToGa4Event(
 
   return {
     event,
-    nextCursor: { activeRequestId, requestStartedAt, stepIndex },
+    nextCursor: { activeRequestId, requestStartedAt, stepIndex, plannedTaskId },
   };
 }
 
@@ -461,10 +539,10 @@ function getOrCreateTransportState(owner: object): TelemetryTransportState {
   let state = transportStates.get(owner);
   if (!state) {
     const now = Date.now();
+    const initialCursor = resetFunnelCursor();
     state = {
-      activeRequestId: null,
-      requestStartedAt: 0,
-      stepIndex: 0,
+      ...initialCursor,
+      plannedTaskId: initialCursor.plannedTaskId ?? '',
       clientId: null,
       sessionId: String(Math.floor(now / 1000)),
       lastActivityAt: now,
@@ -577,6 +655,7 @@ function recordMappedEvent(
   state.activeRequestId = mapped.nextCursor.activeRequestId;
   state.requestStartedAt = mapped.nextCursor.requestStartedAt;
   state.stepIndex = mapped.nextCursor.stepIndex;
+  state.plannedTaskId = mapped.nextCursor.plannedTaskId ?? '';
   if (mapped.event) {
     state.queue.push(mapped.event);
     scheduleOrDispatchBatch(state, scope, config);

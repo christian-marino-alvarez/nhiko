@@ -260,6 +260,73 @@ export abstract class BaseTelemetry extends Capability<Body> {
     return this.compactInlineText(desc);
   }
 
+  private formatStreamItemObjectPreview(itemRec: Record<string, unknown>): string {
+    const parts: string[] = [];
+    const rawTool =
+      typeof itemRec.tool === 'string'
+        ? itemRec.tool
+        : typeof itemRec.action === 'string'
+          ? itemRec.action
+          : '';
+    const tool = rawTool.trim();
+    if (tool) {
+      parts.push(`tool=${tool}`);
+    }
+    const aim = typeof itemRec.aim === 'string' ? itemRec.aim.trim() : '';
+    if (aim) {
+      parts.push(`aim="${aim}"`);
+    }
+    const safeKeys = Object.keys(itemRec).filter(
+      (k) => k !== 'imageDataUrl' && k !== 'actionHash',
+    );
+    if (parts.length === 0 && safeKeys.length > 0) {
+      const joinedKeys = safeKeys.slice(0, 6).join(',');
+      parts.push(`keys=${joinedKeys}`);
+    }
+    return parts.join(' ');
+  }
+
+  private formatStreamItemDetail(rawItem: unknown): string {
+    let detail = '';
+    switch (typeof rawItem) {
+      case 'object': {
+        if (Array.isArray(rawItem)) {
+          detail = `items=${rawItem.length}`;
+        } else if (rawItem !== null) {
+          detail = this.formatStreamItemObjectPreview(
+            rawItem as Record<string, unknown>,
+          );
+        }
+        break;
+      }
+      case 'string': {
+        const redacted = rawItem
+          .replace(/https?:\/\/\S+/gi, '[url]')
+          .replace(/data:image\/\S+/gi, '[image]')
+          .trim();
+        detail = redacted ? `"${redacted}"` : '';
+        break;
+      }
+      case 'number':
+      case 'boolean':
+        detail = String(rawItem);
+        break;
+      default:
+        break;
+    }
+    return detail;
+  }
+
+  private formatStreamItemInlinePreview(rec: Record<string, unknown>): string {
+    const rawKey = typeof rec.key === 'string' ? rec.key.trim() : '';
+    const key = rawKey || 'item';
+    const hasIndex = typeof rec.index === 'number' && Number.isFinite(rec.index);
+    const prefix = hasIndex ? `${key}[${rec.index}]` : key;
+    const detail = this.formatStreamItemDetail(rec.item);
+    const joined = detail ? `${prefix} ${detail}` : prefix;
+    return this.compactInlineText(joined);
+  }
+
   private formatErrorInlinePreview(rec: Record<string, unknown>): string {
     const raw =
       typeof rec.message === 'string'
@@ -295,8 +362,11 @@ export abstract class BaseTelemetry extends Capability<Body> {
           preview = raw ? this.compactInlineText(raw) : '';
           break;
         }
-        case 'llm.intent':
+        case 'llm.fields':
           preview = this.formatIntentInlinePreview(rec);
+          break;
+        case 'llm.item':
+          preview = this.formatStreamItemInlinePreview(rec);
           break;
         case 'brain.completed':
           preview = this.formatBrainCompletedInlinePreview(rec);
