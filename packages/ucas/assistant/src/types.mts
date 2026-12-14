@@ -20,6 +20,7 @@ import type {
   assistantSuitabilityResultSchema,
   assistantThinkPayloadSchema,
   assistantWaitPayloadSchema,
+  cingulateEvaluateEnvelopeSchema,
   offscreenAssistantBodySchema,
 } from './schema.mjs';
 
@@ -46,4 +47,5 @@ export type AssistantResponseResult = z.infer<typeof assistantResponseResultSche
 export type AssistantStreamResult = z.infer<typeof assistantStreamResultSchema>;
 
 export type AssistantBody = z.infer<typeof assistantBodySchema>;
+export type CingulateEvaluateEnvelope = z.infer<typeof cingulateEvaluateEnvelopeSchema>;
 export type OffscreenAssistantBody = z.infer<typeof offscreenAssistantBodySchema>;

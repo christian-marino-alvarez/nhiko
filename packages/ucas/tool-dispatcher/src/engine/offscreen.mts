@@ -14,6 +14,12 @@ import {
 import { pageEventSchema } from '@nhiko/capability-interaction-page/schema';
 import type { PageEvent } from '@nhiko/capability-interaction-page/types';
 import {
+  DataType as StorageDataType,
+  SignalType as StorageSignalType,
+} from '@nhiko/capability-storage/constants';
+import { OffscreenStorage } from '@nhiko/capability-storage/engine/offscreen';
+import { changedPayloadSchema, gotPayloadSchema } from '@nhiko/capability-storage/schema';
+import {
   DataType as TaskPlannerDataType,
   SignalType as TaskPlannerSignalType,
 } from '@nhiko/capability-task-planner/constants';
@@ -49,18 +55,23 @@ import {
   TOOL_DISPATCHER_DOMAIN_TOOL_EVENTS,
   TOOL_DISPATCHER_MAX_FLOW_STEPS,
   TOOL_DISPATCHER_MAX_KNOWN_SEARCH_ORIGINS,
+  TOOL_DISPATCHER_REMEMBERABLE_CATEGORIES,
+  TOOL_DISPATCHER_SITE_PERMISSIONS_STORAGE_KEY,
   TOOL_DISPATCHER_STORAGE_EVENTS,
   TOOL_DISPATCHER_UCA_ID,
 } from '../constants.mjs';
 import {
   appendKnownSearchOrigin,
+  areSitePermissionsEqual,
   buildActionDedupeKey,
   buildConfirmationRequiredRecord,
   computeIsPureNonVisualData,
   extractHttpOrigin,
   mapActionToTaskStep,
   mapActionsToTaskSteps,
+  mergeSitePermissionGrant,
   resolvePrimaryDomain,
+  stripDisallowedNullArgs,
 } from '../helpers.mjs';
 import {
   domainToolsCatalogSchema,
@@ -74,6 +85,7 @@ import {
   toolDispatcherUserDataEventSchema,
   toolResultEnvelopeSchema,
 } from '../schema.mjs';
+import { toolDispatcherSitePermissionsMapSchema } from '../schema.mjs';
 import type {
   PublishedToolDescriptor,
   ToolDispatcherBody,
@@ -85,8 +97,12 @@ import type {
   ToolDispatcherFailed,
   ToolDispatcherSealTaskPayload,
   ToolDispatcherSignalCommand,
+  ToolDispatcherSitePermissionsMap,
+  ToolDispatcherStepConfirmMeta,
   ToolDispatcherStepResultSummary,
   ToolDispatcherStorageCall,
+  ToolDispatcherStorageRead,
+  ToolDispatcherStorageWrite,
   ToolDispatcherTaskCancelled,
   ToolDispatcherTaskCompleted,
   ToolDispatcherToolsUpdated,
@@ -122,6 +138,9 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
       NavigationSignalType.CANCELLED,
       NavigationSignalType.FAILED,
       CommunicationSignalType.CHANGED,
+      StorageSignalType.GOT,
+      StorageSignalType.CHANGED,
+      StorageSignalType.ERROR,
     ],
     inputs: [
       {
@@ -231,6 +250,24 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
         type: CommunicationDataType.CHANGED_PAYLOAD,
         description: 'Receive *.tools catalogs and cross-context *.result/*.error/*.event signals',
         handler: OffscreenToolDispatcherUca.prototype.handleCommunicationChanged,
+      },
+      {
+        signal: StorageSignalType.GOT,
+        type: StorageDataType.GOT,
+        description: 'Hydrate persisted per-origin site permissions from durable Storage',
+        handler: OffscreenToolDispatcherUca.prototype.handleStorageCapabilityGot,
+      },
+      {
+        signal: StorageSignalType.CHANGED,
+        type: StorageDataType.CHANGED,
+        description: 'Synchronize external per-origin site permissions updates from durable Storage',
+        handler: OffscreenToolDispatcherUca.prototype.handleStorageCapabilityChanged,
+      },
+      {
+        signal: StorageSignalType.ERROR,
+        type: StorageDataType.ERROR,
+        description: 'Ignore transient durable Storage errors gracefully without crashing',
+        handler: OffscreenToolDispatcherUca.prototype.handleStorageCapabilityError,
       },
     ],
     outputs: [
@@ -344,6 +381,16 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
         type: CommunicationDataType.SET_PAYLOAD,
         description: 'Publish *.call and confirmation envelopes to Session Storage',
       },
+      {
+        signal: StorageSignalType.GET,
+        type: StorageDataType.GET,
+        description: 'Read persisted per-origin site permissions from durable Storage',
+      },
+      {
+        signal: StorageSignalType.SET,
+        type: StorageDataType.SET,
+        description: 'Persist per-origin site permissions to durable Storage',
+      },
     ],
   };
 
@@ -354,6 +401,7 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
   protected override catalog(): Cooky {
     return [
       this.addToCatalog(Communication, { source: `${this.id}:${Communication.__ID__}` }),
+      this.addToCatalog(OffscreenStorage, { source: `${this.id}:offscreen-storage` }),
       this.addToCatalog(OffscreenNavigationUca, {
         source: `${this.id}:${OffscreenNavigationUca.__ID__}`,
       }),
@@ -370,6 +418,10 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
       ...cleared,
       ready: true,
       pendingToolsFetch: { events: [...TOOL_DISPATCHER_DOMAIN_TOOL_EVENTS], timestamp },
+      pendingSitePermissionsRead: {
+        key: TOOL_DISPATCHER_SITE_PERMISSIONS_STORAGE_KEY,
+        timestamp,
+      },
     };
     this.updateDisposition(patch);
   }
@@ -522,9 +574,31 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
     dispatchStorageChanged(this, signal);
   }
 
+  private handleStorageCapabilityGot(signal: Signal): void {
+    const parsed = gotPayloadSchema.safeParse(signal?.value);
+    const patch = parsed.success ? this.buildStorageGotPatch(parsed.data) : null;
+    if (patch) {
+      this.updateDisposition(patch);
+    }
+  }
+
+  private handleStorageCapabilityChanged(signal: Signal): void {
+    const parsed = changedPayloadSchema.safeParse(signal?.value);
+    const patch = parsed.success ? this.buildStorageChangedPatch(parsed.data) : null;
+    if (patch) {
+      this.updateDisposition(patch);
+    }
+  }
+
+  private handleStorageCapabilityError(_signal: Signal): void {
+    // Storage read/write errors fall back cleanly to in-memory default permissions.
+  }
+
   private buildClearedPendingSlotsPatch(): Partial<ToolDispatcherBody> {
     return {
       pendingToolsFetch: null,
+      pendingSitePermissionsRead: null,
+      pendingSitePermissionsWrite: null,
       pendingStorageDispatch: null,
       pendingNavigationExecute: null,
       pendingNavigationCancel: null,
@@ -591,6 +665,7 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
     const activeStepAim = payload.stepAim?.trim() || null;
     const currentUrl = this.body?.navigationSession?.currentUrl ?? null;
     const knownSearchEngineOrigins = this.body?.knownSearchEngineOrigins ?? [];
+    const sitePermissions = this.body?.sitePermissions ?? {};
     const mapped = mapActionsToTaskSteps({
       taskId: payload.taskId,
       goal: payload.goal,
@@ -600,6 +675,7 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
       toolsByName,
       currentUrl,
       knownSearchEngineOrigins,
+      sitePermissions,
     });
     const cleared = this.buildClearedPendingSlotsPatch();
     return {
@@ -611,6 +687,7 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
       activeStepAim,
       activeStepCounter: mapped.steps.length,
       activeSeenIdempotentKeys: mapped.seenIdempotentKeys,
+      pendingStepConfirmMeta: mapped.stepConfirmMetaById,
       lastStepResult: null,
       activeConfirmation: null,
       pendingTaskPlannerCommand: {
@@ -630,6 +707,7 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
     const isSameTask = payload.taskId === this.body?.activeTaskId;
     const baseCounter = isSameTask ? (this.body?.activeStepCounter ?? 0) : 0;
     const baseSeenKeys = isSameTask ? (this.body?.activeSeenIdempotentKeys ?? []) : [];
+    const baseConfirmMeta = isSameTask ? (this.body?.pendingStepConfirmMeta ?? {}) : {};
     const activeLanguage =
       payload.language?.trim() ||
       (isSameTask ? this.body?.activeLanguage : undefined) ||
@@ -643,37 +721,47 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
 
     const toolsByName = this.body?.toolsByName ?? {};
     const desc = toolsByName[payload.tool];
+    const normalizedArgs = desc
+      ? stripDisallowedNullArgs(payload.args, desc.inputSchema)
+      : payload.args;
     const withinLimit = baseCounter < TOOL_DISPATCHER_MAX_FLOW_STEPS;
     const dedupeKey =
-      desc?.dedupeInPlan === true ? buildActionDedupeKey(payload.tool, payload.args) : null;
-    const isDuplicate = Boolean(dedupeKey && baseSeenKeys.includes(dedupeKey));
+      desc?.dedupeInPlan === true ? buildActionDedupeKey(payload.tool, normalizedArgs) : null;
+    const isDuplicate = dedupeKey ? baseSeenKeys.includes(dedupeKey) : false;
     const allowed = Boolean(desc) && withinLimit && !isDuplicate;
 
     let nextCounter = baseCounter;
     let nextSeenKeys = baseSeenKeys;
+    let nextConfirmMeta = baseConfirmMeta;
     let plannerCommand: ToolDispatcherSignalCommand | null = null;
     if (allowed && desc) {
       nextCounter = baseCounter + 1;
       nextSeenKeys = dedupeKey ? [...baseSeenKeys, dedupeKey] : baseSeenKeys;
       const currentUrl = this.body?.navigationSession?.currentUrl ?? null;
       const knownSearchEngineOrigins = this.body?.knownSearchEngineOrigins ?? [];
-      const step = mapActionToTaskStep({
+      const sitePermissions = this.body?.sitePermissions ?? {};
+      const normalizedAction = { tool: payload.tool, args: normalizedArgs };
+      const mappedStep = mapActionToTaskStep({
         taskId: payload.taskId,
         stepNumber: nextCounter,
         goal: activeGoalText,
         stepAim: activeStepAim,
         actionHash: activeActionHash,
-        action: { tool: payload.tool, args: payload.args },
+        action: normalizedAction,
         desc,
         currentUrl,
         knownSearchEngineOrigins,
+        sitePermissions,
       });
+      nextConfirmMeta = mappedStep.confirmMeta
+        ? { ...baseConfirmMeta, [mappedStep.step.id]: mappedStep.confirmMeta }
+        : baseConfirmMeta;
       plannerCommand = {
         signal: TaskPlannerSignalType.ENQUEUE,
         payload: {
           taskId: payload.taskId,
           goal: activeGoalText,
-          step,
+          step: mappedStep.step,
         },
       };
     }
@@ -688,6 +776,7 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
       activeStepAim,
       activeStepCounter: nextCounter,
       activeSeenIdempotentKeys: nextSeenKeys,
+      pendingStepConfirmMeta: nextConfirmMeta,
       ...(isSameTask ? {} : { lastStepResult: null, activeConfirmation: null }),
       ...(plannerCommand ? { pendingTaskPlannerCommand: plannerCommand } : {}),
     };
@@ -713,6 +802,7 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
               activeStepAim: null,
               activeStepCounter: 0,
               activeSeenIdempotentKeys: [],
+              pendingStepConfirmMeta: {},
               lastStepResult: null,
               activeConfirmation: null,
               pendingTaskCompleted: {
@@ -795,6 +885,7 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
             activeStepAim: null,
             activeStepCounter: 0,
             activeSeenIdempotentKeys: [],
+            pendingStepConfirmMeta: {},
             lastStepResult: null,
           }
         : {};
@@ -936,11 +1027,14 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
     let patch: Partial<ToolDispatcherBody> | null = null;
     if (isActiveTask) {
       const language = this.body?.activeLanguage || TOOL_DISPATCHER_DEFAULT_LANGUAGE;
+      const confirmMeta = this.resolveStepConfirmMeta(required.steps);
       const record = buildConfirmationRequiredRecord({
         taskId: required.taskId,
         confirmationId: required.confirmationId,
         rawTitle: required.title,
         rawSummary: required.summary,
+        summaries: required.summaries,
+        confirmMeta,
         goal: required.goal,
         stepAim: this.body?.activeStepAim ?? null,
         goalText: this.body?.activeGoalText ?? null,
@@ -972,9 +1066,14 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
         activeConf.confirmationId === decision.confirmationId,
     );
     let patch: Partial<ToolDispatcherBody> | null = null;
-    if (matches) {
+    if (matches && activeConf) {
       const timestamp = decision.timestamp ?? Date.now();
       const cleared = this.buildClearedPendingSlotsPatch();
+      const rememberPatch = this.resolveRememberedSitePermissionsPatch(
+        activeConf,
+        decision,
+        timestamp,
+      );
       const plannerSignal = decision.approved
         ? TaskPlannerSignalType.CONFIRM
         : TaskPlannerSignalType.REJECT;
@@ -988,6 +1087,7 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
         : 'rejected';
       patch = {
         ...cleared,
+        ...rememberPatch,
         activeConfirmation: null,
         pendingStorageDispatch: {
           event: TOOL_DISPATCHER_STORAGE_EVENTS.CONFIRMATION_REQUIRED,
@@ -1034,6 +1134,7 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
         activeStepAim: null,
         activeStepCounter: 0,
         activeSeenIdempotentKeys: [],
+        pendingStepConfirmMeta: {},
         lastStepResult: null,
         activeConfirmation: null,
         pendingTaskCompleted: {
@@ -1046,6 +1147,127 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
           ...(primaryDomain ? { primaryDomain } : {}),
           timestamp: completed.timestamp,
         },
+      };
+    }
+    return patch;
+  }
+
+  private resolveStepConfirmMeta(
+    steps: TaskPlannerConfirmationRequired['steps'],
+  ): ToolDispatcherStepConfirmMeta | undefined {
+    const metaById = this.body?.pendingStepConfirmMeta ?? {};
+    const matchedList = steps
+      .map((step) => metaById[step.id])
+      .filter((meta): meta is ToolDispatcherStepConfirmMeta => Boolean(meta));
+    const first = matchedList[0];
+    const hasNonRememberable = matchedList.some((meta) => !meta.rememberable);
+    const origins = matchedList.map((meta) => meta.origin).filter(Boolean);
+    const uniqueOrigins = new Set(origins);
+    const hasAmbiguousOrigin = uniqueOrigins.size > 1;
+    let result: ToolDispatcherStepConfirmMeta | undefined = undefined;
+    if (first) {
+      result =
+        hasNonRememberable || hasAmbiguousOrigin
+          ? { category: first.category, rememberable: false }
+          : first;
+    }
+    return result;
+  }
+
+  private resolveRememberedSitePermissionsPatch(
+    activeConf: ToolDispatcherConfirmationRequired,
+    decision: ToolDispatcherConfirmationDecisionPayload,
+    timestamp: number,
+  ): Partial<ToolDispatcherBody> {
+    const category = activeConf.category;
+    const rememberableList = TOOL_DISPATCHER_REMEMBERABLE_CATEGORIES as readonly string[];
+    const isIncluded = category ? rememberableList.includes(category) : false;
+    const isRememberableCategory = isIncluded && category !== 'form_submit';
+    const shouldPersist = Boolean(
+      decision.approved &&
+        decision.rememberForSite === true &&
+        activeConf.rememberable === true &&
+        isRememberableCategory &&
+        activeConf.origin &&
+        category,
+    );
+    let patch: Partial<ToolDispatcherBody> = {};
+    if (shouldPersist && activeConf.origin && category) {
+      const existingPermissions = this.body?.sitePermissions ?? {};
+      const nextPermissions = mergeSitePermissionGrant(
+        existingPermissions,
+        activeConf.origin,
+        category,
+        timestamp,
+      );
+      patch = {
+        sitePermissions: nextPermissions,
+        pendingSitePermissionsWrite: {
+          key: TOOL_DISPATCHER_SITE_PERMISSIONS_STORAGE_KEY,
+          value: nextPermissions,
+          timestamp,
+        },
+      };
+    }
+    return patch;
+  }
+
+  private parseStoredSitePermissions(
+    rawValue: unknown,
+  ): ToolDispatcherSitePermissionsMap | null {
+    let result: ToolDispatcherSitePermissionsMap | null = null;
+    if (rawValue === undefined || rawValue === null) {
+      result = {};
+    } else {
+      const parsed = toolDispatcherSitePermissionsMapSchema.safeParse(rawValue);
+      result = parsed.success ? parsed.data : null;
+    }
+    return result;
+  }
+
+  private buildStorageGotPatch(payload: {
+    key?: string;
+    value?: unknown;
+  }): Partial<ToolDispatcherBody> | null {
+    const isTargetKey = payload.key === TOOL_DISPATCHER_SITE_PERMISSIONS_STORAGE_KEY;
+    const nextPermissions = isTargetKey ? this.parseStoredSitePermissions(payload.value) : null;
+    const currentPermissions = this.body?.sitePermissions ?? {};
+    const hasChanged = nextPermissions
+      ? !areSitePermissionsEqual(currentPermissions, nextPermissions)
+      : false;
+    let patch: Partial<ToolDispatcherBody> | null = null;
+    if (nextPermissions && hasChanged) {
+      const cleared = this.buildClearedPendingSlotsPatch();
+      patch = {
+        ...cleared,
+        sitePermissions: nextPermissions,
+      };
+    }
+    return patch;
+  }
+
+  private buildStorageChangedPatch(payload: {
+    key?: string;
+    newValue?: unknown;
+    changes?: Record<string, { oldValue?: unknown; newValue?: unknown }>;
+    areaName?: string;
+  }): Partial<ToolDispatcherBody> | null {
+    const isLocalArea = !payload.areaName || payload.areaName === 'local';
+    const changeEntry = payload.changes?.[TOOL_DISPATCHER_SITE_PERMISSIONS_STORAGE_KEY];
+    const hasDirectKey = payload.key === TOOL_DISPATCHER_SITE_PERMISSIONS_STORAGE_KEY;
+    const isRelevant = isLocalArea && (Boolean(changeEntry) || hasDirectKey);
+    const rawNewValue = changeEntry ? changeEntry.newValue : payload.newValue;
+    const nextPermissions = isRelevant ? this.parseStoredSitePermissions(rawNewValue) : null;
+    const currentPermissions = this.body?.sitePermissions ?? {};
+    const hasChanged = nextPermissions
+      ? !areSitePermissionsEqual(currentPermissions, nextPermissions)
+      : false;
+    let patch: Partial<ToolDispatcherBody> | null = null;
+    if (nextPermissions && hasChanged) {
+      const cleared = this.buildClearedPendingSlotsPatch();
+      patch = {
+        ...cleared,
+        sitePermissions: nextPermissions,
       };
     }
     return patch;
@@ -1092,6 +1314,7 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
               activeStepAim: null,
               activeStepCounter: 0,
               activeSeenIdempotentKeys: [],
+              pendingStepConfirmMeta: {},
               lastStepResult: null,
             }
           : {};
@@ -1601,6 +1824,16 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
   @onDispositionPresent<{ events: string[]; timestamp: number }>('pendingToolsFetch')
   private onPendingToolsFetchPresent(payload: { events: string[] }): void {
     this.pulse(CommunicationSignalType.GET, { events: payload.events });
+  }
+
+  @onDispositionPresent<ToolDispatcherStorageRead>('pendingSitePermissionsRead')
+  private onPendingSitePermissionsReadPresent(payload: ToolDispatcherStorageRead): void {
+    this.pulse(StorageSignalType.GET, { key: payload.key });
+  }
+
+  @onDispositionPresent<ToolDispatcherStorageWrite>('pendingSitePermissionsWrite')
+  private onPendingSitePermissionsWritePresent(payload: ToolDispatcherStorageWrite): void {
+    this.pulse(StorageSignalType.SET, { key: payload.key, value: payload.value });
   }
 
   @onDispositionPresent<{ event: string; value: Record<string, unknown> }>('pendingStorageDispatch')

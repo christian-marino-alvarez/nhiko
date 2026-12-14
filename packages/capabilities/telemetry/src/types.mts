@@ -2,6 +2,8 @@ export type {
   Body,
   SignalPayload,
   TelemetryEvent,
+  TelemetryLogBucket,
+  TelemetryLogEntry,
 } from './schema.mts';
 
 export enum SignalType {

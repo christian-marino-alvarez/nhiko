@@ -127,6 +127,60 @@ test('mapSignalToGa4Event resets cursor cleanly on chitchat brain=false and maps
   assert.equal(confirmReq.event?.params?.gate, 'required');
 });
 
+test('mapSignalToGa4Event derives brain_woken from unified brainAim/speech schema and ignores non-turn llm.fields', () => {
+  const start = mapSignalToGa4Event(
+    { property: 'prefrontal.user-speech-end', value: {}, timestamp: 100 },
+    resetFunnelCursor(),
+  );
+  const activeTurn = mapSignalToGa4Event(
+    {
+      property: 'llm.fields',
+      value: {
+        brainAim: 'Compare saved listings',
+        speech: 'Abro tus pisos guardados.',
+        pipMode: 'compact',
+      },
+      timestamp: 250,
+    },
+    start.nextCursor,
+  );
+  assert.equal(activeTurn.event?.name, TELEMETRY_GA4_EVENTS.REQ_ROUTED);
+  assert.equal(activeTurn.event?.params?.brain_woken, true);
+  assert.equal(activeTurn.nextCursor.activeRequestId, start.nextCursor.activeRequestId);
+  assert.equal(activeTurn.nextCursor.stepIndex, 2);
+
+  const chitchatUnified = mapSignalToGa4Event(
+    {
+      property: 'llm.fields',
+      value: { brainAim: null, speech: 'Hola, ¿en qué puedo ayudarte?' },
+      timestamp: 400,
+    },
+    {
+      activeRequestId: 'req_prev',
+      requestStartedAt: 100,
+      stepIndex: 2,
+      plannedTaskId: 'task_prev',
+    },
+  );
+  assert.equal(chitchatUnified.event?.name, TELEMETRY_GA4_EVENTS.REQ_ROUTED);
+  assert.equal(chitchatUnified.event?.params?.brain_woken, false);
+  assert.equal(chitchatUnified.nextCursor.activeRequestId, null);
+  assert.equal(chitchatUnified.nextCursor.requestStartedAt, 0);
+  assert.equal(chitchatUnified.nextCursor.stepIndex, 0);
+  assert.equal(chitchatUnified.nextCursor.plannedTaskId, '');
+
+  const visualFields = mapSignalToGa4Event(
+    {
+      property: 'llm.fields',
+      value: { visualContext: 'Two flats found', goalStatus: 'achieved' },
+      timestamp: 450,
+    },
+    activeTurn.nextCursor,
+  );
+  assert.equal(visualFields.event, null);
+  assert.equal(visualFields.nextCursor.activeRequestId, activeTurn.nextCursor.activeRequestId);
+});
+
 test('mapSignalToGa4Event emits nhiko_req_planned once per taskId for streamed task-planner.enqueue and re-arms on new taskId', () => {
   let cursor: FunnelCursor = resetFunnelCursor();
 
@@ -273,10 +327,19 @@ test('EngineTelemetry logs readable inline previews for model and error signals 
 
     emit('llm.response', { text: '  Hola   mundo\n\tdesde   Gemini  ' });
     emit('llm.fields', {
-      brain: true,
       brainAim: 'Compare saved listings',
-      pipMode: 'compact',
       speech: 'Abro tus pisos guardados.',
+      pipMode: 'compact',
+    });
+    emit('llm.fields', {
+      brainAim: null,
+      speech: 'Solo conversamos.',
+    });
+    emit('llm.fields', {
+      brain: true,
+      brainAim: 'Legacy goal',
+      pipMode: 'compact',
+      speech: 'Seguimos.',
     });
     emit('llm.item', {
       key: 'actions',
@@ -330,11 +393,21 @@ test('EngineTelemetry logs readable inline previews for model and error signals 
     assert.equal(
       headers.some(
         (h) =>
-          h.includes('llm.fields →') &&
-          h.includes('brain=true') &&
-          h.includes('brainAim="Compare saved listings"') &&
-          h.includes('pipMode=compact') &&
-          h.includes('speech="Abro tus pisos guardados."'),
+          h.includes(
+            'llm.fields → brainAim="Compare saved listings" pipMode=compact speech="Abro tus pisos guardados."',
+          ) && !h.includes('brain='),
+      ),
+      true,
+    );
+    assert.equal(
+      headers.some((h) => h.includes('llm.fields → brainAim=null speech="Solo conversamos."')),
+      true,
+    );
+    assert.equal(
+      headers.some((h) =>
+        h.includes(
+          'llm.fields → brainAim="Legacy goal" brain=true pipMode=compact speech="Seguimos."',
+        ),
       ),
       true,
     );
@@ -394,6 +467,61 @@ test('EngineTelemetry logs readable inline previews for model and error signals 
     const navHeader = headers.find((h) => h.includes('navigation.page-changed'));
     assert.equal(Boolean(navHeader), true);
     assert.equal(navHeader?.includes('navigation.page-changed →'), false);
+
+    emit('firebase-ai.inferred', {
+      model: 'gemini-3.5-flash',
+      inferenceSource: 'in_cloud',
+      durationMs: 245,
+      vision: true,
+      usageMetadata: {
+        promptTokenCount: 120,
+        cachedContentTokenCount: 40,
+        thoughtsTokenCount: 15,
+        candidatesTokenCount: 32,
+      },
+    });
+    emit('firebase-ai.usage', {
+      model: 'gemini-3.5-flash-lite',
+      operation: 'stream',
+      durationMs: 89.4,
+      vision: false,
+      usageMetadata: {
+        promptTokenCount: 50,
+        candidatesTokenCount: 12,
+      },
+    });
+    emit('firebase-ai.usage', {
+      model: 'gemini-nano',
+      inferenceSource: 'on_device',
+    });
+
+    const latestHeaders = loggedLines.map((entry) => entry.header);
+    assert.equal(
+      latestHeaders.some((h) =>
+        h.includes(
+          'firebase-ai.inferred → model=gemini-3.5-flash src=in_cloud ms=245 vision=true tokens=120in(40c)/15think/32out',
+        ),
+      ),
+      true,
+    );
+    assert.equal(
+      latestHeaders.some((h) =>
+        h.includes(
+          'firebase-ai.usage → model=gemini-3.5-flash-lite ms=89 tokens=50in(0c)/0think/12out',
+        ),
+      ),
+      true,
+    );
+    assert.equal(
+      latestHeaders.some(
+        (h) =>
+          h.includes('firebase-ai.usage → model=gemini-nano src=on_device') &&
+          !h.includes('ms=') &&
+          !h.includes('vision=') &&
+          !h.includes('tokens='),
+      ),
+      true,
+    );
   } finally {
     console.log = originalConsoleLog;
     telemetry.denervate();

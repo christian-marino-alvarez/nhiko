@@ -100,7 +100,7 @@ export const voiceBodySchema = z.object({
   speaking: z.boolean(),
   paused: z.boolean(),
   pendingSpeakingPayload: voiceSpeakingPayloadSchema.nullable().optional(),
-  lastSpoken: voiceSpokenPayloadSchema.optional(),
-  lastStopped: voiceStoppedPayloadSchema.optional(),
-  lastDriverError: voiceErrorPayloadSchema.extend({ timestamp: z.number() }).optional(),
+  lastSpoken: voiceSpokenPayloadSchema.nullable().optional(),
+  lastStopped: voiceStoppedPayloadSchema.nullable().optional(),
+  lastDriverError: voiceErrorPayloadSchema.extend({ timestamp: z.number() }).nullable().optional(),
 });

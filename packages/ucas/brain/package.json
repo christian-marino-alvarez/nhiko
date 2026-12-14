@@ -6,6 +6,7 @@
   "exports": {
     "./engine/offscreen": "./src/engine/offscreen.mts",
     "./constants": "./src/constants.mts",
+    "./prompts": "./src/prompts.mts",
     "./schema": "./src/schema.mts",
     "./types": "./src/types.mts"
   },

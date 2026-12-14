@@ -1076,6 +1076,7 @@ export class LlmUca extends Uca<LlmBody> {
     accumulated: string;
     prompt?: string;
     fallbackPrompt?: string;
+    historyContent?: string;
     responseConstraint?: Record<string, unknown>;
     systemInstruction?: string;
     emitFields?: boolean;
@@ -1090,6 +1091,7 @@ export class LlmUca extends Uca<LlmBody> {
       text?: string;
       prompt?: string;
       fallbackPrompt?: string;
+      historyContent?: string;
       accumulated?: string;
       responseConstraint?: Record<string, unknown>;
       systemInstruction?: string;
@@ -1105,6 +1107,7 @@ export class LlmUca extends Uca<LlmBody> {
     const isFinal = Boolean(chunk.isFinal);
     const prompt = chunk.prompt?.trim();
     const fallbackPrompt = chunk.fallbackPrompt?.trim();
+    const historyContent = chunk.historyContent?.trim();
     const emitItemKeys = Array.isArray(chunk.emitItemKeys) ? chunk.emitItemKeys : undefined;
 
     return {
@@ -1113,6 +1116,7 @@ export class LlmUca extends Uca<LlmBody> {
       accumulated,
       prompt: prompt || undefined,
       fallbackPrompt: fallbackPrompt || undefined,
+      historyContent: historyContent || undefined,
       responseConstraint: chunk.responseConstraint,
       systemInstruction: chunk.systemInstruction,
       emitFields: chunk.emitFields,
@@ -1282,6 +1286,7 @@ export class LlmUca extends Uca<LlmBody> {
       accumulated: string;
       prompt?: string;
       fallbackPrompt?: string;
+      historyContent?: string;
       responseConstraint?: Record<string, unknown>;
       systemInstruction?: string;
       emitFields?: boolean;
@@ -1298,6 +1303,7 @@ export class LlmUca extends Uca<LlmBody> {
         ? {
             ...streamPayload,
             ...(chunk.fallbackPrompt ? { fallbackPrompt: chunk.fallbackPrompt } : {}),
+            ...(chunk.historyContent ? { historyContent: chunk.historyContent } : {}),
             ...(chunk.useFreshClone !== undefined ? { useFreshClone: chunk.useFreshClone } : {}),
             ...(chunk.adoptDraftClone !== undefined
               ? { adoptDraftClone: chunk.adoptDraftClone }
@@ -1424,11 +1430,13 @@ export class LlmUca extends Uca<LlmBody> {
       const queuedAppends = skipPendingAppends ? [] : (this.body?.pendingAppends ?? []);
       const effectiveCloudPrompt =
         queuedAppends.length > 0 ? [...queuedAppends, prompt].join('\n##\n') : prompt;
+      const trimmedHistoryContent = payload?.historyContent?.trim() ?? '';
+      const historyEntry = trimmedHistoryContent ? trimmedHistoryContent : effectiveCloudPrompt;
       patch = {
         ...basePatch,
         ...abortStaleFirebasePatch,
         lastPrompt: effectiveCloudPrompt,
-        lastFirebaseTurnPrompt: effectiveCloudPrompt,
+        lastFirebaseTurnPrompt: historyEntry,
         ...(skipPendingAppends ? {} : { pendingAppends: [] }),
         pendingFirebaseOperation: 'stream',
         nextFirebaseStreamSeq,
@@ -2479,7 +2487,8 @@ export class LlmUca extends Uca<LlmBody> {
   private resolveFirebaseModel(intent?: LlmIntentValue): string | undefined {
     const usesFastModel =
       intent === LlmIntent.FAST ||
-      intent === LlmIntent.CONVERSATIONAL;
+      intent === LlmIntent.CONVERSATIONAL ||
+      intent === LlmIntent.TOOLING;
     const resolved =
       this.body?.model ??
       (usesFastModel

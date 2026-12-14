@@ -19,11 +19,24 @@ export const openPayloadSchema = z.object({
   language: z.string().optional(),
 });
 
+export const confirmationCategorySchema = z.enum([
+  'site_access',
+  'page_interaction',
+  'filters',
+  'form_fill',
+  'form_submit',
+]);
+
 export const pendingConfirmationSchema = z.object({
   taskId: z.string(),
   confirmationId: z.string(),
   title: z.string().min(1),
   summary: z.string(),
+  summaries: z.array(z.string()).optional(),
+  category: confirmationCategorySchema.optional(),
+  origin: z.string().optional(),
+  rememberable: z.boolean().optional(),
+  rememberVoiceCommand: z.string().optional(),
   voiceCommand: z.string().min(1),
   expiresAt: z.number().optional(),
 });
@@ -74,6 +87,7 @@ export const eventResultSchema = z.object({
   taskId: z.string().optional(),
   confirmationId: z.string().optional(),
   approved: z.boolean().optional(),
+  rememberForSite: z.boolean().optional(),
   timestamp: z.number().optional(),
 });
 

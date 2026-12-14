@@ -13,11 +13,18 @@ import {
   SOURCE_COLORS,
   TELEMETRY_INLINE_PREVIEW_MAX_CHARS,
   TELEMETRY_INLINE_PREVIEW_SIGNALS,
+  TELEMETRY_LOG_EVENT_PREFIX,
+  TELEMETRY_LOG_STORAGE_KEY_PREFIX,
 } from './constants.mts';
 import {
   enqueueAndScheduleFlush,
   flushAndClearTelemetry,
 } from './funnel-tracker.mts';
+import {
+  appendLogEntry,
+  flushAndClearLogBuffer,
+  formatPlainLogLine,
+} from './log-buffer.mts';
 import {
   telemetryEventSchema,
   type Body,
@@ -28,11 +35,20 @@ import {
   SignalType,
 } from './types.mts';
 
+interface ConsoleEventView {
+  scope: string;
+  source: string;
+  sourceKind: NonNullable<TelemetryEvent['sourceKind']>;
+  icon: string;
+  header: string;
+  badgeStyle: string;
+  propStyle: string;
+  payload: unknown;
+}
+
 export abstract class BaseTelemetry extends Capability<Body> {
   public static readonly __ID__: string = __ID__;
   public static readonly AIM: string = AIM;
-
-  protected abstract getRuntimeScope(): string;
 
   private static readonly loggedSignals = new WeakSet<Signal>();
 
@@ -79,6 +95,15 @@ export abstract class BaseTelemetry extends Capability<Body> {
     super(id);
   }
 
+  public override denervate(): void {
+    this.flushRuntimeBuffers();
+    super.denervate();
+  }
+
+  protected override onDenervated(): void {
+    this.flushRuntimeBuffers();
+  }
+
   protected override react(signal: Signal): void {
     const { enabled = true } = this.body ?? {};
     const { property, source } = signal;
@@ -86,7 +111,8 @@ export abstract class BaseTelemetry extends Capability<Body> {
       !enabled ||
       source === this.id ||
       property.startsWith('telemetry.') ||
-      property.startsWith('Disposition-');
+      property.startsWith('Disposition-') ||
+      this.isInternalLogTransportSignal(signal);
     if (!isIgnored && this.isAllowedSignal(property)) {
       this.recordSignal(signal);
     }
@@ -94,6 +120,35 @@ export abstract class BaseTelemetry extends Capability<Body> {
 
   private handleObserve(signal: Signal): void {
     this.recordSignal(signal);
+  }
+
+  protected abstract getRuntimeScope(): string;
+
+  protected persistScopeLogs(_event: string, _value: unknown): Promise<void> {
+    return Promise.resolve();
+  }
+
+  private flushRuntimeBuffers(): void {
+    const scope = this.getRuntimeScope();
+    const persist = (logEvent: string, logValue: unknown): Promise<void> =>
+      this.persistScopeLogs(logEvent, logValue);
+    flushAndClearTelemetry(this, scope);
+    flushAndClearLogBuffer(this, scope, persist);
+  }
+
+  private isInternalLogTransportSignal(signal: Signal): boolean {
+    const { property, value } = signal;
+    const isTransportProp =
+      property === 'communication.changed' || property === 'communication.set-completed';
+    const payload =
+      value && typeof value === 'object' ? (value as { event?: unknown; key?: unknown }) : null;
+    const eventName = typeof payload?.event === 'string' ? payload.event : '';
+    const keyName = typeof payload?.key === 'string' ? payload.key : '';
+    const isTelemetryLogEvent =
+      eventName.startsWith(TELEMETRY_LOG_EVENT_PREFIX) ||
+      keyName.startsWith(TELEMETRY_LOG_EVENT_PREFIX) ||
+      keyName.startsWith(TELEMETRY_LOG_STORAGE_KEY_PREFIX);
+    return isTransportProp && isTelemetryLogEvent;
   }
 
   private isAllowedSignal(property: string): boolean {
@@ -141,15 +196,16 @@ export abstract class BaseTelemetry extends Capability<Body> {
     signal: Signal,
     logToConsole: boolean,
   ): void {
+    const view = this.buildConsoleEventView(event);
     if (logToConsole) {
-      this.logEventToConsole(event);
+      this.logEventToConsole(view);
     }
     const scope = this.getRuntimeScope();
+    const plainLine = formatPlainLogLine(event, view.icon, view.header);
+    const persist = (logEvent: string, logValue: unknown): Promise<void> =>
+      this.persistScopeLogs(logEvent, logValue);
+    appendLogEntry(this, scope, event.timestamp, plainLine, persist);
     enqueueAndScheduleFlush(this, scope, signal);
-  }
-
-  protected override onDenervated(): void {
-    flushAndClearTelemetry(this, this.getRuntimeScope());
   }
 
   private createTelemetryEvent(signal: Signal): TelemetryEvent {
@@ -194,15 +250,15 @@ export abstract class BaseTelemetry extends Capability<Body> {
 
   private formatIntentInlinePreview(rec: Record<string, unknown>): string {
     const parts: string[] = [];
-    if (typeof rec.brain === 'boolean') {
-      const brainFlag = rec.brain ? 'true' : 'false';
-      parts.push(`brain=${brainFlag}`);
-    }
     const brainAim = typeof rec.brainAim === 'string' ? rec.brainAim.trim() : '';
     if (brainAim) {
       parts.push(`brainAim="${brainAim}"`);
     } else if (rec.brainAim === null) {
       parts.push('brainAim=null');
+    }
+    if (typeof rec.brain === 'boolean') {
+      const brainFlag = rec.brain ? 'true' : 'false';
+      parts.push(`brain=${brainFlag}`);
     }
     const pipMode = typeof rec.pipMode === 'string' ? rec.pipMode.trim() : '';
     if (pipMode) {
@@ -327,6 +383,54 @@ export abstract class BaseTelemetry extends Capability<Body> {
     return this.compactInlineText(joined);
   }
 
+  private readNumericField(rec: Record<string, unknown>, key: string): number {
+    const value = rec[key];
+    const valid = typeof value === 'number' && Number.isFinite(value);
+    return valid ? value : 0;
+  }
+
+  private formatFirebaseTokenSummary(rawUsage: unknown): string {
+    const isObject = Boolean(
+      rawUsage && typeof rawUsage === 'object' && !Array.isArray(rawUsage),
+    );
+    let summary = '';
+    if (isObject) {
+      const usage = rawUsage as Record<string, unknown>;
+      const promptTokens = this.readNumericField(usage, 'promptTokenCount');
+      const cachedTokens = this.readNumericField(usage, 'cachedContentTokenCount');
+      const thoughtsTokens = this.readNumericField(usage, 'thoughtsTokenCount');
+      const candidatesTokens = this.readNumericField(usage, 'candidatesTokenCount');
+      summary = `tokens=${promptTokens}in(${cachedTokens}c)/${thoughtsTokens}think/${candidatesTokens}out`;
+    }
+    return summary;
+  }
+
+  private formatFirebaseUsageInlinePreview(rec: Record<string, unknown>): string {
+    const parts: string[] = [];
+    const model = typeof rec.model === 'string' ? rec.model.trim() : '';
+    if (model) {
+      parts.push(`model=${model}`);
+    }
+    const inferenceSource =
+      typeof rec.inferenceSource === 'string' ? rec.inferenceSource.trim() : '';
+    if (inferenceSource) {
+      parts.push(`src=${inferenceSource}`);
+    }
+    if (typeof rec.durationMs === 'number' && Number.isFinite(rec.durationMs)) {
+      const roundedMs = Math.round(rec.durationMs);
+      parts.push(`ms=${roundedMs}`);
+    }
+    if (rec.vision === true) {
+      parts.push('vision=true');
+    }
+    const tokenSummary = this.formatFirebaseTokenSummary(rec.usageMetadata);
+    if (tokenSummary) {
+      parts.push(tokenSummary);
+    }
+    const joined = parts.join(' ');
+    return this.compactInlineText(joined);
+  }
+
   private formatErrorInlinePreview(rec: Record<string, unknown>): string {
     const raw =
       typeof rec.message === 'string'
@@ -368,6 +472,10 @@ export abstract class BaseTelemetry extends Capability<Body> {
         case 'llm.item':
           preview = this.formatStreamItemInlinePreview(rec);
           break;
+        case 'firebase-ai.inferred':
+        case 'firebase-ai.usage':
+          preview = this.formatFirebaseUsageInlinePreview(rec);
+          break;
         case 'brain.completed':
           preview = this.formatBrainCompletedInlinePreview(rec);
           break;
@@ -388,7 +496,7 @@ export abstract class BaseTelemetry extends Capability<Body> {
     return preview;
   }
 
-  private logEventToConsole(event: TelemetryEvent): void {
+  private buildConsoleEventView(event: TelemetryEvent): ConsoleEventView {
     const {
       payload,
       property = '',
@@ -404,6 +512,29 @@ export abstract class BaseTelemetry extends Capability<Body> {
     const route = targetId ? `${property} → ${targetId}` : property;
     const preview = this.formatInlinePreview(property, type, payload);
     const header = preview ? `${route} → ${preview}` : route;
+    return {
+      scope,
+      source,
+      sourceKind,
+      icon,
+      header,
+      badgeStyle,
+      propStyle,
+      payload,
+    };
+  }
+
+  private logEventToConsole(view: ConsoleEventView): void {
+    const {
+      scope,
+      sourceKind,
+      source,
+      icon,
+      header,
+      badgeStyle,
+      propStyle,
+      payload,
+    } = view;
     console.log(
       `%c[${scope}]%c %c${sourceKind}: ${source}%c ${icon} ${header}`,
       'background:#0f172a;color:#94a3b8;font-weight:600;font-size:10px;padding:2px 5px;border-radius:3px;',

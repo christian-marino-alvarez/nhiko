@@ -6,7 +6,11 @@ import {
   brainTaskAimSchema,
   brainTaskLimitsSchema,
 } from '@nhiko/uca-brain/schema';
-import { cingulateEvaluatePayloadSchema } from '@nhiko/uca-cingulate/schema';
+import {
+  cingulateEvaluatePayloadSchema,
+  cingulateSetGatePayloadSchema,
+  cingulateWriteAckPayloadSchema,
+} from '@nhiko/uca-cingulate/schema';
 import { ALL_ASSISTANT_STATUSES } from './constants.mjs';
 
 export const assistantStatusSchema = z.enum(
@@ -132,6 +136,11 @@ export const assistantBodySchema = z.object({
   status: assistantStatusSchema.optional(),
 });
 
+export const cingulateEvaluateEnvelopeSchema = z.object({
+  token: z.string(),
+  payload: cingulateEvaluatePayloadSchema,
+});
+
 export const offscreenAssistantBodySchema = z.object({
   status: z.string(),
   ready: z.boolean().optional(),
@@ -226,22 +235,34 @@ export const offscreenAssistantBodySchema = z.object({
     .nullable()
     .optional(),
   lastUserTurnText: z.string().optional(),
+  lastAssistantSpeech: z.string().optional(),
   lastPrepareSignature: z.string().nullable().optional(),
   lastAvailableSignature: z.string().nullable().default(null),
   hasPendingUserTurnEvaluation: z.boolean().optional(),
   lastActiveHostname: z.string().optional(),
+  lastActivePageUrl: z.string().optional(),
+  lastActivePageTitle: z.string().optional(),
+  lastPageRecallUrl: z.string().optional(),
   cognitiveWarmupStarted: z.boolean().optional(),
   activeRecalledMemoryIds: z.array(z.string()).optional(),
+  activeNonTier1MemoryIds: z.array(z.string()).optional(),
   hippocampusReady: z.boolean().optional(),
   cingulateReady: z.boolean().optional(),
-  deferredCingulateEval: cingulateEvaluatePayloadSchema.nullable().default(null),
+  cingulateGateOpen: z.boolean().default(false),
+  activeCingulateWriteRequestId: z.string().nullable().default(null),
   stagedBrainTurnPayload: z.record(z.string(), z.unknown()).nullable().optional(),
   lastForwardedNavSessionKey: z.string().optional(),
   pendingHippocampusHydratePayload: z.record(z.string(), z.unknown()).nullable().optional(),
   pendingHippocampusRecallPayload: z.record(z.string(), z.unknown()).nullable().optional(),
   pendingHippocampusConsolidatePayload: z.record(z.string(), z.unknown()).nullable().optional(),
   pendingCingulateConfigurePayload: z.record(z.string(), z.unknown()).nullable().optional(),
-  pendingCingulateEvaluatePayload: cingulateEvaluatePayloadSchema.nullable().optional(),
+  pendingCingulateEvaluatePayload: cingulateEvaluateEnvelopeSchema.nullable().optional(),
+  pendingCingulateGatePayload: cingulateSetGatePayloadSchema.nullable().default(null),
+  pendingCingulateWriteAckPayload: cingulateWriteAckPayloadSchema.nullable().default(null),
+  pendingCingulateCancelPayload: z
+    .object({ reason: z.string(), timestamp: z.number() })
+    .nullable()
+    .optional(),
   pendingPersonalitySyncPayload: z.record(z.string(), z.unknown()).nullable().optional(),
   pendingEpisodicMemorySyncPayload: z.record(z.string(), z.unknown()).nullable().optional(),
   pendingBrainMemorySyncPayload: z.record(z.string(), z.unknown()).nullable().optional(),
@@ -251,6 +272,8 @@ export const offscreenAssistantBodySchema = z.object({
     .optional(),
   taskAim: brainTaskAimSchema.nullable().optional(),
   taskLimits: brainTaskLimitsSchema.nullable().optional(),
+  latestUserRequirements: z.record(z.string(), z.unknown()).nullable().optional(),
+  latestUserProfile: z.record(z.string(), z.unknown()).nullable().optional(),
   pendingOnlineSync: z
     .object({
       online: z.boolean(),

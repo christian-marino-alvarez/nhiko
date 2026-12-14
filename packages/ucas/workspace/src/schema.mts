@@ -26,6 +26,7 @@ export const workspaceEnginesStatusSchema = z.object({
   cacheModelNames: z.array(z.string()).default([]),
   sessionKeysCount: z.number().int().nonnegative().default(0),
   sessionBytes: z.number().int().nonnegative().default(0),
+  logsCount: z.number().int().nonnegative().default(0),
   inspectedAt: z.number().default(0),
 });
 
@@ -107,7 +108,14 @@ export const workspaceBookmarksActionSchema = z.object({
 });
 
 export const workspaceUtilityActionSchema = z.object({
-  type: z.enum(['copy-text', 'download-json', 'inspect-engines', 'replace-hash']),
+  type: z.enum([
+    'copy-text',
+    'download-json',
+    'inspect-engines',
+    'replace-hash',
+    'download-logs',
+    'clear-logs',
+  ]),
   text: z.string().optional(),
   filename: z.string().optional(),
   rawJson: z.string().optional(),

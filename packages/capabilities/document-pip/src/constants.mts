@@ -94,6 +94,7 @@ export const PIP_REQUIREMENTS_LABELS_BY_LANGUAGE: Record<
     readonly confirmActionVoiceLabel: string;
     readonly confirmActionApproveLabel: string;
     readonly confirmActionRejectLabel: string;
+    readonly rememberForSiteLabel: string;
     readonly hybridOnDeviceLabel: string;
     readonly hybridCloudLabel: string;
     readonly operation: Record<string, string>;
@@ -145,6 +146,7 @@ export const PIP_REQUIREMENTS_LABELS_BY_LANGUAGE: Record<
     confirmActionVoiceLabel: 'O di exactamente:',
     confirmActionApproveLabel: 'Confirmar',
     confirmActionRejectLabel: 'Cancelar',
+    rememberForSiteLabel: 'Recordar en este sitio',
     hybridOnDeviceLabel: 'Local',
     hybridCloudLabel: 'Cloud',
     operation: {
@@ -212,6 +214,7 @@ export const PIP_REQUIREMENTS_LABELS_BY_LANGUAGE: Record<
     confirmActionVoiceLabel: 'Or say exactly:',
     confirmActionApproveLabel: 'Confirm',
     confirmActionRejectLabel: 'Cancel',
+    rememberForSiteLabel: 'Remember for this site',
     hybridOnDeviceLabel: 'On-Device',
     hybridCloudLabel: 'Cloud',
     operation: {
@@ -279,6 +282,7 @@ export const PIP_REQUIREMENTS_LABELS_BY_LANGUAGE: Record<
     confirmActionVoiceLabel: 'Oder sag genau:',
     confirmActionApproveLabel: 'Bestätigen',
     confirmActionRejectLabel: 'Abbrechen',
+    rememberForSiteLabel: 'Für diese Website merken',
     hybridOnDeviceLabel: 'Lokal',
     hybridCloudLabel: 'Cloud',
     operation: {
@@ -346,6 +350,7 @@ export const PIP_REQUIREMENTS_LABELS_BY_LANGUAGE: Record<
     confirmActionVoiceLabel: 'Ou dites exactement :',
     confirmActionApproveLabel: 'Confirmer',
     confirmActionRejectLabel: 'Annuler',
+    rememberForSiteLabel: 'Mémoriser pour ce site',
     hybridOnDeviceLabel: 'Local',
     hybridCloudLabel: 'Cloud',
     operation: {
@@ -413,6 +418,7 @@ export const PIP_REQUIREMENTS_LABELS_BY_LANGUAGE: Record<
     confirmActionVoiceLabel: 'または正確に言ってください:',
     confirmActionApproveLabel: '確認',
     confirmActionRejectLabel: 'キャンセル',
+    rememberForSiteLabel: 'このサイトで記憶する',
     hybridOnDeviceLabel: 'ローカル',
     hybridCloudLabel: 'クラウド',
     operation: {
@@ -906,6 +912,17 @@ export const PIP_STYLES = `
         letter-spacing: 0.04em;
         color: #9a6b24;
       }
+      #confirm-action-origin {
+        font-size: 10.5px;
+        line-height: 1.25;
+        color: rgba(20, 33, 61, 0.6);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      #confirm-action-origin[hidden] {
+        display: none;
+      }
       #confirm-action-title {
         font-size: 13px;
         font-weight: 700;
@@ -946,6 +963,38 @@ export const PIP_STYLES = `
         min-width: 0;
         overflow: hidden;
         text-overflow: ellipsis;
+      }
+      .confirm-banner-footer {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        min-width: 0;
+      }
+      #confirm-action-remember-wrap {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 11px;
+        line-height: 1.25;
+        color: rgba(20, 33, 61, 0.86);
+        cursor: pointer;
+        user-select: none;
+        min-width: 0;
+      }
+      #confirm-action-remember-wrap[hidden] {
+        display: none;
+      }
+      #confirm-action-remember {
+        width: 14px;
+        height: 14px;
+        margin: 0;
+        flex-shrink: 0;
+        accent-color: #14213d;
+        cursor: pointer;
+      }
+      #confirm-action-remember-label {
+        min-width: 0;
+        word-break: break-word;
       }
       .confirm-banner-actions {
         display: flex;
@@ -1120,13 +1169,14 @@ export const PIP_STYLES = `
       body[data-compact="true"][data-confirming="true"] .compact-conversation-line,
       body[data-compact="true"][data-confirming="true"] .compact-prompt-banner,
       body[data-compact="true"][data-confirming="true"] .confirm-action-heading,
+      body[data-compact="true"][data-confirming="true"] #confirm-action-origin,
       body[data-compact="true"][data-confirming="true"] .confirm-action-summary {
         display: none;
       }
       body[data-compact="true"][data-confirming="true"] .confirm-banner {
-        margin: 4px 8px;
-        padding: 5px 8px;
-        gap: 4px;
+        margin: 3px 8px;
+        padding: 4px 8px;
+        gap: 3px;
         border-radius: 10px;
       }
       body[data-compact="true"][data-confirming="true"] #confirm-action-title {
@@ -1146,11 +1196,35 @@ export const PIP_STYLES = `
       body[data-compact="true"][data-confirming="true"] .confirm-action-voice-command {
         white-space: nowrap;
       }
-      body[data-compact="true"][data-confirming="true"] .confirm-banner-actions {
+      body[data-compact="true"][data-confirming="true"] .confirm-banner-footer {
+        flex-direction: row;
+        align-items: center;
+        justify-content: space-between;
         gap: 6px;
       }
+      body[data-compact="true"][data-confirming="true"] #confirm-action-remember-wrap {
+        flex: 1;
+        min-width: 0;
+        gap: 4px;
+        font-size: 10px;
+        line-height: 1.2;
+      }
+      body[data-compact="true"][data-confirming="true"] #confirm-action-remember {
+        width: 12px;
+        height: 12px;
+      }
+      body[data-compact="true"][data-confirming="true"] #confirm-action-remember-label {
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      body[data-compact="true"][data-confirming="true"] .confirm-banner-actions {
+        flex-shrink: 0;
+        margin-left: auto;
+        gap: 5px;
+      }
       body[data-compact="true"][data-confirming="true"] .confirm-btn {
-        padding: 3px 10px;
+        padding: 3px 9px;
         font-size: 10.5px;
         line-height: 1.2;
       }

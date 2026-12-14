@@ -26,7 +26,9 @@ export const prefrontalInitialPromptMessageSchema = z.object({
 export const prefrontalSetupResponseSchema = z.object({
   speech: z
     .string()
-    .describe('Natural, colloquial, warm spoken reply in active language using strict first-person singular without markdown or symbols.'),
+    .describe(
+      'Clear, polite, natural spoken reply in active language using strict first-person singular without markdown, symbols, or trailing verbal fillers.',
+    ),
 });
 
 export const prefrontalTaskAimSchema = z.object({
@@ -47,20 +49,16 @@ export const prefrontalAimUpdatedResultSchema = z.object({
 });
 
 export const prefrontalTurnResponseSchema = z.object({
-  brain: z
-    .boolean()
-    .describe(
-      'Set true ONLY when user requests a concrete browser action, navigation, search, page inspection, or saving/updating real-estate criteria; false for pure chitchat or general advice.',
-    ),
-  speech: z
-    .string()
-    .describe('Natural, colloquial, warm 1 to 2 sentence spoken reply in active language using strict first-person singular without markdown or symbols.'),
   brainAim: z
     .string()
     .nullable()
-    .optional()
     .describe(
-      'Self-contained task objective and relevant context for the page/tool analyzer in session language whenever starting or updating a task; omit to keep current activeTaskAim; set null when the task is resolved or dropped.',
+      'Self-contained task objective in active session language whenever ANY browser, search, page inspection, Workspace/app opening, or criteria/profile persistence action is needed (including confirming or accepting an offer to resume a search or return to a tab); set null ONLY when pure chitchat, advice, or questions require zero action.',
+    ),
+  speech: z
+    .string()
+    .describe(
+      'Clear, polite, natural 1 to 2 sentence spoken reply in active language using strict first-person singular without markdown, symbols, or trailing verbal fillers; MUST strictly match brainAim and never claim or promise executing any unrequested action when brainAim is null.',
     ),
   pipMode: z
     .enum(['compact', 'expand'])
@@ -140,7 +138,7 @@ export const prefrontalSpeechEventPayloadSchema = z.object({
 });
 
 export const prefrontalRequirementsSyncedPayloadSchema = z.object({
-  requirements: z.record(z.string(), z.unknown()).optional(),
+  requirements: z.record(z.string(), z.unknown()).nullable().optional(),
   userName: z.string().optional(),
 });
 
@@ -219,7 +217,14 @@ export const prefrontalConfirmationRequiredSchema = z.object({
   confirmationId: z.string().min(1),
   title: z.string().min(1),
   summary: z.string(),
+  summaries: z.array(z.string()).optional(),
+  category: z
+    .enum(['site_access', 'page_interaction', 'filters', 'form_fill', 'form_submit'])
+    .optional(),
+  origin: z.string().optional(),
+  rememberable: z.boolean().optional(),
   voiceCommand: z.string().min(1),
+  rememberVoiceCommand: z.string().optional(),
   expiresAt: z.number(),
   timestamp: z.number(),
 });
@@ -237,6 +242,7 @@ export const prefrontalConfirmationDecisionSchema = z.object({
   confirmationId: z.string().min(1),
   approved: z.boolean(),
   source: z.enum(['voice', 'pip']),
+  rememberForSite: z.boolean().optional(),
   timestamp: z.number(),
 });
 
@@ -275,6 +281,7 @@ export const prefrontalBodySchema = z.object({
   pendingPriorSpokenText: z.string().optional(),
   thoughtPriorSpokenText: z.string().optional(),
   lastAssistantSpeech: z.string().optional(),
+  lastAssistantSpeechAt: z.number().nullable().optional(),
   lastAssistantQuestion: z.string().optional(),
   lastSessionAt: z.number().nullable().optional(),
   lastActionProgressAt: z.number().nonnegative().optional(),
@@ -286,6 +293,7 @@ export const prefrontalBodySchema = z.object({
       prompt: z.string(),
       priorSpoken: z.string().optional(),
       emitFields: z.boolean().optional(),
+      historyContent: z.string().optional(),
     })
     .nullable()
     .optional(),
@@ -314,6 +322,7 @@ export const prefrontalBodySchema = z.object({
       prompt: z.string(),
       priorSpoken: z.string().optional(),
       emitFields: z.boolean().optional(),
+      historyContent: z.string().optional(),
       timestamp: z.number(),
     })
     .nullable()

@@ -16,11 +16,7 @@ export type PiperVitsWorkerRequest =
       readonly voiceId: string;
       readonly sentenceBlocks: ReadonlyArray<ReadonlyArray<number>>;
       readonly sampleRate: number;
-      readonly shortThreshold: number;
-      readonly bosToken: number;
-      readonly spaceToken: number;
       readonly scales: readonly [number, number, number];
-      readonly shortScales: readonly [number, number, number];
       readonly speakerId?: number;
       readonly isMultiSpeaker: boolean;
       readonly applyPostProcess: boolean;
@@ -109,7 +105,7 @@ export function applyEdgeMicroFade(pcm: Float32Array, sampleRate: number): void 
       pcm[i] *= gain;
     }
 
-    const releaseDurationSec = 0.032;
+    const releaseDurationSec = 0.008;
     const releaseSamples = Math.min(
       Math.floor(sampleRate * releaseDurationSec),
       Math.floor(pcm.length / 3),

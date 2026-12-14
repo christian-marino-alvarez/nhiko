@@ -142,24 +142,14 @@ async function runSynthesizeRequest(
       return;
     }
 
-    const isShortStandalone = req.applyPostProcess && rawSentenceIds.length < req.shortThreshold;
-    const sentenceIds =
-      isShortStandalone &&
-      rawSentenceIds[0] === req.bosToken &&
-      rawSentenceIds[1] === 0 &&
-      rawSentenceIds[2] !== req.spaceToken
-        ? [req.bosToken, 0, req.spaceToken, 0, ...rawSentenceIds.slice(2)]
-        : rawSentenceIds;
-    const effectiveScales = isShortStandalone ? req.shortScales : req.scales;
-
     const feeds: Record<string, ort.Tensor> = {
       input: new ort.Tensor(
         'int64',
-        new BigInt64Array(sentenceIds.map((id) => BigInt(id))),
-        [1, sentenceIds.length],
+        new BigInt64Array(rawSentenceIds.map((id) => BigInt(id))),
+        [1, rawSentenceIds.length],
       ),
-      input_lengths: new ort.Tensor('int64', new BigInt64Array([BigInt(sentenceIds.length)]), [1]),
-      scales: new ort.Tensor('float32', new Float32Array(effectiveScales), [3]),
+      input_lengths: new ort.Tensor('int64', new BigInt64Array([BigInt(rawSentenceIds.length)]), [1]),
+      scales: new ort.Tensor('float32', new Float32Array(req.scales), [3]),
     };
 
     if (req.isMultiSpeaker && req.speakerId !== undefined && req.speakerId !== null) {

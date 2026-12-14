@@ -413,6 +413,9 @@ export class OffscreenVoiceUca extends Uca<VoiceBody> {
   private buildClearedPendingSlotsPatch(): Partial<VoiceBody> {
     return {
       pendingSpeakingPayload: null,
+      lastSpoken: null,
+      lastStopped: null,
+      lastDriverError: null,
     };
   }
 
@@ -453,19 +456,15 @@ export class OffscreenVoiceUca extends Uca<VoiceBody> {
   }
 
   /** Emite voice.spoken tras restablecer speaking: false para habilitar el siguiente voice.speaking. */
-  @onDispositionChanged<VoiceSpokenPayload | undefined>('lastSpoken')
-  private onSpokenRecorded(spoken: VoiceSpokenPayload | undefined): void {
-    if (spoken) {
-      this.pulse(SignalType.SPOKEN, spoken);
-    }
+  @onDispositionPresent<VoiceSpokenPayload>('lastSpoken')
+  private onSpokenRecorded(spoken: VoiceSpokenPayload): void {
+    this.pulse(SignalType.SPOKEN, spoken);
   }
 
   /** Emite voice.stopped tras restablecer speaking: false. */
-  @onDispositionChanged<VoiceStoppedPayload | undefined>('lastStopped')
-  private onStoppedRecorded(stopped: VoiceStoppedPayload | undefined): void {
-    if (stopped) {
-      this.pulse(SignalType.STOPPED, stopped);
-    }
+  @onDispositionPresent<VoiceStoppedPayload>('lastStopped')
+  private onStoppedRecorded(stopped: VoiceStoppedPayload): void {
+    this.pulse(SignalType.STOPPED, stopped);
   }
 
   /** Al activarse el respaldo se configura Web Speech, que responderá con voice.setup-completed. */
@@ -476,13 +475,10 @@ export class OffscreenVoiceUca extends Uca<VoiceBody> {
   }
 
   /** Notifica a Assistant el fallo del driver para que no quede esperando voice.spoken. */
-  @onDispositionChanged('lastDriverError')
-  private onDriverErrorRecorded(): void {
-    const lastError = this.body?.lastDriverError;
-    if (lastError) {
-      const response: VoiceErrorPayload = { error: lastError.error, code: lastError.code };
-      this.pulse(SignalType.ERROR, response);
-    }
+  @onDispositionPresent<NonNullable<VoiceBody['lastDriverError']>>('lastDriverError')
+  private onDriverErrorRecorded(lastError: NonNullable<VoiceBody['lastDriverError']>): void {
+    const response: VoiceErrorPayload = { error: lastError.error, code: lastError.code };
+    this.pulse(SignalType.ERROR, response);
   }
 }
 

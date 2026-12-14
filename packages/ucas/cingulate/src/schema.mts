@@ -10,6 +10,13 @@ import {
   llmInferPayloadSchema,
 } from '@nhiko/uca-llm/schema';
 import {
+  streamPipelineConfigurePayloadSchema,
+  streamPipelineControlPayloadSchema,
+  streamPipelineFailPayloadSchema,
+  streamPipelineTransformedPayloadSchema,
+  streamPipelineWrittenPayloadSchema,
+} from '@nhiko/capability-stream-pipeline/schema';
+import {
   CINGULATE_AUDIT_SEVERITIES,
   CINGULATE_EVAL_EVENTS,
   CINGULATE_EVAL_PHASES,
@@ -55,12 +62,38 @@ export const cingulateEvaluatePayloadSchema = z.object({
   toolSummary: z.string().optional(),
   errorMessage: z.string().optional(),
   hostname: z.string().optional(),
+  pageUrl: z.string().optional(),
+  pageTitle: z.string().optional(),
   recalledMemoryIds: z.array(z.string()).optional(),
   aim: z.string().optional(),
   goalStatus: z.string().optional(),
   attempts: z.number().int().positive().optional(),
   maxAttempts: z.number().int().positive().optional(),
   rootActionHash: z.string().optional(),
+});
+
+export const cingulateSetGatePayloadSchema = z.object({
+  open: z.boolean(),
+  timestamp: z.number().optional(),
+});
+
+export const cingulateWriteAckPayloadSchema = z.object({
+  requestId: z.string().min(1),
+  ok: z.boolean(),
+  createdIds: z.array(z.string()).optional(),
+  updatedIds: z.array(z.string()).optional(),
+  timestamp: z.number().optional(),
+});
+
+export const cingulateQueuedEpisodeSchema = z.object({
+  payload: cingulateEvaluatePayloadSchema,
+  capturedTraceLines: z.array(z.string()).optional(),
+  capturedTraceAim: z.string().nullable().optional(),
+});
+
+export const cingulateKnownMemoryEntrySchema = z.object({
+  id: z.string(),
+  isTier1: z.boolean(),
 });
 
 export const cingulateCancelPayloadSchema = z.object({
@@ -100,10 +133,17 @@ export const cingulateReadyResultSchema = z.object({
 });
 
 export const cingulateFeedbackResultSchema = z.object({
+  requestId: z.string().optional(),
   sessionId: z.string().optional(),
   event: cingulateEvalEventSchema,
   source: z.enum(['cloud', 'nano', 'deterministic']),
   items: z.array(memoryFeedbackItemSchema),
+  timestamp: z.number(),
+});
+
+export const cingulateEvaluatedResultSchema = z.object({
+  event: cingulateEvalEventSchema,
+  consolidatedCount: z.number().int().nonnegative(),
   timestamp: z.number(),
 });
 
@@ -121,16 +161,29 @@ export const cingulateBodySchema = z.object({
   isEvaluating: z.boolean(),
   evalPhase: cingulateEvalPhaseSchema,
   lastEvaluateAt: z.number().nonnegative(),
+  activePipelineId: z.string().nullable(),
+  activeWritePipelineId: z.string().nullable(),
+  activeWriteEvent: cingulateEvalEventSchema.nullable(),
+  activeWriteItemCount: z.number().int().nonnegative(),
+  activeWriteBatchTopics: z.array(z.string()),
+  knownMemoryEntries: z.array(cingulateKnownMemoryEntrySchema),
   activeEvalEvent: cingulateEvaluatePayloadSchema.nullable(),
   activeTraceRootHash: z.string().nullable(),
   activeTraceAim: z.string().nullable(),
   traceDigestLines: z.array(z.string()),
+  activeEvalTraceLines: z.array(z.string()),
+  activeEvalTraceAim: z.string().nullable(),
   activeAuditDiagnosis: cingulateAuditOutputSchema.nullable(),
-  pendingEvalPayload: cingulateEvaluatePayloadSchema.nullable(),
-  pendingLlmCreateSessionPayload: llmCreateSessionPayloadSchema.nullable(),
-  pendingInferPayload: llmInferPayloadSchema.nullable(),
+  pendingPipelineConfigurePayload: streamPipelineConfigurePayloadSchema.nullable(),
+  pendingPipelineResetPayload: streamPipelineControlPayloadSchema.nullable(),
   pendingCancelPayload: cingulateCancelPayloadSchema.nullable(),
+  pendingLlmCreateSessionPayload: llmCreateSessionPayloadSchema.nullable(),
+  pendingPipelineFailPayload: streamPipelineFailPayloadSchema.nullable(),
+  pendingPipelineTransformedPayload: streamPipelineTransformedPayloadSchema.nullable(),
+  pendingPipelineWrittenPayload: streamPipelineWrittenPayloadSchema.nullable(),
+  pendingInferPayload: llmInferPayloadSchema.nullable(),
   lastReady: cingulateReadyResultSchema.nullable(),
   lastFeedback: cingulateFeedbackResultSchema.nullable(),
+  lastEvaluated: cingulateEvaluatedResultSchema.nullable(),
   lastError: cingulateErrorSchema.nullable(),
 });

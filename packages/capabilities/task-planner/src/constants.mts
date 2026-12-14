@@ -37,6 +37,7 @@ export const DEFAULT_TASK_PLANNER_BODY = {
   goal: null as string | null,
   phase: 'idle' as 'idle' | 'executing' | 'awaiting_confirmation' | 'completed',
   streamOpen: false as boolean,
+  approvedConfirmationGroups: [] as string[],
   activeConfirmation: null as {
     taskId: string;
     confirmationId: string;
@@ -51,11 +52,14 @@ export const DEFAULT_TASK_PLANNER_BODY = {
       persistOnCancel?: boolean;
       delayMs?: number;
       requiresConfirmation?: boolean;
+      confirmationGroup?: string;
       confirmationTitle?: string;
       confirmationSummary?: string;
     }>;
     title: string;
     summary: string;
+    summaries?: string[];
+    confirmationGroup?: string;
     expiresAt: number;
     timestamp: number;
   } | null,
@@ -115,6 +119,7 @@ export const DEFAULT_TASK_PLANNER_BODY = {
       persistOnCancel?: boolean;
       delayMs?: number;
       requiresConfirmation?: boolean;
+      confirmationGroup?: string;
       confirmationTitle?: string;
       confirmationSummary?: string;
     }>;
@@ -163,11 +168,14 @@ export const DEFAULT_TASK_PLANNER_BODY = {
       persistOnCancel?: boolean;
       delayMs?: number;
       requiresConfirmation?: boolean;
+      confirmationGroup?: string;
       confirmationTitle?: string;
       confirmationSummary?: string;
     }>;
     title: string;
     summary: string;
+    summaries?: string[];
+    confirmationGroup?: string;
     expiresAt: number;
     timestamp: number;
   } | null,

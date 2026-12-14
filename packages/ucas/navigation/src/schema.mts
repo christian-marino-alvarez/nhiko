@@ -277,6 +277,14 @@ export const offscreenNavigationBodySchema = z.object({
   hydrated: z.boolean().optional(),
   session: navigationSessionDataSchema.nullable().optional(),
   activeExecute: navigationExecutePayloadSchema.nullable().optional(),
+  activeGoBackFallback: z
+    .object({
+      previousUrl: z.string(),
+      tabId: z.number().int().positive().nullable().optional(),
+      requestId: z.string().optional(),
+    })
+    .nullable()
+    .optional(),
   pendingExecuteQueue: z.array(navigationExecutePayloadSchema).optional(),
   pendingEngineCall: navigationCallPayloadSchema.nullable().optional(),
   pendingCommunicationRead: navigationCommunicationReadSchema.nullable().optional(),

@@ -221,6 +221,7 @@ export class ExploreUca extends Uca<ExploreBody> {
       {
         signal: SignalType.EVENT,
         type: DataType.EVENT,
+        schema: documentPipEventResultSchema,
         description: 'Notificar eventos de interacción en exploración',
       },
     ],

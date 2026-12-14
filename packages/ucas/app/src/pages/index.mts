@@ -106,6 +106,21 @@ const PAGE_DATA_TYPE = {
   EVENT: 'uca::event',
 } as const;
 
+type BrainConfirmationCategory =
+  | 'site_access'
+  | 'page_interaction'
+  | 'filters'
+  | 'form_fill'
+  | 'form_submit';
+
+const VALID_CONFIRMATION_CATEGORIES: ReadonlySet<string> = new Set<BrainConfirmationCategory>([
+  'site_access',
+  'page_interaction',
+  'filters',
+  'form_fill',
+  'form_submit',
+]);
+
 export class PageAppUca extends Uca<PageBody> {
   static readonly __ID__ = 'NhikoPage';
   static readonly AIM =
@@ -963,6 +978,7 @@ export class PageAppUca extends Uca<PageBody> {
           taskId?: string;
           confirmationId?: string;
           approved?: boolean;
+          rememberForSite?: boolean;
         }
       | undefined;
     const now = Date.now();
@@ -1004,6 +1020,7 @@ export class PageAppUca extends Uca<PageBody> {
               taskId: payload.taskId,
               confirmationId: payload.confirmationId,
               approved: Boolean(payload.approved),
+              rememberForSite: Boolean(payload.rememberForSite),
               source: 'pip',
               timestamp: now,
             },
@@ -1669,12 +1686,67 @@ export class PageAppUca extends Uca<PageBody> {
     return html;
   }
 
+  private buildPendingConfirmationPayload(
+    taskId: string,
+    confirmationId: string,
+    title: string,
+    voiceCommand: string,
+    data: {
+      summary?: string;
+      summaries?: string[];
+      category?: BrainConfirmationCategory;
+      origin?: string;
+      rememberable?: boolean;
+      rememberVoiceCommand?: string;
+      expiresAt?: number;
+    },
+  ) {
+    const summaries = Array.isArray(data.summaries)
+      ? data.summaries.filter((item): item is string => typeof item === 'string')
+      : undefined;
+    const isValidCategory =
+      typeof data.category === 'string' && VALID_CONFIRMATION_CATEGORIES.has(data.category);
+    const category = isValidCategory
+      ? (data.category as BrainConfirmationCategory)
+      : undefined;
+    const origin =
+      typeof data.origin === 'string' && data.origin.trim().length > 0
+        ? data.origin.trim()
+        : undefined;
+    const rememberable =
+      typeof data.rememberable === 'boolean' ? data.rememberable : undefined;
+    const rememberVoiceCommand =
+      typeof data.rememberVoiceCommand === 'string' &&
+      data.rememberVoiceCommand.trim().length > 0
+        ? data.rememberVoiceCommand.trim()
+        : undefined;
+    const expiresAt = typeof data.expiresAt === 'number' ? data.expiresAt : undefined;
+    return {
+      taskId,
+      confirmationId,
+      title,
+      summary: data.summary ?? '',
+      voiceCommand,
+      ...(summaries !== undefined ? { summaries } : {}),
+      ...(category !== undefined ? { category } : {}),
+      ...(origin !== undefined ? { origin } : {}),
+      ...(rememberable !== undefined ? { rememberable } : {}),
+      ...(rememberVoiceCommand !== undefined ? { rememberVoiceCommand } : {}),
+      ...(expiresAt !== undefined ? { expiresAt } : {}),
+    };
+  }
+
   private buildBrainConfirmationPatch(data?: {
     cleared?: boolean;
     taskId?: string;
     confirmationId?: string;
     title?: string;
     summary?: string;
+    summaries?: string[];
+    category?: BrainConfirmationCategory;
+    origin?: string;
+    rememberable?: boolean;
+    rememberVoiceCommand?: string;
     voiceCommand?: string;
     expiresAt?: number;
   }): Partial<PageBody> | null {
@@ -1693,15 +1765,14 @@ export class PageAppUca extends Uca<PageBody> {
       patch = {
         pendingExploreUpdate: { pendingConfirmation: null },
       };
-    } else if (isValidPending) {
-      const pendingConfirmation = {
+    } else if (isValidPending && data) {
+      const pendingConfirmation = this.buildPendingConfirmationPayload(
         taskId,
         confirmationId,
         title,
-        summary: data?.summary ?? '',
         voiceCommand,
-        ...(typeof data?.expiresAt === 'number' ? { expiresAt: data.expiresAt } : {}),
-      };
+        data,
+      );
       patch = {
         pendingExploreUpdate: {
           pendingConfirmation,
@@ -1760,6 +1831,11 @@ export class PageAppUca extends Uca<PageBody> {
     confirmationId?: string;
     title?: string;
     summary?: string;
+    summaries?: string[];
+    category?: BrainConfirmationCategory;
+    origin?: string;
+    rememberable?: boolean;
+    rememberVoiceCommand?: string;
     voiceCommand?: string;
     expiresAt?: number;
   }>('brain.confirmation-required')
@@ -1770,6 +1846,11 @@ export class PageAppUca extends Uca<PageBody> {
       confirmationId?: string;
       title?: string;
       summary?: string;
+      summaries?: string[];
+      category?: BrainConfirmationCategory;
+      origin?: string;
+      rememberable?: boolean;
+      rememberVoiceCommand?: string;
       voiceCommand?: string;
       expiresAt?: number;
     }>,
@@ -2025,6 +2106,7 @@ export class PageAppUca extends Uca<PageBody> {
     taskId: string;
     confirmationId: string;
     approved: boolean;
+    rememberForSite?: boolean;
     source: 'voice' | 'pip';
     timestamp: number;
   }>('pendingConfirmationResponse')
@@ -2032,6 +2114,7 @@ export class PageAppUca extends Uca<PageBody> {
     taskId: string;
     confirmationId: string;
     approved: boolean;
+    rememberForSite?: boolean;
     source: 'voice' | 'pip';
     timestamp: number;
   }): void {

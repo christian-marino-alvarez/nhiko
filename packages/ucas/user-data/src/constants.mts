@@ -28,6 +28,15 @@ export const USER_DATA_ALLOWED_COLLECTIONS = [
 
 export const USER_DATA_INTERNAL_SCHEMA_FIELDS = ['confirmed'] as const;
 
+export const USER_DATA_SAVE_CONTROL_KEYS = [
+  'collection',
+  'id',
+  'data',
+  'dataJson',
+  'merge',
+  'callId',
+] as const;
+
 export const USER_DATA_DEFAULT_QUERY_LIMIT = 20;
 
 export const USER_DATA_MAX_COLLECTION_ITEMS = 500;

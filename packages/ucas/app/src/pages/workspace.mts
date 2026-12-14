@@ -592,7 +592,10 @@ export class WorkspaceAppUca extends Uca<WorkspaceAppBody> {
 
   private handleClearPendingError(_signal: Signal): void {
     const cleared = buildClearedWorkspacePendingSlotsPatch();
-    this.updateDisposition(cleared);
+    this.updateDisposition({
+      ...cleared,
+      pendingLogsDownloadRequest: null,
+    });
   }
 
   private handleBookmarksPermission(signal: Signal): void {
@@ -815,7 +818,7 @@ export class WorkspaceAppUca extends Uca<WorkspaceAppBody> {
   private handleUtilityAction(signal: Signal): void {
     const parsed = workspaceUtilityActionSchema.safeParse(signal?.value);
     if (parsed.success) {
-      const patch = buildWorkspaceUtilityActionPatch(parsed.data);
+      const patch = buildWorkspaceUtilityActionPatch(parsed.data, this.body);
       this.updateDisposition(patch);
     }
   }

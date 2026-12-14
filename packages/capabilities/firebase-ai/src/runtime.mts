@@ -496,7 +496,6 @@ export async function executeFirebaseInfer(
   const callerController = new AbortController();
   state.activeAbortControllers.set(requestKey, callerController);
 
-  const requestedMode = resolveInferenceMode(payload.mode, state.config.defaultMode);
   const hasTools = Boolean(payload.tools && payload.tools.length > 0);
   const chosenModel =
     payload.model ?? (hasTools ? state.config.fastModel : state.config.defaultModel);
@@ -582,7 +581,6 @@ export async function executeFirebaseInfer(
     }));
 
     const text = readResponseTextSafe(response);
-    const finishReason = response.candidates?.[0]?.finishReason;
 
     const inferenceSource =
       response.inferenceSource === FirebaseAiInferenceSource.ON_DEVICE
@@ -593,12 +591,6 @@ export async function executeFirebaseInfer(
             ? FirebaseAiInferenceSource.IN_CLOUD
             : undefined;
 
-    const usage = response.usageMetadata;
-    const usageSummary = usage
-      ? `, tokens: ${usage.promptTokenCount ?? 0}in (${usage.cachedContentTokenCount ?? 0} cached) / ${usage.thoughtsTokenCount ?? 0}think / ${usage.candidatesTokenCount ?? 0}out`
-      : '';
-    const sourceBadge =
-      inferenceSource === FirebaseAiInferenceSource.ON_DEVICE ? '⚡ on-device' : '☁️ in-cloud';
     const resolvedHybridSource =
       inferenceSource === FirebaseAiInferenceSource.ON_DEVICE
         ? FirebaseAiInferenceSource.ON_DEVICE
@@ -608,23 +600,16 @@ export async function executeFirebaseInfer(
       publishHybridRuntimeStatus(resolvedHybridSource, chosenModel, chosenMode);
     }
 
-    const visionTag = payload.imageDataUrl
-      ? `, vision: true (${Math.round(payload.imageDataUrl.length / 1024)} KB)`
-      : '';
-    const finishTag =
-      finishReason && finishReason !== 'STOP' ? `, finishReason: ${finishReason}` : '';
-    if (
-      requestedMode === FirebaseAiInferenceMode.PREFER_IN_CLOUD &&
-      inferenceSource === FirebaseAiInferenceSource.ON_DEVICE
-    ) {
-    }
-
+    const durationMs = Math.max(0, Date.now() - startedAt);
+    const vision = Boolean(payload.imageDataUrl);
     const inferred: FirebaseAiInferredResult = {
       text,
       functionCalls,
       ...(inferenceSource ? { inferenceSource } : {}),
       model: chosenModel,
       mode: chosenMode as FirebaseAiInferredResult['mode'],
+      durationMs,
+      vision,
       ...(response.usageMetadata
         ? { usageMetadata: response.usageMetadata as unknown as Record<string, unknown> }
         : {}),
@@ -649,6 +634,10 @@ export async function executeFirebaseStream(
     text: string;
     inferenceSource?: string;
     usageMetadata?: Record<string, unknown>;
+    model: string;
+    mode: FirebaseAiInferredResult['mode'];
+    durationMs: number;
+    vision: boolean;
   }) => void,
   onError?: (error: unknown) => void,
 ): Promise<{
@@ -679,7 +668,6 @@ export async function executeFirebaseStream(
     backend: state.config.backend,
   });
 
-  const requestedMode = resolveInferenceMode(payload.mode, state.config.defaultMode);
   const chosenMode =
     'mode' in modelParams ? modelParams.mode : FirebaseAiInferenceMode.ONLY_IN_CLOUD;
   const chosenModel =
@@ -777,17 +765,6 @@ export async function executeFirebaseStream(
     (meta) => {
       detachCallerAbort?.();
       state.activeAbortControllers.delete(streamId);
-      const usage = meta.usageMetadata as
-        | {
-            promptTokenCount?: number;
-            cachedContentTokenCount?: number;
-            thoughtsTokenCount?: number;
-            candidatesTokenCount?: number;
-          }
-        | undefined;
-      const usageSummary = usage
-        ? `, tokens: ${usage.promptTokenCount ?? 0}in (${usage.cachedContentTokenCount ?? 0} cached) / ${usage.thoughtsTokenCount ?? 0}think / ${usage.candidatesTokenCount ?? 0}out`
-        : '';
       const resolvedStreamSource =
         meta.inferenceSource === FirebaseAiInferenceSource.ON_DEVICE
           ? FirebaseAiInferenceSource.ON_DEVICE
@@ -798,16 +775,18 @@ export async function executeFirebaseStream(
       if (!isStreamCompleteIsolated) {
         publishHybridRuntimeStatus(resolvedStreamSource, chosenModel, chosenMode);
       }
-      const sourceBadge =
-        resolvedStreamSource === FirebaseAiInferenceSource.ON_DEVICE
-          ? '⚡ on-device'
-          : '☁️ in-cloud';
-      if (
-        requestedMode === FirebaseAiInferenceMode.PREFER_IN_CLOUD &&
-        resolvedStreamSource === FirebaseAiInferenceSource.ON_DEVICE
-      ) {
-      }
-      onComplete?.(meta);
+      const durationMs = Math.max(0, Date.now() - startedAt);
+      const vision = Boolean(payload.imageDataUrl);
+      const completedMeta = {
+        text: meta.text,
+        inferenceSource: meta.inferenceSource,
+        usageMetadata: meta.usageMetadata,
+        model: chosenModel,
+        mode: chosenMode as FirebaseAiInferredResult['mode'],
+        durationMs,
+        vision,
+      };
+      onComplete?.(completedMeta);
     },
     (error) => {
       detachCallerAbort?.();

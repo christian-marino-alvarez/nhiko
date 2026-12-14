@@ -15,6 +15,9 @@ export const HIPPOCAMPUS_MAX_DIRECTIVES = 5;
 export const HIPPOCAMPUS_MAX_NANO_INPUT_CHARS = 1800;
 export const HIPPOCAMPUS_RECALL_MAX_TOKENS = MEMORY_MAX_TOKENS_DEFAULT;
 export const HIPPOCAMPUS_TIER1_DOMAINS = MEMORY_TIER1_DOMAINS;
+export const HIPPOCAMPUS_STREAM_MAX_BUFFERED = 32;
+export const HIPPOCAMPUS_TRANSFORM_TIMEOUT_MS = 20_000;
+export const HIPPOCAMPUS_WRITE_TIMEOUT_MS = 10_000;
 
 export const HIPPOCAMPUS_SYNTHESIZER_SYSTEM_PROMPT = `You synthesize a concise adaptive persona overlay from Tier-1 identity, preference, and constraint memories.
 Rules:
@@ -77,18 +80,20 @@ export const DEFAULT_HIPPOCAMPUS_BODY = {
   embeddingsBackend: 'lexical',
   llmAvailable: false,
   isSynthesizing: false,
-  pendingTier1Refresh: false,
   lastTier1Fingerprint: '',
+  activePipelineOp: null,
   pendingPreparePayload: null,
-  pendingEmbedRequests: [],
-  pendingRecallRequests: [],
+  pendingPipelineConfigurePayload: null,
+  pendingPipelineEnqueuePayload: null,
+  pendingPipelineTransformedPayload: null,
+  pendingPipelineWrittenPayload: null,
+  pendingPipelineFailPayload: null,
   pendingUpsertPayload: null,
   pendingFeedbackPayload: null,
   pendingRecallDispatchPayload: null,
   pendingEmbedPayload: null,
   pendingLlmCreateSessionPayload: null,
   pendingSynthInferPayload: null,
-  pendingConsolidationQueue: [],
   lastTier1Hits: [],
   lastReady: null,
   lastRecalled: null,

@@ -5,7 +5,14 @@ import {
   INTERACTION_PAGE_VIEWPORT_MEDIA_SELECTOR,
   INTERACTION_PAGE_VIEWPORT_OVERLAY_SELECTOR,
 } from '../src/constants.mts';
-import { pageEventSchema } from '../src/schema.mts';
+import {
+  clickAtPayloadSchema,
+  dragDropPayloadSchema,
+  fillAtPayloadSchema,
+  pageEventSchema,
+  pressKeyPayloadSchema,
+  scrollPayloadSchema,
+} from '../src/schema.mts';
 import { buildPageViewportMap, installPageEventObserver } from '../src/shards/index.mts';
 import type { RawShardPageEvent } from '../src/types.mts';
 
@@ -593,7 +600,7 @@ test('buildPageViewportMap bounds visible textExcerpt, skips hidden/offscreen/sc
   }
 });
 
-test('buildPageViewportMap returns null on empty/canvas-only viewports and emitPageEvent attaches viewportMap only on allowed event types', () => {
+test('buildPageViewportMap returns null on empty/canvas-only viewports and emitPageEvent deduplicates pageControls from viewportMap while scoping allowed event types', () => {
   const env = installDomEnv({ vw: 1000, vh: 800 });
   try {
     const canvas = new MockDomElement('canvas', { rect: makeRect(0, 0, 800, 600) });
@@ -604,21 +611,48 @@ test('buildPageViewportMap returns null on empty/canvas-only viewports and emitP
     // 0 controls + textExcerpt.length (10) < 40 -> returns null to trigger capture_visible fallback
     assert.equal(buildPageViewportMap(), null);
 
-    // Now add a real visible control and verify event-type scoping via installPageEventObserver
+    // Adding a button indexed in pageControls keeps viewportMap non-null even when controls=[]
     const btn = new MockDomElement('button', {
       text: 'Open details',
       rect: makeRect(100, 100, 140, 40),
     });
     env.body.append(btn);
+    const nonNullExcludedMap = buildPageViewportMap(new Set([btn]));
+    assert.ok(nonNullExcludedMap);
+    assert.deepEqual(nonNullExcludedMap.controls, []);
+    assert.equal(nonNullExcludedMap.hasMedia, true);
+
+    // Add a visible non-filter <a href="/details"> link (excluded from pageControls, kept in viewportMap)
+    const detailsLink = new MockDomElement('a', {
+      attrs: { href: '/details' },
+      text: 'View details',
+      rect: makeRect(300, 100, 140, 40), // center (370, 120) -> x=370, y=150
+    });
+    env.body.append(detailsLink);
 
     installPageEventObserver();
 
-    // readyState === 'complete' emits DOMContentLoaded + load (both carry viewportMap)
+    // readyState === 'complete' emits DOMContentLoaded + load (both carry viewportMap & pageControls)
     const dclEvent = env.emitted.find((ev) => ev.eventType === 'DOMContentLoaded');
     const loadEvent = env.emitted.find((ev) => ev.eventType === 'load');
     assert.ok(dclEvent?.viewportMap);
     assert.ok(loadEvent?.viewportMap);
-    assert.equal(loadEvent.viewportMap.controls[0]?.text, 'Open details');
+    assert.ok(loadEvent?.pageControls);
+    assert.equal(
+      loadEvent.pageControls.controls.some((c) => c.label === 'Open details'),
+      true,
+    );
+    assert.equal(
+      loadEvent.pageControls.controls.some((c) => c.label === 'View details'),
+      false,
+    );
+    assert.equal(
+      loadEvent.viewportMap.controls.some((c) => c.text === 'Open details'),
+      false,
+    );
+    assert.deepEqual(loadEvent.viewportMap.controls, [
+      { tag: 'a', text: 'View details', x: 370, y: 150 },
+    ]);
 
     // click and storage MUST NOT carry viewportMap
     env.dispatchDoc('click', btn);
@@ -630,10 +664,15 @@ test('buildPageViewportMap returns null on empty/canvas-only viewports and emitP
     assert.equal(clickEvent.viewportMap, undefined);
     assert.equal(storageEvent.viewportMap, undefined);
 
-    // focus MUST carry viewportMap
+    // focus carries viewportMap (when pageControls is deduplicated, viewportMap includes button too)
     env.dispatchWin('focus');
     const focusEvent = env.emitted.find((ev) => ev.eventType === 'focus');
     assert.ok(focusEvent?.viewportMap);
+    assert.equal(focusEvent.pageControls, undefined);
+    assert.equal(
+      focusEvent.viewportMap.controls.some((c) => c.text === 'Open details'),
+      true,
+    );
 
     // pageEventSchema accepts both events with and without viewportMap
     const parsedWithMap = pageEventSchema.safeParse({ ...loadEvent, tabId: 7 });
@@ -643,4 +682,76 @@ test('buildPageViewportMap returns null on empty/canvas-only viewports and emitP
   } finally {
     env.cleanup();
   }
+});
+
+test('buildPageViewportMap and emitPageEvent preserve modal overlay controls even when indexed in pageControls', () => {
+  const env = installDomEnv({ vw: 1000, vh: 800 });
+  try {
+    const pageBtn = new MockDomElement('button', {
+      text: 'Apply filters',
+      rect: makeRect(40, 40, 140, 40),
+    });
+    const dialog = new MockDomElement('div', {
+      attrs: { role: 'dialog' },
+      rect: makeRect(200, 200, 460, 260),
+    });
+    const acceptBtn = new MockDomElement('button', {
+      text: 'Accept cookies',
+      rect: makeRect(320, 360, 160, 40),
+    });
+    dialog.append(acceptBtn);
+    env.body.append(pageBtn, dialog);
+
+    const directMap = buildPageViewportMap(new Set([pageBtn, acceptBtn]));
+    assert.ok(directMap);
+    assert.equal(directMap.inOverlay, true);
+    assert.equal(directMap.controls.length, 1);
+    assert.equal(directMap.controls[0]?.text, 'Accept cookies');
+
+    installPageEventObserver();
+    const loadEvent = env.emitted.find((ev) => ev.eventType === 'load');
+    assert.ok(loadEvent?.pageControls);
+    assert.ok(loadEvent?.viewportMap);
+    assert.equal(
+      loadEvent.pageControls.controls.some((c) => c.label === 'Apply filters'),
+      true,
+    );
+    assert.equal(
+      loadEvent.pageControls.controls.some((c) => c.label === 'Accept cookies'),
+      true,
+    );
+    assert.equal(loadEvent.viewportMap.inOverlay, true);
+    assert.equal(
+      loadEvent.viewportMap.controls.some((c) => c.text === 'Accept cookies'),
+      true,
+    );
+    assert.equal(
+      loadEvent.viewportMap.controls.some((c) => c.text === 'Apply filters'),
+      false,
+    );
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('interaction-page tool schema descriptions are compact and contain zero inline examples', () => {
+  const toolSchemas = [
+    clickAtPayloadSchema,
+    dragDropPayloadSchema,
+    fillAtPayloadSchema,
+    scrollPayloadSchema,
+    pressKeyPayloadSchema,
+  ];
+  let totalChars = 0;
+  for (const schema of toolSchemas) {
+    for (const fieldSchema of Object.values(schema.shape)) {
+      const desc = (fieldSchema as { description?: string }).description;
+      if (desc !== undefined) {
+        assert.ok(desc.length > 0);
+        assert.equal(/\b(?:e\.g\.|such as)\b/i.test(desc), false);
+        totalChars += desc.length;
+      }
+    }
+  }
+  assert.ok(totalChars <= 1700, `Expected compact descriptions <= 1700 chars, got ${totalChars}`);
 });

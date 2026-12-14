@@ -1,6 +1,8 @@
 import type { SpeechRecognitionSegmentEvent } from '@nhiko/capability-speech-recognition/types';
 import {
   HESITATION_FILLER_HOLD_MS,
+  POST_WATCHDOG_SETTLE_MS,
+  POST_WATCHDOG_SINGLE_WORD_HOLD_MS,
   PURE_HESITATION_FILLER_PATTERN,
 } from './constants.mts';
 import type { SemanticTurnTranscriptDelta } from './types.mts';
@@ -292,6 +294,7 @@ export class TurnAccumulatorTransformer
   private preview = '';
   private lastFinalized = '';
   private lastSealedAt = 0;
+  private lastWatchdogResumeAt = 0;
   private silenceTimer: ReturnType<typeof setTimeout> | null = null;
   private silenceTimerStartTime = 0;
   private pendingDebounceMs: number | null = null;
@@ -347,15 +350,30 @@ export class TurnAccumulatorTransformer
     this.pendingDebounceMs = debounceMs;
     if (this.silenceTimer && this.silenceTimerStartTime > 0) {
       const candidate = this.composeCandidate();
+      const words = splitWords(candidate);
       const isPureFiller = isPureHesitationFiller(candidate);
+      const isPostWatchdogSingleWord = this.isPostWatchdogSingleWordCandidate(candidate, words);
+      const effectiveDebounceMs = isPostWatchdogSingleWord
+        ? Math.max(debounceMs, POST_WATCHDOG_SINGLE_WORD_HOLD_MS)
+        : debounceMs;
+      const useSilenceStartAnchor = isPureFiller || isPostWatchdogSingleWord;
       const anchorTime =
-        !this.isPhysicalSpeechActive && this.lastPhysicalSpeechEndedAt > 0 && !isPureFiller
+        !useSilenceStartAnchor &&
+        !this.isPhysicalSpeechActive &&
+        this.lastPhysicalSpeechEndedAt > 0
           ? Math.min(this.silenceTimerStartTime, this.lastPhysicalSpeechEndedAt)
           : this.silenceTimerStartTime;
       const elapsed = Date.now() - anchorTime;
       clearTimeout(this.silenceTimer);
-      this.silenceTimer = setTimeout(() => this.sealTurn(), Math.max(150, debounceMs - elapsed));
+      this.silenceTimer = setTimeout(
+        () => this.sealTurn(),
+        Math.max(150, effectiveDebounceMs - elapsed),
+      );
     }
+  }
+
+  notifyWatchdogResume(timestamp: number = Date.now()): void {
+    this.lastWatchdogResumeAt = timestamp > 0 ? timestamp : Date.now();
   }
 
   resetAccumulated(): void {
@@ -364,6 +382,7 @@ export class TurnAccumulatorTransformer
     this.preview = '';
     this.lastFinalized = '';
     this.lastSealedAt = 0;
+    this.lastWatchdogResumeAt = 0;
     this.lastPhysicalSpeechEndedAt = 0;
     this.promotedWords = [];
     this.deferredSealPending = false;
@@ -383,30 +402,75 @@ export class TurnAccumulatorTransformer
   setPhysicalSpeechActive(active: boolean): void {
     this.isPhysicalSpeechActive = active;
     if (active) {
-      this.lastPhysicalSpeechEndedAt = 0;
-      if (this.physicalHoldStartedAt === 0) {
-        this.physicalHoldStartedAt = Date.now();
-      }
+      this.handlePhysicalSpeechStarted();
     } else {
-      this.physicalHoldStartedAt = 0;
-      this.lastPhysicalSpeechEndedAt = Date.now();
-      const candidate = this.composeCandidate();
-      const words = splitWords(candidate);
-      const isPureFiller = isPureHesitationFiller(candidate);
-      if (this.deferredSealPending && candidate.length > 0) {
-        this.deferredSealPending = false;
-        this.clearSilenceTimer();
-        this.silenceTimerStartTime = Date.now();
-        this.silenceTimer = setTimeout(
-          () => this.sealTurn(),
-          isPureFiller ? HESITATION_FILLER_HOLD_MS : 220,
-        );
-      } else if (words.length > 0 && words.length <= 2 && this.silenceTimer && !isPureFiller) {
-        this.clearSilenceTimer();
-        this.silenceTimerStartTime = Date.now();
-        this.silenceTimer = setTimeout(() => this.sealTurn(), 400);
-      }
+      this.handlePhysicalSpeechEnded();
     }
+  }
+
+  private handlePhysicalSpeechStarted(): void {
+    this.lastPhysicalSpeechEndedAt = 0;
+    if (this.physicalHoldStartedAt === 0) {
+      this.physicalHoldStartedAt = Date.now();
+    }
+  }
+
+  private handlePhysicalSpeechEnded(): void {
+    this.physicalHoldStartedAt = 0;
+    this.lastPhysicalSpeechEndedAt = Date.now();
+    const candidate = this.composeCandidate();
+    const words = splitWords(candidate);
+    const isPureFiller = isPureHesitationFiller(candidate);
+    const isBriefUtterance = this.isBriefUtteranceCandidate(words, isPureFiller);
+    let nextDelayMs: number | null = null;
+    if (this.deferredSealPending && candidate.length > 0) {
+      this.deferredSealPending = false;
+      nextDelayMs = isPureFiller ? HESITATION_FILLER_HOLD_MS : 220;
+    } else if (isBriefUtterance && this.silenceTimer) {
+      nextDelayMs = 400;
+    }
+    if (nextDelayMs !== null) {
+      this.clearSilenceTimer();
+      this.silenceTimerStartTime = Date.now();
+      this.silenceTimer = setTimeout(() => this.sealTurn(), nextDelayMs);
+    }
+  }
+
+  private isInsidePostWatchdogWindow(now: number = Date.now()): boolean {
+    return (
+      this.lastWatchdogResumeAt > 0 &&
+      now - this.lastWatchdogResumeAt <= POST_WATCHDOG_SETTLE_MS
+    );
+  }
+
+  private isBriefUtteranceCandidate(words: string[], isPureFiller: boolean): boolean {
+    return (
+      this.accumulated.length > 0 &&
+      words.length > 0 &&
+      words.length <= 2 &&
+      !this.isPhysicalSpeechActive &&
+      !isPureFiller &&
+      !this.isInsidePostWatchdogWindow()
+    );
+  }
+
+  private isPostWatchdogSingleWordCandidate(candidate: string, words: string[]): boolean {
+    return (
+      this.isInsidePostWatchdogWindow() &&
+      words.length === 1 &&
+      !/\p{N}/u.test(candidate)
+    );
+  }
+
+  private isClippedPostWatchdogInterim(candidate: string, letterCount: number): boolean {
+    const words = splitWords(candidate);
+    return (
+      this.accumulated.length === 0 &&
+      words.length === 1 &&
+      letterCount <= 3 &&
+      !/\p{N}/u.test(candidate) &&
+      this.isInsidePostWatchdogWindow()
+    );
   }
 
   private compactNormalize(text: string): string {
@@ -549,8 +613,7 @@ export class TurnAccumulatorTransformer
     }
     const words = splitWords(candidate);
     const isPureFiller = isPureHesitationFiller(candidate);
-    const isBriefUtterance =
-      words.length > 0 && words.length <= 2 && !this.isPhysicalSpeechActive && !isPureFiller;
+    const isBriefUtterance = this.isBriefUtteranceCandidate(words, isPureFiller);
     const baseDebounce = isPureFiller
       ? HESITATION_FILLER_HOLD_MS
       : isBriefUtterance
@@ -565,7 +628,13 @@ export class TurnAccumulatorTransformer
     const rawDebounceMs = isPureFiller
       ? Math.max(this.pendingDebounceMs ?? HESITATION_FILLER_HOLD_MS, HESITATION_FILLER_HOLD_MS)
       : (this.pendingDebounceMs ?? baseDebounce);
-    const debounceMs = isPureFiller ? rawDebounceMs : Math.max(250, rawDebounceMs - priorSilenceMs);
+    const baseScheduledMs = isPureFiller
+      ? rawDebounceMs
+      : Math.max(250, rawDebounceMs - priorSilenceMs);
+    const isPostWatchdogSingleWord = this.isPostWatchdogSingleWordCandidate(candidate, words);
+    const debounceMs = isPostWatchdogSingleWord
+      ? Math.max(baseScheduledMs, POST_WATCHDOG_SINGLE_WORD_HOLD_MS)
+      : baseScheduledMs;
     this.silenceTimerStartTime = Date.now();
     this.silenceTimer = setTimeout(() => this.sealTurn(), debounceMs);
   }
@@ -573,8 +642,9 @@ export class TurnAccumulatorTransformer
   private emitSealedCandidate(candidate: string): void {
     const letterCount = candidate.replace(/[^\p{L}]/gu, '').length;
     const isPureFiller = isPureHesitationFiller(candidate);
+    const isClippedInterim = this.isClippedPostWatchdogInterim(candidate, letterCount);
     const hasMeaningfulContent =
-      (/\p{N}/u.test(candidate) || letterCount >= 2) && !isPureFiller;
+      (/\p{N}/u.test(candidate) || letterCount >= 2) && !isPureFiller && !isClippedInterim;
     if (hasMeaningfulContent) {
       this.lastFinalized = candidate.toLowerCase();
       this.lastSealedAt = Date.now();

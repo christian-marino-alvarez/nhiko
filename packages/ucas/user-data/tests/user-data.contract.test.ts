@@ -11,7 +11,7 @@ import {
 } from '../src/constants.mts';
 import { EngineUserDataUca } from '../src/engine/index.mts';
 import { userDataSaveInputSchema } from '../src/schema.mts';
-import type { UserDataSnapshot } from '../src/types.mts';
+import type { UserDataError, UserDataEvent, UserDataSnapshot } from '../src/types.mts';
 
 const REQUIREMENTS_KEY = `${USER_DATA_STORAGE_PREFIX}${USER_DATA_REQUIREMENTS_COLLECTION}`;
 const PROFILE_KEY = `${USER_DATA_STORAGE_PREFIX}${USER_DATA_PROFILE_COLLECTION}`;
@@ -45,11 +45,17 @@ function listenSignal<T = unknown>(
 
 function withMockChromeStorage(
   initialLocal: Record<string, unknown>,
-  run: (store: Record<string, unknown>) => Promise<void>,
+  run: (
+    store: Record<string, unknown>,
+    emitExternalChange: (key: string, oldValue: unknown, newValue: unknown) => void,
+  ) => Promise<void>,
 ): Promise<void> {
   const localStore: Record<string, unknown> = { ...initialLocal };
   const sessionStore: Record<string, unknown> = {};
   const previousChrome = (globalThis as { chrome?: unknown }).chrome;
+  const changeListeners = new Set<
+    (changes: Record<string, { oldValue?: unknown; newValue?: unknown }>, areaName: string) => void
+  >();
 
   const createArea = (backing: Record<string, unknown>) => ({
     get: async (keys?: string | string[] | Record<string, unknown> | null) => {
@@ -93,13 +99,33 @@ function withMockChromeStorage(
         setAccessLevel: async () => {},
       },
       onChanged: {
-        addListener: () => {},
-        removeListener: () => {},
+        addListener: (
+          listener: (
+            changes: Record<string, { oldValue?: unknown; newValue?: unknown }>,
+            areaName: string,
+          ) => void,
+        ) => {
+          changeListeners.add(listener);
+        },
+        removeListener: (
+          listener: (
+            changes: Record<string, { oldValue?: unknown; newValue?: unknown }>,
+            areaName: string,
+          ) => void,
+        ) => {
+          changeListeners.delete(listener);
+        },
       },
     },
   };
 
-  return run(localStore).finally(() => {
+  const emitExternalChange = (key: string, oldValue: unknown, newValue: unknown): void => {
+    for (const listener of changeListeners) {
+      listener({ [key]: { oldValue, newValue } }, 'local');
+    }
+  };
+
+  return run(localStore, emitExternalChange).finally(() => {
     if (previousChrome === undefined) {
       delete (globalThis as { chrome?: unknown }).chrome;
     } else {
@@ -112,13 +138,16 @@ async function flushAsync(): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, 25));
 }
 
-test('userDataSaveInputSchema documents singleton profile and canonical English name key', () => {
+test('userDataSaveInputSchema documents preferred data object, singleton profile, and canonical English name key', () => {
   const idDesc = userDataSaveInputSchema.shape.id.description ?? '';
+  const dataDesc = userDataSaveInputSchema.shape.data.description ?? '';
   const dataJsonDesc = userDataSaveInputSchema.shape.dataJson.description ?? '';
 
   assert.ok(idDesc.includes('requirements and profile'));
-  assert.ok(dataJsonDesc.includes('collection "profile"'));
-  assert.ok(dataJsonDesc.includes('canonical English key "name"'));
+  assert.ok(dataDesc.includes('preferred inside tool argsJson'));
+  assert.ok(dataDesc.includes('collection "profile"'));
+  assert.ok(dataDesc.includes('canonical English key "name"'));
+  assert.ok(dataJsonDesc.includes('Optional legacy JSON-encoded object string'));
   assert.deepEqual(USER_DATA_PROFILE_NAME_ALIAS_KEYS, [
     'name',
     'userName',
@@ -260,6 +289,220 @@ test('Explicit top-level profile.name takes precedence over legacy nested record
       assert.equal(savedProfile.name, 'Updated');
       assert.equal(snapshots.length, 2);
       assert.equal(snapshots[1].profile?.name, 'Updated');
+
+      userData.denervate();
+    },
+  );
+});
+
+test('save_user_data persists structured data object fields cleanly without double-escaping', async () => {
+  await withMockChromeStorage({}, async (localStore) => {
+    const userData = new EngineUserDataUca();
+    const snapshots: UserDataSnapshot[] = [];
+    const errors: UserDataError[] = [];
+
+    userData.innervate();
+    listenSignal<UserDataSnapshot>(userData, UserDataSignalType.SNAPSHOT, (snap) =>
+      snapshots.push(snap),
+    );
+    listenSignal<UserDataError>(userData, UserDataSignalType.ERROR, (err) => errors.push(err));
+    await flushAsync();
+
+    emitSignal(userData, UserDataSignalType.SAVE, {
+      callId: 'save-data-obj-1',
+      collection: USER_DATA_REQUIREMENTS_COLLECTION,
+      data: {
+        zones: ['Getxo'],
+        minRooms: 3,
+        minBathrooms: 2,
+        minPrice: 200000,
+        maxPrice: 450000,
+      },
+      merge: true,
+    });
+    await flushAsync();
+
+    assert.equal(errors.length, 0);
+    const written = localStore[REQUIREMENTS_KEY] as Record<string, unknown>;
+    assert.deepEqual(written.zones, ['Getxo']);
+    assert.equal(written.minRooms, 3);
+    assert.equal(written.minBathrooms, 2);
+    assert.equal(written.minPrice, 200000);
+    assert.equal(written.maxPrice, 450000);
+    assert.equal(snapshots.length, 2);
+    assert.deepEqual(snapshots[1].requirements?.zones, ['Getxo']);
+
+    userData.denervate();
+  });
+});
+
+test('save_user_data recovers flat top-level fields when data and dataJson are omitted', async () => {
+  await withMockChromeStorage({}, async (localStore) => {
+    const userData = new EngineUserDataUca();
+    const snapshots: UserDataSnapshot[] = [];
+    const errors: UserDataError[] = [];
+
+    userData.innervate();
+    listenSignal<UserDataSnapshot>(userData, UserDataSignalType.SNAPSHOT, (snap) =>
+      snapshots.push(snap),
+    );
+    listenSignal<UserDataError>(userData, UserDataSignalType.ERROR, (err) => errors.push(err));
+    await flushAsync();
+
+    emitSignal(userData, UserDataSignalType.SAVE, {
+      callId: 'save-flat-1',
+      collection: USER_DATA_REQUIREMENTS_COLLECTION,
+      zones: ['Portugalete'],
+      minRooms: 3,
+      minBathrooms: 2,
+    });
+    await flushAsync();
+
+    assert.equal(errors.length, 0);
+    const written = localStore[REQUIREMENTS_KEY] as Record<string, unknown>;
+    assert.deepEqual(written.zones, ['Portugalete']);
+    assert.equal(written.minRooms, 3);
+    assert.equal(written.minBathrooms, 2);
+    assert.equal(written.callId, undefined);
+    assert.equal(written.collection, undefined);
+    assert.equal(snapshots.length, 2);
+    assert.deepEqual(snapshots[1].requirements?.zones, ['Portugalete']);
+
+    userData.denervate();
+  });
+});
+
+test('save_user_data emits user-data.error and avoids writing to storage on malformed dataJson', async () => {
+  await withMockChromeStorage({}, async (localStore) => {
+    const userData = new EngineUserDataUca();
+    const errors: UserDataError[] = [];
+    const commErrors: UserDataError[] = [];
+
+    userData.innervate();
+    listenSignal<UserDataError>(userData, UserDataSignalType.ERROR, (err) => errors.push(err));
+    listenSignal<{ event?: string; value?: UserDataError }>(
+      userData,
+      CommunicationSignalType.SET,
+      (payload) => {
+        if (payload?.event === USER_DATA_STORAGE_EVENTS.USER_DATA_ERROR && payload.value) {
+          commErrors.push(payload.value);
+        }
+      },
+    );
+    await flushAsync();
+
+    emitSignal(userData, UserDataSignalType.SAVE, {
+      callId: 'save-bad-json-1',
+      collection: USER_DATA_REQUIREMENTS_COLLECTION,
+      dataJson: '{bad',
+    });
+    await flushAsync();
+
+    assert.equal(errors.length, 1);
+    assert.equal(errors[0].operation, 'save_user_data');
+    assert.equal(errors[0].callId, 'save-bad-json-1');
+    assert.ok(errors[0].message.includes('Invalid dataJson'));
+    assert.equal(commErrors.length, 1);
+    assert.equal(localStore[REQUIREMENTS_KEY], undefined);
+
+    userData.denervate();
+  });
+});
+
+test('save_user_data emits user-data.error and refuses empty payloads instead of writing { updatedAt }', async () => {
+  await withMockChromeStorage({}, async (localStore) => {
+    const userData = new EngineUserDataUca();
+    const errors: UserDataError[] = [];
+
+    userData.innervate();
+    listenSignal<UserDataError>(userData, UserDataSignalType.ERROR, (err) => errors.push(err));
+    await flushAsync();
+
+    emitSignal(userData, UserDataSignalType.SAVE, {
+      callId: 'save-empty-profile',
+      collection: USER_DATA_PROFILE_COLLECTION,
+    });
+    await flushAsync();
+
+    assert.equal(errors.length, 1);
+    assert.equal(errors[0].callId, 'save-empty-profile');
+    assert.ok(errors[0].message.includes('requires at least one field'));
+    assert.equal(localStore[PROFILE_KEY], undefined);
+
+    emitSignal(userData, UserDataSignalType.SAVE, {
+      callId: 'save-empty-reqs',
+      collection: USER_DATA_REQUIREMENTS_COLLECTION,
+      data: {},
+    });
+    await flushAsync();
+
+    assert.equal(errors.length, 2);
+    assert.equal(errors[1].callId, 'save-empty-reqs');
+    assert.ok(errors[1].message.includes('requires at least one field'));
+    assert.equal(localStore[REQUIREMENTS_KEY], undefined);
+
+    userData.denervate();
+  });
+});
+
+test('External storage.changed on requirements/profile emits user-data.event (user) and refreshes user-data.snapshot across edits and removals', async () => {
+  await withMockChromeStorage(
+    {
+      [REQUIREMENTS_KEY]: { operation: 'buy', zones: ['Bilbao'] },
+      [PROFILE_KEY]: { name: 'Christian', updatedAt: 1 },
+    },
+    async (localStore, emitExternalChange) => {
+      const userData = new EngineUserDataUca();
+      const events: UserDataEvent[] = [];
+      const snapshots: UserDataSnapshot[] = [];
+
+      userData.innervate();
+      listenSignal<UserDataEvent>(userData, UserDataSignalType.EVENT, (evt) => events.push(evt));
+      listenSignal<UserDataSnapshot>(userData, UserDataSignalType.SNAPSHOT, (snap) =>
+        snapshots.push(snap),
+      );
+      await flushAsync();
+
+      assert.equal(snapshots.length, 1);
+      assert.deepEqual(snapshots[0].requirements?.zones, ['Bilbao']);
+      assert.equal(snapshots[0].profile?.name, 'Christian');
+
+      // 1) External modification of requirements
+      const prevReqs = localStore[REQUIREMENTS_KEY];
+      localStore[REQUIREMENTS_KEY] = { operation: 'buy', zones: ['Portugalete'], minRooms: 3 };
+      emitExternalChange(REQUIREMENTS_KEY, prevReqs, localStore[REQUIREMENTS_KEY]);
+      await flushAsync();
+
+      assert.equal(events.length, 1);
+      assert.equal(events[0].origin, 'user');
+      assert.equal(events[0].collection, USER_DATA_REQUIREMENTS_COLLECTION);
+      assert.equal(snapshots.length, 2);
+      assert.deepEqual(snapshots[1].requirements?.zones, ['Portugalete']);
+      assert.equal(snapshots[1].requirements?.minRooms, 3);
+      assert.equal(snapshots[1].profile?.name, 'Christian');
+
+      // 2) External removal of requirements & profile
+      const removedReqs = localStore[REQUIREMENTS_KEY];
+      delete localStore[REQUIREMENTS_KEY];
+      emitExternalChange(REQUIREMENTS_KEY, removedReqs, undefined);
+      await flushAsync();
+
+      assert.equal(events.length, 2);
+      assert.equal(events[1].origin, 'user');
+      assert.equal(events[1].collection, USER_DATA_REQUIREMENTS_COLLECTION);
+      assert.equal(snapshots.length, 3);
+      assert.equal(snapshots[2].requirements, null);
+
+      const removedProfile = localStore[PROFILE_KEY];
+      delete localStore[PROFILE_KEY];
+      emitExternalChange(PROFILE_KEY, removedProfile, undefined);
+      await flushAsync();
+
+      assert.equal(events.length, 3);
+      assert.equal(events[2].origin, 'user');
+      assert.equal(events[2].collection, USER_DATA_PROFILE_COLLECTION);
+      assert.equal(snapshots.length, 4);
+      assert.equal(snapshots[3].profile, null);
 
       userData.denervate();
     },

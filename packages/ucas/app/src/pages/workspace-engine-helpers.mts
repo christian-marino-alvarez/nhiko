@@ -1,5 +1,7 @@
 import { SignalType as CacheSignalType } from '@nhiko/capability-cache/constants';
 import { SignalType as IndexedDbSignalType } from '@nhiko/capability-indexed-db/constants';
+import { TELEMETRY_LOG_CLEARED_AT_STORAGE_KEY } from '@nhiko/capability-telemetry/constants';
+import { collectPlainTelemetryLogs } from '@nhiko/capability-telemetry/log-buffer';
 import type {
   WorkspaceStorageAction,
   WorkspaceTab,
@@ -13,7 +15,11 @@ import {
   WORKSPACE_ENGINE_TOAST_BY_LANGUAGE,
   WORKSPACE_MODELS_CACHE_NAME,
 } from '../constants.mjs';
-import type { WorkspaceAppBody, WorkspaceEnginesStatus } from '../types.mjs';
+import type {
+  WorkspaceAppBody,
+  WorkspaceEnginesStatus,
+  WorkspacePendingLogsDownloadRequest,
+} from '../types.mjs';
 import {
   WORKSPACE_DEFAULT_LANGUAGE,
   buildClearedWorkspacePendingSlotsPatch,
@@ -32,13 +38,27 @@ function resolveSupportedWorkspaceLanguage(language?: string): SupportedLanguage
   return resolved;
 }
 
+type WorkspaceEngineToastKey = keyof (typeof WORKSPACE_ENGINE_TOAST_BY_LANGUAGE)[SupportedLanguage];
+
 export function resolveWorkspaceEngineToast(
   language: string | undefined,
-  key: 'indexedDbDeleted' | 'indexedDbBlocked' | 'cacheDeleted',
+  key: WorkspaceEngineToastKey,
 ): string {
   const lang = resolveSupportedWorkspaceLanguage(language);
   const messages = WORKSPACE_ENGINE_TOAST_BY_LANGUAGE[lang];
   return messages[key];
+}
+
+function resolveUtilityToastMessage(
+  toastMessage: string | null | undefined,
+  language: string,
+  fallbackKey: WorkspaceEngineToastKey,
+): string {
+  let resolved = resolveWorkspaceEngineToast(language, fallbackKey);
+  if (typeof toastMessage === 'string' && toastMessage.trim().length > 0) {
+    resolved = toastMessage.trim();
+  }
+  return resolved;
 }
 
 function extractLastPathSegment(rawUrl: string): string {
@@ -152,8 +172,56 @@ function buildBaseEnginesStatus(
     cacheModelNames: prev?.cacheModelNames ?? [],
     sessionKeysCount: prev?.sessionKeysCount ?? 0,
     sessionBytes: prev?.sessionBytes ?? 0,
+    logsCount: prev?.logsCount ?? 0,
     inspectedAt: timestamp,
   };
+}
+
+function readClearedAtFromEntries(entries: Record<string, unknown> | undefined): number {
+  const rawClearedAt = entries?.[TELEMETRY_LOG_CLEARED_AT_STORAGE_KEY];
+  let clearedAt = 0;
+  if (typeof rawClearedAt === 'number' && Number.isFinite(rawClearedAt)) {
+    clearedAt = rawClearedAt;
+  }
+  return clearedAt;
+}
+
+function buildLogsDownloadPatch(
+  req: WorkspacePendingLogsDownloadRequest,
+  logsCount: number,
+  logsText: string,
+  language: string,
+  now: number,
+): Partial<WorkspaceAppBody> {
+  let downloadPatch: Partial<WorkspaceAppBody>;
+  if (logsCount > 0) {
+    const downloadToast = resolveUtilityToastMessage(
+      req.toastMessage,
+      language,
+      'logsDownloaded',
+    );
+    downloadPatch = {
+      pendingLogsDownloadRequest: null,
+      pendingBrowserDownloadFile: {
+        filename: req.filename,
+        content: logsText,
+        mimeType: 'text/plain;charset=utf-8',
+        requestId: `download_logs_${now}`,
+        timestamp: now,
+      },
+      pendingDownloadToastMessage: downloadToast,
+    };
+  } else {
+    const noLogsMessage = resolveWorkspaceEngineToast(language, 'noLogs');
+    downloadPatch = {
+      pendingLogsDownloadRequest: null,
+      pendingToastShow: {
+        message: noLogsMessage,
+        timestamp: now,
+      },
+    };
+  }
+  return downloadPatch;
 }
 
 function buildSessionStorageGotPatch(
@@ -164,15 +232,27 @@ function buildSessionStorageGotPatch(
   const sessionKeysCount = Object.keys(entries).length;
   const serialized = JSON.stringify(entries);
   const sessionBytes = serialized.length;
+  const clearedAt = readClearedAtFromEntries(body?.storageEntries);
+  const logsSnapshot = collectPlainTelemetryLogs(entries, clearedAt);
   const baseStatus = buildBaseEnginesStatus(body?.enginesStatus, now);
   const enginesStatus: WorkspaceEnginesStatus = {
     ...baseStatus,
     sessionKeysCount,
     sessionBytes,
+    logsCount: logsSnapshot.count,
     inspectedAt: now,
   };
   const language = body?.language || resolveWorkspaceLanguage(body?.storageEntries);
   const cleared = buildClearedWorkspacePendingSlotsPatch();
+  const downloadPatch = body?.pendingLogsDownloadRequest
+    ? buildLogsDownloadPatch(
+        body.pendingLogsDownloadRequest,
+        logsSnapshot.count,
+        logsSnapshot.text,
+        language,
+        now,
+      )
+    : {};
   const pendingViewRender = buildPendingWorkspaceViewRender(
     body?.storageEntries ?? {},
     body?.bookmarksState,
@@ -184,6 +264,7 @@ function buildSessionStorageGotPatch(
   );
   return {
     ...cleared,
+    ...downloadPatch,
     enginesStatus,
     pendingViewRender,
   };
@@ -205,11 +286,17 @@ function buildLocalStorageGotPatch(
     language,
     now,
   );
+  const rawClearedAt = entries[TELEMETRY_LOG_CLEARED_AT_STORAGE_KEY];
+  const needsSessionRecompute =
+    !body?.storageEntries && typeof rawClearedAt === 'number' && Number.isFinite(rawClearedAt);
   return {
     ...cleared,
     language,
     storageEntries: entries,
     pendingViewRender,
+    ...(needsSessionRecompute
+      ? { pendingSessionStorageGet: { all: true, area: 'session', timestamp: now } }
+      : {}),
   };
 }
 
@@ -425,8 +512,57 @@ export function buildWorkspaceStorageActionPatch(
   return patch;
 }
 
+function buildClearLogsUtilityPatch(
+  action: WorkspaceUtilityAction,
+  body: WorkspaceAppBody | undefined,
+  cleared: Partial<WorkspaceAppBody>,
+  now: number,
+): Partial<WorkspaceAppBody> {
+  const nextStorageEntries: Record<string, unknown> = {
+    ...(body?.storageEntries ?? {}),
+    [TELEMETRY_LOG_CLEARED_AT_STORAGE_KEY]: now,
+  };
+  const baseStatus = buildBaseEnginesStatus(body?.enginesStatus, now);
+  const enginesStatus: WorkspaceEnginesStatus = {
+    ...baseStatus,
+    logsCount: 0,
+    inspectedAt: now,
+  };
+  const language = body?.language || resolveWorkspaceLanguage(nextStorageEntries);
+  const toastMessage = resolveUtilityToastMessage(action.toastMessage, language, 'logsCleared');
+  const pendingViewRender = buildPendingWorkspaceViewRender(
+    nextStorageEntries,
+    body?.bookmarksState,
+    enginesStatus,
+    body?.initialTab,
+    body?.initialPropertyId,
+    language,
+    now,
+  );
+  return {
+    ...cleared,
+    storageEntries: nextStorageEntries,
+    enginesStatus,
+    pendingStorageSet: {
+      entries: { [TELEMETRY_LOG_CLEARED_AT_STORAGE_KEY]: now },
+      timestamp: now,
+    },
+    pendingSessionStorageGet: {
+      all: true,
+      area: 'session',
+      timestamp: now,
+    },
+    pendingToastShow: {
+      message: toastMessage,
+      timestamp: now,
+    },
+    pendingViewRender,
+  };
+}
+
 export function buildWorkspaceUtilityActionPatch(
   action: WorkspaceUtilityAction,
+  body?: WorkspaceAppBody,
 ): Partial<WorkspaceAppBody> {
   const now = action.timestamp || Date.now();
   const cleared = buildClearedWorkspacePendingSlotsPatch();
@@ -497,6 +633,29 @@ export function buildWorkspaceUtilityActionPatch(
           },
         };
       }
+      break;
+    }
+    case 'download-logs': {
+      const trimmedFilename =
+        typeof action.filename === 'string' ? action.filename.trim() : '';
+      const filename = trimmedFilename.length > 0 ? trimmedFilename : 'logs.txt';
+      patch = {
+        ...cleared,
+        pendingLogsDownloadRequest: {
+          filename,
+          toastMessage: action.toastMessage ?? null,
+          timestamp: now,
+        },
+        pendingSessionStorageGet: {
+          all: true,
+          area: 'session',
+          timestamp: now,
+        },
+      };
+      break;
+    }
+    case 'clear-logs': {
+      patch = buildClearLogsUtilityPatch(action, body, cleared, now);
       break;
     }
   }

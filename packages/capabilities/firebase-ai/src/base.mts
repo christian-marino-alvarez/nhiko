@@ -4,6 +4,8 @@ import {
   DataType,
   FIREBASE_AI_CAPABILITY_ID,
   FirebaseAiAppCheckMode,
+  FirebaseAiInferenceMode,
+  FirebaseAiInferenceSource,
   FirebaseAiStatus,
   SignalType,
 } from './constants.mts';
@@ -32,6 +34,7 @@ import {
   destroyPayloadSchema,
   errorResultSchema,
   firebaseAiBodySchema,
+  firebaseAiUsageResultSchema,
   inferPayloadSchema,
   inferredResultSchema,
   readyResultSchema,
@@ -50,6 +53,7 @@ import type {
   FirebaseAiReadyResult,
   FirebaseAiStreamPayload,
   FirebaseAiStreamedMetadata,
+  FirebaseAiUsageResult,
 } from './types.mts';
 
 /**
@@ -141,6 +145,12 @@ export abstract class BaseFirebaseAi extends Capability<FirebaseAiBody> {
         type: DataType.STREAMED_RESULT,
         schema: streamedResultSchema,
         description: 'Web ReadableStream<string> for incremental response consumption',
+      },
+      {
+        signal: SignalType.USAGE,
+        type: DataType.USAGE_RESULT,
+        schema: firebaseAiUsageResultSchema,
+        description: 'Completed stream inference usage metadata, inference source, and latency telemetry',
       },
       {
         signal: SignalType.ABORTED,
@@ -302,6 +312,7 @@ export abstract class BaseFirebaseAi extends Capability<FirebaseAiBody> {
       pendingReady: null,
       pendingInferred: null,
       pendingStreamed: null,
+      pendingUsage: null,
       pendingAborted: null,
       pendingError: null,
     };
@@ -422,6 +433,84 @@ export abstract class BaseFirebaseAi extends Capability<FirebaseAiBody> {
     this.updateDisposition(patch);
   }
 
+  private resolveUsageInferenceSource(
+    rawSource: string | undefined,
+    mode: FirebaseAiUsageResult['mode'],
+  ): FirebaseAiUsageResult['inferenceSource'] {
+    let resolved: FirebaseAiUsageResult['inferenceSource'];
+    switch (rawSource) {
+      case FirebaseAiInferenceSource.ON_DEVICE:
+        resolved = FirebaseAiInferenceSource.ON_DEVICE;
+        break;
+      case FirebaseAiInferenceSource.IN_CLOUD:
+        resolved = FirebaseAiInferenceSource.IN_CLOUD;
+        break;
+      default:
+        if (mode === FirebaseAiInferenceMode.ONLY_IN_CLOUD) {
+          resolved = FirebaseAiInferenceSource.IN_CLOUD;
+        }
+        break;
+    }
+    return resolved;
+  }
+
+  private buildStreamCompletePatch(
+    meta: {
+      model: string;
+      mode: FirebaseAiUsageResult['mode'];
+      inferenceSource?: string;
+      durationMs: number;
+      vision: boolean;
+      usageMetadata?: Record<string, unknown>;
+    },
+    requestId?: string,
+  ): Partial<FirebaseAiBody> {
+    const cleared = this.buildClearedOutputSlotsPatch();
+    const status = this.body?.configured
+      ? FirebaseAiStatus.READY
+      : FirebaseAiStatus.UNCONFIGURED;
+    const inferenceSource = this.resolveUsageInferenceSource(meta.inferenceSource, meta.mode);
+    const pendingUsage: FirebaseAiUsageResult = {
+      model: meta.model,
+      mode: meta.mode,
+      operation: 'stream',
+      ...(inferenceSource ? { inferenceSource } : {}),
+      durationMs: meta.durationMs,
+      vision: meta.vision,
+      ...(meta.usageMetadata ? { usageMetadata: meta.usageMetadata } : {}),
+      ...(requestId ? { requestId } : {}),
+      timestamp: Date.now(),
+    };
+    return {
+      ...cleared,
+      status,
+      pendingUsage,
+    };
+  }
+
+  private buildStreamErrorPatch(error: unknown, requestId?: string): Partial<FirebaseAiBody> {
+    const cleared = this.buildClearedOutputSlotsPatch();
+    let patch: Partial<FirebaseAiBody>;
+    if (isFirebaseCallerAbortError(error)) {
+      const abortStatus = this.body?.configured
+        ? FirebaseAiStatus.READY
+        : FirebaseAiStatus.UNCONFIGURED;
+      patch = {
+        ...cleared,
+        status: abortStatus,
+      };
+    } else {
+      const pendingError = formatFirebaseAiError(error, SignalType.STREAM, requestId);
+      const errorStatus = this.body?.configured ? FirebaseAiStatus.READY : FirebaseAiStatus.ERROR;
+      patch = {
+        ...cleared,
+        status: errorStatus,
+        pendingError,
+      };
+    }
+    return patch;
+  }
+
   private async runStream(payload: FirebaseAiStreamPayload): Promise<void> {
     const cleared = this.buildClearedOutputSlotsPatch();
     let patch: Partial<FirebaseAiBody>;
@@ -430,42 +519,12 @@ export abstract class BaseFirebaseAi extends Capability<FirebaseAiBody> {
       const started = await executeFirebaseStream(
         this,
         payload,
-        () => {
-          const completeCleared = this.buildClearedOutputSlotsPatch();
-          const completeStatus = this.body?.configured
-            ? FirebaseAiStatus.READY
-            : FirebaseAiStatus.UNCONFIGURED;
-          this.updateDisposition({
-            ...completeCleared,
-            status: completeStatus,
-          });
+        (meta) => {
+          const completePatch = this.buildStreamCompletePatch(meta, payload.requestId);
+          this.updateDisposition(completePatch);
         },
         (streamError) => {
-          const errorCleared = this.buildClearedOutputSlotsPatch();
-          let streamPatch: Partial<FirebaseAiBody>;
-          if (isFirebaseCallerAbortError(streamError)) {
-            const abortStatus = this.body?.configured
-              ? FirebaseAiStatus.READY
-              : FirebaseAiStatus.UNCONFIGURED;
-            streamPatch = {
-              ...errorCleared,
-              status: abortStatus,
-            };
-          } else {
-            const pendingError = formatFirebaseAiError(
-              streamError,
-              SignalType.STREAM,
-              payload.requestId,
-            );
-            const errorStatus = this.body?.configured
-              ? FirebaseAiStatus.READY
-              : FirebaseAiStatus.ERROR;
-            streamPatch = {
-              ...errorCleared,
-              status: errorStatus,
-              pendingError,
-            };
-          }
+          const streamPatch = this.buildStreamErrorPatch(streamError, payload.requestId);
           this.updateDisposition(streamPatch);
         },
       );
@@ -483,23 +542,7 @@ export abstract class BaseFirebaseAi extends Capability<FirebaseAiBody> {
         },
       };
     } catch (error) {
-      if (isFirebaseCallerAbortError(error)) {
-        const abortStatus = this.body?.configured
-          ? FirebaseAiStatus.READY
-          : FirebaseAiStatus.UNCONFIGURED;
-        patch = {
-          ...cleared,
-          status: abortStatus,
-        };
-      } else {
-        const pendingError = formatFirebaseAiError(error, SignalType.STREAM, payload.requestId);
-        const errorStatus = this.body?.configured ? FirebaseAiStatus.READY : FirebaseAiStatus.ERROR;
-        patch = {
-          ...cleared,
-          status: errorStatus,
-          pendingError,
-        };
-      }
+      patch = this.buildStreamErrorPatch(error, payload.requestId);
     }
 
     this.updateDisposition(patch);
@@ -539,6 +582,11 @@ export abstract class BaseFirebaseAi extends Capability<FirebaseAiBody> {
         stream,
       });
     }
+  }
+
+  @onDispositionPresent<FirebaseAiUsageResult>('pendingUsage')
+  protected onUsagePresent(usage: FirebaseAiUsageResult): void {
+    this.pulse(SignalType.USAGE, usage);
   }
 
   @onDispositionPresent<FirebaseAiAbortedResult>('pendingAborted')

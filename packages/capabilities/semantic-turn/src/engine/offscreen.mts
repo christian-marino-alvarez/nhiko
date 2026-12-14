@@ -12,6 +12,7 @@ import {
   DEFAULT_LANGUAGE,
   DEFAULT_SEMANTIC_TURN_BODY,
   OFFSCREEN_ID,
+  POST_WATCHDOG_SETTLE_MS,
   REVERB_TAIL_SETTLE_MS,
   SignalType,
   STT_WATCHDOG_COOLDOWN_MS,
@@ -60,6 +61,7 @@ interface SemanticTurnRuntime {
   vadSpeechStartedAt: number;
   lastSegmentAt: number;
   lastSttWatchdogAt: number;
+  lastWatchdogResumeAt: number;
   lastTimestamp: number;
   isListening: boolean;
   isWebSpeechSuspended: boolean;
@@ -82,6 +84,7 @@ function getRuntime(instance: OffscreenSemanticTurn): SemanticTurnRuntime {
       vadSpeechStartedAt: 0,
       lastSegmentAt: 0,
       lastSttWatchdogAt: 0,
+      lastWatchdogResumeAt: 0,
       lastTimestamp: 0,
       isListening: false,
       isWebSpeechSuspended: false,
@@ -306,6 +309,7 @@ export class OffscreenSemanticTurn extends Capability<SemanticTurnBody> {
           clearVadWatchdogTimer(rt);
         },
       });
+      this.syncAccumulatorWatchdogWindow(rt, accumulator);
       rt.turnAccumulator = accumulator;
 
       const cleanStream = rawStream
@@ -332,6 +336,7 @@ export class OffscreenSemanticTurn extends Capability<SemanticTurnBody> {
     if (stream) {
       const rt = getRuntime(this);
       clearResumeTimer(rt);
+      rt.lastWatchdogResumeAt = 0;
       rt.turnAccumulator?.resetAccumulated();
 
       void (async () => {
@@ -391,6 +396,7 @@ export class OffscreenSemanticTurn extends Capability<SemanticTurnBody> {
     if (rt.isListening && rt.echoCancel.isSpeaking()) {
       clearResumeTimer(rt);
       rt.isWebSpeechSuspended = false;
+      rt.lastWatchdogResumeAt = 0;
       rt.echoCancel.confirmAcousticBargeIn();
       rt.turnAccumulator?.resetAccumulated();
       rt.turnAccumulator?.setPhysicalSpeechActive(true);
@@ -431,9 +437,21 @@ export class OffscreenSemanticTurn extends Capability<SemanticTurnBody> {
     rt.isListening = false;
     rt.isWebSpeechSuspended = false;
     rt.vadSpeechStartedAt = 0;
+    rt.lastWatchdogResumeAt = 0;
     clearResumeTimer(rt);
     clearVadWatchdogTimer(rt);
     rt.turnAccumulator = null;
+  }
+
+  private syncAccumulatorWatchdogWindow(
+    rt: SemanticTurnRuntime,
+    accumulator: TurnAccumulatorTransformer,
+  ): void {
+    if (rt.lastWatchdogResumeAt > 0 && Date.now() - rt.lastWatchdogResumeAt <= POST_WATCHDOG_SETTLE_MS) {
+      accumulator.notifyWatchdogResume(rt.lastWatchdogResumeAt);
+    } else {
+      rt.lastWatchdogResumeAt = 0;
+    }
   }
 
   private nextUniqueTimestamp(rt: SemanticTurnRuntime): number {
@@ -472,6 +490,8 @@ export class OffscreenSemanticTurn extends Capability<SemanticTurnBody> {
 
     if (hasStaleSpeech) {
       rt.lastSttWatchdogAt = now;
+      rt.lastWatchdogResumeAt = now;
+      rt.turnAccumulator?.notifyWatchdogResume(now);
       const cleared = this.buildClearedOutputSlotsPatch();
       const timestamp = this.nextUniqueTimestamp(rt);
       const patch: Partial<SemanticTurnBody> = {
@@ -500,6 +520,7 @@ export class OffscreenSemanticTurn extends Capability<SemanticTurnBody> {
       clearResumeTimer(rt);
       clearVadWatchdogTimer(rt);
       rt.vadSpeechStartedAt = 0;
+      rt.lastWatchdogResumeAt = 0;
       rt.turnAccumulator?.resetAccumulated();
     }
   }

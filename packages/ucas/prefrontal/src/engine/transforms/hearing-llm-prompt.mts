@@ -3,6 +3,7 @@ import { TURN_INFERENCE_MARKER } from '../../constants.mjs';
 
 export type HearingLlmChunk = TranscriptDelta & {
   prompt?: string;
+  historyContent?: string;
   responseConstraint?: Record<string, unknown>;
   systemInstruction?: string;
   emitFields?: boolean;
@@ -75,6 +76,7 @@ export function createHearingLlmPromptTransform(
     chunk: TranscriptDelta,
     exploring: boolean,
     finalDeltaText: string,
+    fullUserText: string,
     controller: TransformStreamDefaultController<HearingLlmChunk>,
   ): void => {
     const directivePrompt = exploring
@@ -84,11 +86,14 @@ export function createHearingLlmPromptTransform(
       ? buildDeltaPayload(finalDeltaText, exploring, emittedPartial, options.formatStateContext)
       : '';
     const finalPrompt = deltaPrefix ? `${deltaPrefix}\n##\n${directivePrompt}` : directivePrompt;
+    const historyContent =
+      exploring && fullUserText ? `<user>\n${fullUserText}\n</user>` : undefined;
     controller.enqueue({
       ...chunk,
       isFinal: true,
       delta: finalPrompt,
       prompt: finalPrompt,
+      historyContent,
       accumulated: '',
       responseConstraint: options.resolveResponseConstraint(),
       systemInstruction: options.resolveContextualSystemInstruction(),
@@ -118,7 +123,7 @@ export function createHearingLlmPromptTransform(
         : hasNewFinalDelta
           ? effectiveFinalDelta
           : '';
-      enqueueFinalTurn(chunk, exploring, textToEmit, controller);
+      enqueueFinalTurn(chunk, exploring, textToEmit, fullUserText, controller);
     }
     turnOpened = false;
     emittedPartial = false;

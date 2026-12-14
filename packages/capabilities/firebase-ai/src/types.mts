@@ -11,6 +11,7 @@ import type {
   firebaseAiBodySchema,
   firebaseAiHistoryTurnSchema,
   firebaseAiToolDeclarationSchema,
+  firebaseAiUsageResultSchema,
   firebaseAuthConfigSchema,
   firebaseOptionsSchema,
   functionCallResultSchema,
@@ -39,6 +40,7 @@ export type FirebaseAiReadyResult = z.infer<typeof readyResultSchema>;
 export type FirebaseAiInferredResult = z.infer<typeof inferredResultSchema>;
 export type FirebaseAiStreamedMetadata = z.infer<typeof streamedMetadataSchema>;
 export type FirebaseAiStreamedResult = z.infer<typeof streamedResultSchema>;
+export type FirebaseAiUsageResult = z.infer<typeof firebaseAiUsageResultSchema>;
 export type FirebaseAiAbortedResult = z.infer<typeof abortedResultSchema>;
 export type FirebaseAiErrorResult = z.infer<typeof errorResultSchema>;
 export type FirebaseAiBody = z.infer<typeof firebaseAiBodySchema>;

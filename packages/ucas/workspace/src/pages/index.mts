@@ -317,7 +317,7 @@ export class WorkspaceUca extends Uca<WorkspaceBody> {
         signal: SignalType.UTILITY_ACTION,
         type: DataType.UTILITY_ACTION_RESULT,
         schema: workspaceUtilityActionSchema,
-        description: 'Browser utility request (copy-text, download-json, inspect-engines, replace-hash)',
+        description: 'Browser utility request (copy-text, download-json, inspect-engines, replace-hash, download-logs, clear-logs)',
       },
       { signal: WORKSPACE_CHILD_SIGNALS.CSS_MOUNT, type: WORKSPACE_CHILD_DATA_TYPES.CSS_MOUNT_PAYLOAD, schema: cssMountPayloadSchema, description: 'Mount root M3 CSS tokens' },
       { signal: WORKSPACE_CHILD_SIGNALS.CSS_APPLY, type: WORKSPACE_CHILD_DATA_TYPES.CSS_APPLY_PAYLOAD, schema: cssApplyPayloadSchema, description: 'Apply scoped workspace CSS stylesheet' },

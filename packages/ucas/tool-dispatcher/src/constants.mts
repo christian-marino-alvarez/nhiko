@@ -14,8 +14,34 @@ export const TOOL_DISPATCHER_CONFIRMATION_TITLE_MAX_WORDS = 5;
 export const TOOL_DISPATCHER_CONFIRMATION_TITLE_MAX_CHARS = 36;
 export const TOOL_DISPATCHER_CONFIRMATION_SUMMARY_MAX_CHARS = 140;
 export const TOOL_DISPATCHER_SERP_SITE_ACCESS_TOOLS = ['page.click_at', 'navigate', 'open_tab'] as const;
+export const TOOL_DISPATCHER_PAGE_INTERACTION_TOOLS = [
+  'page.click_at',
+  'page.drag_drop',
+  'page.press_key',
+] as const;
+export const TOOL_DISPATCHER_CROSS_ORIGIN_NAV_TOOLS = ['navigate', 'open_tab'] as const;
 export const TOOL_DISPATCHER_SERP_QUERY_PARAMS = ['q', 'query', 'p', 'text', 'wd'] as const;
 export const TOOL_DISPATCHER_MAX_KNOWN_SEARCH_ORIGINS = 4;
+export const TOOL_DISPATCHER_SITE_PERMISSIONS_STORAGE_KEY = 'nhiko:site-permissions';
+export const TOOL_DISPATCHER_PERMISSION_CATEGORIES = [
+  'site_access',
+  'page_interaction',
+  'filters',
+  'form_fill',
+  'form_submit',
+] as const;
+export const TOOL_DISPATCHER_REMEMBERABLE_CATEGORIES = [
+  'site_access',
+  'page_interaction',
+  'filters',
+  'form_fill',
+] as const;
+export const TOOL_DISPATCHER_DEFAULT_ACTION_CATEGORIES = [
+  'filter',
+  'form_fill',
+  'form_submit',
+  'navigation',
+] as const;
 
 export const TOOL_DISPATCHER_CONFIRMATION_VOICE_PREFIX_BY_LANGUAGE: Readonly<Record<string, string>> = {
   es: 'Confirmo',
@@ -23,6 +49,16 @@ export const TOOL_DISPATCHER_CONFIRMATION_VOICE_PREFIX_BY_LANGUAGE: Readonly<Rec
   fr: 'Je confirme',
   de: 'Ich bestätige',
   ja: '確認します',
+};
+
+export const TOOL_DISPATCHER_CONFIRMATION_REMEMBER_SUFFIX_BY_LANGUAGE: Readonly<
+  Record<string, string>
+> = {
+  es: 'siempre',
+  en: 'always',
+  fr: 'toujours',
+  de: 'immer',
+  ja: '毎回',
 };
 
 export const SignalType = {

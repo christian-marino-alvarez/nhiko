@@ -7,7 +7,11 @@ import {
   SignalType as BrainSignalType,
 } from '@nhiko/uca-brain/constants';
 import { SignalType as CingulateSignalType } from '@nhiko/uca-cingulate/constants';
-import type { CingulateEvaluatePayload } from '@nhiko/uca-cingulate/types';
+import type {
+  CingulateEvaluatePayload,
+  CingulateSetGatePayload,
+  CingulateWriteAckPayload,
+} from '@nhiko/uca-cingulate/types';
 import { SignalType as HearingSignalType } from '@nhiko/uca-hearing/constants';
 import type { TranscriptDelta } from '@nhiko/uca-hearing/types';
 import { SignalType as HippocampusSignalType } from '@nhiko/uca-hippocampus/constants';
@@ -63,10 +67,11 @@ function createAssistant(): OffscreenAssistantUca {
   return assistant;
 }
 
-test('superseded_by_turn keeps hasActiveBrainTurn, skips prefrontal.brain-cancelled, and defers brain_preempted until idle', () => {
+test('superseded_by_turn keeps hasActiveBrainTurn, skips prefrontal.brain-cancelled, and emits brain_preempted directly while background gate stays open', () => {
   const assistant = createAssistant();
   const cancelledToPrefrontal: unknown[] = [];
   const cingulateEvals: CingulateEvaluatePayload[] = [];
+  const gateEvents: CingulateSetGatePayload[] = [];
 
   listenSignal(assistant, PrefrontalSignalType.BRAIN_CANCELLED, (v) =>
     cancelledToPrefrontal.push(v),
@@ -74,8 +79,11 @@ test('superseded_by_turn keeps hasActiveBrainTurn, skips prefrontal.brain-cancel
   listenSignal<CingulateEvaluatePayload>(assistant, CingulateSignalType.EVALUATE, (v) =>
     cingulateEvals.push(v),
   );
+  listenSignal<CingulateSetGatePayload>(assistant, CingulateSignalType.SET_GATE, (v) =>
+    gateEvents.push(v),
+  );
 
-  // Start a new turn so hasActiveBrainTurn === true
+  // Start a new turn so hasActiveBrainTurn === true (background gate remains open)
   emitSignal(
     assistant,
     PrefrontalSignalType.BRAIN_TURN,
@@ -87,6 +95,8 @@ test('superseded_by_turn keeps hasActiveBrainTurn, skips prefrontal.brain-cancel
     'offscreen-assistant:offscreen-prefrontal',
   );
   assert.equal(assistant.body?.hasActiveBrainTurn, true);
+  assert.equal(assistant.body?.cingulateGateOpen, true);
+  assert.deepEqual(gateEvents, []);
 
   // Brain cancels old flow with reason superseded_by_turn + preemptedGoal
   emitSignal(
@@ -106,16 +116,17 @@ test('superseded_by_turn keeps hasActiveBrainTurn, skips prefrontal.brain-cancel
     'offscreen-assistant:offscreen-brain',
   );
 
-  // Must NOT clear hasActiveBrainTurn or forward brain.cancelled to Prefrontal
+  // Must NOT clear hasActiveBrainTurn or forward brain.cancelled to Prefrontal; dispatches brain_preempted directly
   assert.equal(assistant.body?.hasActiveBrainTurn, true);
   assert.equal(cancelledToPrefrontal.length, 0);
-  assert.equal(cingulateEvals.length, 0);
-  assert.equal(assistant.body?.deferredCingulateEval?.event, 'brain_preempted');
-  assert.equal(assistant.body?.deferredCingulateEval?.goalStatus, 'preempted');
-  assert.equal(assistant.body?.deferredCingulateEval?.attempts, 3);
-  assert.equal(assistant.body?.deferredCingulateEval?.rootActionHash, 'root-old');
+  assert.equal(cingulateEvals.length, 1);
+  assert.equal(cingulateEvals[0].event, 'brain_preempted');
+  assert.equal(cingulateEvals[0].goalStatus, 'preempted');
+  assert.equal(cingulateEvals[0].attempts, 3);
+  assert.equal(cingulateEvals[0].rootActionHash, 'root-old');
+  assert.equal(assistant.body?.cingulateGateOpen, true);
 
-  // New turn completes cleanly via normal brain_completed -> priority keeps brain_preempted
+  // New turn completes cleanly via normal brain_completed -> emits directly while background gate stays open
   emitSignal(
     assistant,
     BrainSignalType.COMPLETED,
@@ -130,10 +141,11 @@ test('superseded_by_turn keeps hasActiveBrainTurn, skips prefrontal.brain-cancel
     'offscreen-assistant:offscreen-brain',
   );
   assert.equal(assistant.body?.hasActiveBrainTurn, false);
-  assert.equal(cingulateEvals.length, 0);
-  assert.equal(assistant.body?.deferredCingulateEval?.event, 'brain_preempted');
+  assert.equal(cingulateEvals.length, 2);
+  assert.equal(cingulateEvals[1].event, 'brain_completed');
+  assert.equal(assistant.body?.cingulateGateOpen, true);
 
-  // Prefrontal narrates -> TTS starts -> Cingulate stays deferred while speaking
+  // Prefrontal narrates -> TTS starts -> background gate remains open
   emitSignal(
     assistant,
     PrefrontalSignalType.SPEAK,
@@ -141,9 +153,16 @@ test('superseded_by_turn keeps hasActiveBrainTurn, skips prefrontal.brain-cancel
     'offscreen-assistant:offscreen-prefrontal',
   );
   assert.equal(assistant.body?.isVoiceSpeaking, true);
-  assert.equal(cingulateEvals.length, 0);
+  assert.equal(assistant.body?.cingulateGateOpen, true);
 
-  // Voice finishes -> Prefrontal synchronously transitions to listening -> idle gate flushes!
+  // Voice finishes while Prefrontal is listening -> gate stays open with no toggle spam
+  emitSignal(
+    assistant,
+    PrefrontalSignalType.STATUS_CHANGED,
+    { status: 'listening', timestamp: Date.now() },
+    'offscreen-assistant:offscreen-prefrontal',
+  );
+  assert.equal(assistant.body?.cingulateGateOpen, true);
   emitSignal(
     assistant,
     VoiceSignalType.SPOKEN,
@@ -151,28 +170,42 @@ test('superseded_by_turn keeps hasActiveBrainTurn, skips prefrontal.brain-cancel
     'offscreen-assistant:offscreen-voice',
   );
   assert.equal(assistant.body?.isVoiceSpeaking, false);
-  assert.equal(cingulateEvals.length, 1);
-  assert.equal(cingulateEvals[0].event, 'brain_preempted');
-  assert.equal(cingulateEvals[0].aim, 'Aplicar filtro de terraza en Madrid');
-  assert.equal(assistant.body?.deferredCingulateEval, null);
+  assert.equal(assistant.body?.cingulateGateOpen, true);
+  assert.deepEqual(gateEvents, []);
+
+  // cingulate.evaluated is observed cleanly as noop without extra evaluations
+  emitSignal(
+    assistant,
+    CingulateSignalType.EVALUATED,
+    { event: 'brain_preempted', consolidatedCount: 1, timestamp: Date.now() },
+    'offscreen-assistant:offscreen-cingulate',
+  );
+  assert.equal(cingulateEvals.length, 2);
 
   assistant.denervate();
 });
 
-test('Idle gate stays closed while status is thinking or isVoiceSpeaking is true, flushing only when both clear', () => {
+test('Background gate stays open across status thinking, speech stream, brain.failed, and voice.error', () => {
   const assistant = createAssistant();
   const cingulateEvals: CingulateEvaluatePayload[] = [];
+  const gateEvents: CingulateSetGatePayload[] = [];
   listenSignal<CingulateEvaluatePayload>(assistant, CingulateSignalType.EVALUATE, (v) =>
     cingulateEvals.push(v),
   );
+  listenSignal<CingulateSetGatePayload>(assistant, CingulateSignalType.SET_GATE, (v) =>
+    gateEvents.push(v),
+  );
 
-  // Simulate Prefrontal thinking + streaming speech while Brain finishes
+  assert.equal(assistant.body?.cingulateGateOpen, true);
+
+  // Prefrontal thinking + streaming speech keeps background gate open
   emitSignal(
     assistant,
     PrefrontalSignalType.STATUS_CHANGED,
     { status: 'thinking', timestamp: Date.now() },
     'offscreen-assistant:offscreen-prefrontal',
   );
+  assert.equal(assistant.body?.cingulateGateOpen, true);
   const speechStream = new ReadableStream<string>({
     start(controller) {
       controller.enqueue('Listo.');
@@ -186,6 +219,7 @@ test('Idle gate stays closed while status is thinking or isVoiceSpeaking is true
     'offscreen-assistant:offscreen-prefrontal',
   );
   assert.equal(assistant.body?.isVoiceSpeaking, true);
+  assert.equal(assistant.body?.cingulateGateOpen, true);
 
   emitSignal(
     assistant,
@@ -199,20 +233,19 @@ test('Idle gate stays closed while status is thinking or isVoiceSpeaking is true
     },
     'offscreen-assistant:offscreen-brain',
   );
-  assert.equal(cingulateEvals.length, 0);
-  assert.equal(assistant.body?.deferredCingulateEval?.event, 'brain_failed');
+  assert.equal(cingulateEvals.length, 1);
+  assert.equal(cingulateEvals[0].event, 'brain_failed');
+  assert.equal(assistant.body?.cingulateGateOpen, true);
 
-  // Even if Prefrontal reports listening early, isVoiceSpeaking=true keeps gate closed
   emitSignal(
     assistant,
     PrefrontalSignalType.STATUS_CHANGED,
     { status: 'listening', timestamp: Date.now() },
     'offscreen-assistant:offscreen-prefrontal',
   );
-  assert.equal(cingulateEvals.length, 0);
-  assert.equal(assistant.body?.deferredCingulateEval?.event, 'brain_failed');
+  assert.equal(assistant.body?.cingulateGateOpen, true);
 
-  // Voice error clears isVoiceSpeaking -> gate opens and flushes brain_failed immediately
+  // Voice error clears isVoiceSpeaking without toggling gate
   emitSignal(
     assistant,
     VoiceSignalType.ERROR,
@@ -220,9 +253,8 @@ test('Idle gate stays closed while status is thinking or isVoiceSpeaking is true
     'offscreen-assistant:offscreen-voice',
   );
   assert.equal(assistant.body?.isVoiceSpeaking, false);
-  assert.equal(cingulateEvals.length, 1);
-  assert.equal(cingulateEvals[0].event, 'brain_failed');
-  assert.equal(assistant.body?.deferredCingulateEval, null);
+  assert.equal(assistant.body?.cingulateGateOpen, true);
+  assert.deepEqual(gateEvents, []);
 
   assistant.denervate();
 });
@@ -259,40 +291,57 @@ test('barge-in brain.cancelled preserves existing behavior (clears hasActiveBrai
   assistant.denervate();
 });
 
-test('Deterministic user-data fast-path skips Cingulate and suppresses redundant turn_completed on voice.spoken', () => {
+test('Deterministic user-data fast-path (save_user_data discard) dispatches brain_completed with pageUrl/pageTitle/hostname directly and skips duplicate turn_completed', () => {
   const assistant = createAssistant();
   const cingulateEvals: CingulateEvaluatePayload[] = [];
+  const gateEvents: CingulateSetGatePayload[] = [];
   listenSignal<CingulateEvaluatePayload>(assistant, CingulateSignalType.EVALUATE, (v) =>
     cingulateEvals.push(v),
+  );
+  listenSignal<CingulateSetGatePayload>(assistant, CingulateSignalType.SET_GATE, (v) =>
+    gateEvents.push(v),
+  );
+
+  emitSignal(
+    assistant,
+    BrainSignalType.PAGE_CHANGED,
+    {
+      url: 'https://portal.example/inmueble/555?utm_source=ads#top',
+      title: 'Piso en Retiro 340.000€',
+      source: 'assisted',
+      timestamp: Date.now(),
+    },
+    'offscreen-assistant:offscreen-brain',
   );
 
   emitSignal(
     assistant,
     PrefrontalSignalType.BRAIN_TURN,
-    { turnId: 'turn-ud', userMessage: 'Busco 2 habitaciones', timestamp: Date.now() },
+    { turnId: 'turn-ud', userMessage: 'Descarta este piso porque es muy oscuro', timestamp: Date.now() },
     'offscreen-assistant:offscreen-prefrontal',
   );
   assert.equal(assistant.body?.hasPendingUserTurnEvaluation, true);
+  assert.equal(assistant.body?.cingulateGateOpen, true);
 
   emitSignal(
     assistant,
     BrainSignalType.COMPLETED,
     {
       purpose: BRAIN_EVALUATE_TURN_PURPOSE,
-      tool: 'save_requirements',
+      tool: 'save_user_data',
       args: {},
       result: {
         ok: true,
         domain: 'user-data',
         deterministicFastPath: true,
-        goal: 'Guardar 2 habitaciones',
+        goal: 'Descartar inmueble 555 por poca luz',
         goalStatus: 'achieved',
         attempt: 1,
         attempts: 1,
         maxAttempts: 10,
         rootActionHash: 'root-ud',
       },
-      summary: 'Requisitos guardados',
+      summary: 'Inmueble 555 descartado',
       timestamp: Date.now(),
     },
     'offscreen-assistant:offscreen-brain',
@@ -300,26 +349,38 @@ test('Deterministic user-data fast-path skips Cingulate and suppresses redundant
 
   assert.equal(assistant.body?.hasActiveBrainTurn, false);
   assert.equal(assistant.body?.hasPendingUserTurnEvaluation, false);
-  assert.equal(assistant.body?.deferredCingulateEval, null);
-  assert.equal(cingulateEvals.length, 0);
+  assert.equal(cingulateEvals.length, 1);
+  assert.equal(cingulateEvals[0].event, 'brain_completed');
+  assert.equal(cingulateEvals[0].toolName, 'save_user_data');
+  assert.equal(cingulateEvals[0].pageUrl, 'https://portal.example/inmueble/555');
+  assert.equal(cingulateEvals[0].pageTitle, 'Piso en Retiro 340.000€');
+  assert.equal(cingulateEvals[0].hostname, 'portal.example');
+  assert.equal(assistant.body?.cingulateGateOpen, true);
 
+  // Voice finishes without emitting a duplicate turn_completed
   emitSignal(
     assistant,
     VoiceSignalType.SPOKEN,
-    { text: 'Perfecto, anotado.' },
+    { text: 'Anotado, descarto este piso.' },
     'offscreen-assistant:offscreen-voice',
   );
-  assert.equal(cingulateEvals.length, 0);
-  assert.equal(assistant.body?.deferredCingulateEval, null);
+  assert.equal(cingulateEvals.length, 1);
+  assert.equal(assistant.body?.lastAssistantSpeech, 'Anotado, descarto este piso.');
+  assert.equal(assistant.body?.cingulateGateOpen, true);
+  assert.deepEqual(gateEvents, []);
 
   assistant.denervate();
 });
 
-test('evaluate_user_turn tool none with explicit aim defers goalStatus noop friction and flushes when idle', () => {
+test('evaluate_user_turn tool none with explicit aim dispatches goalStatus noop friction directly and background gate stays open', () => {
   const assistant = createAssistant();
   const cingulateEvals: CingulateEvaluatePayload[] = [];
+  const gateEvents: CingulateSetGatePayload[] = [];
   listenSignal<CingulateEvaluatePayload>(assistant, CingulateSignalType.EVALUATE, (v) =>
     cingulateEvals.push(v),
+  );
+  listenSignal<CingulateSetGatePayload>(assistant, CingulateSignalType.SET_GATE, (v) =>
+    gateEvents.push(v),
   );
 
   emitSignal(
@@ -332,6 +393,7 @@ test('evaluate_user_turn tool none with explicit aim defers goalStatus noop fric
     },
     'offscreen-assistant:offscreen-prefrontal',
   );
+  assert.equal(assistant.body?.cingulateGateOpen, true);
 
   emitSignal(
     assistant,
@@ -348,18 +410,15 @@ test('evaluate_user_turn tool none with explicit aim defers goalStatus noop fric
   );
 
   assert.equal(assistant.body?.hasPendingUserTurnEvaluation, false);
-  assert.equal(cingulateEvals.length, 0);
-  assert.equal(assistant.body?.deferredCingulateEval?.goalStatus, 'noop');
-  assert.equal(assistant.body?.deferredCingulateEval?.toolName, 'none');
-  assert.equal(assistant.body?.deferredCingulateEval?.toolOk, false);
-  assert.equal(assistant.body?.deferredCingulateEval?.aim, 'Activar el filtro de garaje');
+  assert.equal(cingulateEvals.length, 1);
+  assert.equal(cingulateEvals[0].goalStatus, 'noop');
+  assert.equal(cingulateEvals[0].toolName, 'none');
+  assert.equal(cingulateEvals[0].toolOk, false);
+  assert.equal(cingulateEvals[0].aim, 'Activar el filtro de garaje');
 
-  // VoiceSignalType.STOPPED (barge-in/cancel) must NOT flush deferredCingulateEval
   emitSignal(assistant, VoiceSignalType.STOPPED, {}, 'offscreen-assistant:offscreen-voice');
-  assert.equal(cingulateEvals.length, 0);
-  assert.equal(assistant.body?.deferredCingulateEval?.goalStatus, 'noop');
+  assert.equal(assistant.body?.cingulateGateOpen, true);
 
-  // Settling cleanly via VoiceSignalType.SPOKEN / listening flushes noop friction
   emitSignal(
     assistant,
     VoiceSignalType.SPOKEN,
@@ -367,8 +426,8 @@ test('evaluate_user_turn tool none with explicit aim defers goalStatus noop fric
     'offscreen-assistant:offscreen-voice',
   );
   assert.equal(cingulateEvals.length, 1);
-  assert.equal(cingulateEvals[0].goalStatus, 'noop');
-  assert.equal(assistant.body?.deferredCingulateEval, null);
+  assert.equal(assistant.body?.cingulateGateOpen, true);
+  assert.deepEqual(gateEvents, []);
 
   assistant.denervate();
 });
@@ -456,12 +515,47 @@ test('assistant.available deduplicates identical signatures and resets on check-
   assistant.denervate();
 });
 
-test('Mute and PiP close clear deferredCingulateEval and isVoiceSpeaking without leaking evaluations', () => {
+test('Mute and PiP close close gate, clear activeCingulateWriteRequestId and isVoiceSpeaking, and emit voice.stop/hearing.stop/brain.cancel/cingulate.cancel', () => {
   const assistant = createAssistant();
-  const cingulateEvals: CingulateEvaluatePayload[] = [];
-  listenSignal<CingulateEvaluatePayload>(assistant, CingulateSignalType.EVALUATE, (v) =>
-    cingulateEvals.push(v),
+  const gateEvents: CingulateSetGatePayload[] = [];
+  const cingulateCancels: Array<{ reason?: string }> = [];
+  const voiceStops: unknown[] = [];
+  const hearingStops: unknown[] = [];
+  const brainCancels: Array<{ reason?: string }> = [];
+  listenSignal<CingulateSetGatePayload>(assistant, CingulateSignalType.SET_GATE, (v) =>
+    gateEvents.push(v),
   );
+  listenSignal<{ reason?: string }>(assistant, CingulateSignalType.CANCEL, (v) =>
+    cingulateCancels.push(v),
+  );
+  listenSignal(assistant, VoiceSignalType.STOP, (v) => voiceStops.push(v));
+  listenSignal(assistant, HearingSignalType.STOP, (v) => hearingStops.push(v));
+  listenSignal<{ reason?: string }>(assistant, BrainSignalType.CANCEL, (v) =>
+    brainCancels.push(v),
+  );
+
+  assert.equal(assistant.body?.cingulateGateOpen, true);
+
+  emitSignal(
+    assistant,
+    CingulateSignalType.FEEDBACK,
+    {
+      requestId: 'pipe-inflight',
+      event: 'turn_completed',
+      source: 'cloud',
+      items: [
+        {
+          action: 'CREATE_MEMORY',
+          content: 'Prefiere piso luminoso',
+          topic: 'episodic',
+          confidence: 0.9,
+        },
+      ],
+      timestamp: Date.now(),
+    },
+    'offscreen-assistant:offscreen-cingulate',
+  );
+  assert.equal(assistant.body?.activeCingulateWriteRequestId, 'pipe-inflight');
 
   emitSignal(
     assistant,
@@ -469,14 +563,8 @@ test('Mute and PiP close clear deferredCingulateEval and isVoiceSpeaking without
     { text: 'Hablando...' },
     'offscreen-assistant:offscreen-prefrontal',
   );
-  emitSignal(
-    assistant,
-    BrainSignalType.FAILED,
-    { operation: 'click', message: 'Element missing', tool: 'page.click_at', timestamp: Date.now() },
-    'offscreen-assistant:offscreen-brain',
-  );
   assert.equal(assistant.body?.isVoiceSpeaking, true);
-  assert.equal(assistant.body?.deferredCingulateEval?.event, 'brain_failed');
+  assert.equal(assistant.body?.cingulateGateOpen, true);
 
   emitSignal(
     assistant,
@@ -485,8 +573,18 @@ test('Mute and PiP close clear deferredCingulateEval and isVoiceSpeaking without
     'offscreen-assistant:communication',
   );
   assert.equal(assistant.body?.isVoiceSpeaking, false);
-  assert.equal(assistant.body?.deferredCingulateEval, null);
-  assert.equal(cingulateEvals.length, 0);
+  assert.equal(assistant.body?.activeCingulateWriteRequestId, null);
+  assert.equal(assistant.body?.cingulateGateOpen, false);
+  assert.equal(voiceStops.length, 1);
+  assert.equal(hearingStops.length, 1);
+  assert.equal(brainCancels.length, 1);
+  assert.equal(brainCancels[0].reason, 'pip-closed');
+  assert.equal(cingulateCancels.length, 1);
+  assert.equal(cingulateCancels[0].reason, 'pip_closed');
+  assert.deepEqual(
+    gateEvents.map((g) => g.open),
+    [false],
+  );
 
   assistant.denervate();
 });
@@ -589,131 +687,211 @@ test('Mute defense-in-depth drops prefrontal speech-stream/speak and barge-in in
   assistant.denervate();
 });
 
-test('Hardened Cingulate idle gate does not flush on voice.stopped or onUserSpeechEnd, and blocks during waiting/confirmation', async () => {
+test('Asymmetric Cingulate idle gate does not open on voice.stopped or onUserSpeechEnd, blocks during waiting/confirmation, and closes on user speech/barge-in/mute', async () => {
   const assistant = createAssistant();
-  const cingulateEvals: CingulateEvaluatePayload[] = [];
-  listenSignal<CingulateEvaluatePayload>(assistant, CingulateSignalType.EVALUATE, (v) =>
-    cingulateEvals.push(v),
+  const registry = (assistant as unknown as { registry?: Map<string, { pulse?: () => void }> })
+    .registry;
+  const prefrontal = registry?.get('offscreen-assistant:offscreen-prefrontal');
+  if (prefrontal) {
+    prefrontal.pulse = () => {};
+  }
+  const voice = registry?.get('offscreen-assistant:offscreen-voice');
+  if (voice) {
+    voice.pulse = () => {};
+  }
+  const gateEvents: CingulateSetGatePayload[] = [];
+  listenSignal<CingulateSetGatePayload>(assistant, CingulateSignalType.SET_GATE, (v) =>
+    gateEvents.push(v),
   );
 
-  // Enqueue a deferred failure while status is waiting (not listening/ready)
-  emitSignal(
-    assistant,
-    PrefrontalSignalType.STATUS_CHANGED,
-    { status: 'waiting', timestamp: Date.now() },
-    'offscreen-assistant:offscreen-prefrontal',
-  );
-  emitSignal(
-    assistant,
-    BrainSignalType.FAILED,
-    { operation: 'click', message: 'Missing', tool: 'page.click_at', timestamp: Date.now() },
-    'offscreen-assistant:offscreen-brain',
-  );
-  assert.equal(assistant.body?.deferredCingulateEval?.event, 'brain_failed');
+  assert.equal(assistant.body?.cingulateGateOpen, true);
 
-  // voice.stopped must NOT flush
-  emitSignal(assistant, VoiceSignalType.STOPPED, {}, 'offscreen-assistant:offscreen-voice');
-  assert.equal(cingulateEvals.length, 0);
-
-  // Wire a Hearing stream and drive onUserSpeechStart -> onUserSpeechEnd while status is listening
-  emitSignal(
-    assistant,
-    PrefrontalSignalType.STATUS_CHANGED,
-    { status: 'listening', timestamp: Date.now() },
-    'offscreen-assistant:offscreen-prefrontal',
-  );
-  // Transitioning to listening while idle DOES flush the first eval
-  assert.equal(cingulateEvals.length, 1);
-
-  // Queue another deferred eval while user is speaking and verify onUserSpeechEnd does NOT flush
   let streamController: ReadableStreamDefaultController<TranscriptDelta> | null = null;
-  const hearingStream = new ReadableStream<TranscriptDelta>({
-    start(controller) {
-      streamController = controller;
-    },
-  });
-  emitSignal(
-    assistant,
-    HearingSignalType.STREAM,
-    { stream: hearingStream },
-    'offscreen-assistant:offscreen-hearing',
-  );
+  try {
+    // Active turns, waiting status, voice, speech, barge-in, and confirmations keep background gate open
+    emitSignal(
+      assistant,
+      PrefrontalSignalType.STATUS_CHANGED,
+      { status: 'waiting', timestamp: Date.now() },
+      'offscreen-assistant:offscreen-prefrontal',
+    );
+    assert.equal(assistant.body?.cingulateGateOpen, true);
 
-  streamController?.enqueue({
-    delta: 'busca',
-    accumulated: 'busca',
-    preview: 'busca',
-    isFinal: false,
-  });
-  await new Promise((resolve) => setTimeout(resolve, 10));
-  assert.equal(assistant.body?.isUserSpeaking, true);
+    emitSignal(assistant, VoiceSignalType.STOPPED, {}, 'offscreen-assistant:offscreen-voice');
+    assert.equal(assistant.body?.cingulateGateOpen, true);
 
-  emitSignal(
-    assistant,
-    BrainSignalType.FAILED,
-    { operation: 'scroll', message: 'Stuck', tool: 'page.scroll', timestamp: Date.now() },
-    'offscreen-assistant:offscreen-brain',
-  );
-  assert.equal(assistant.body?.deferredCingulateEval?.event, 'brain_failed');
+    emitSignal(
+      assistant,
+      PrefrontalSignalType.STATUS_CHANGED,
+      { status: 'listening', timestamp: Date.now() },
+      'offscreen-assistant:offscreen-prefrontal',
+    );
+    assert.equal(assistant.body?.cingulateGateOpen, true);
 
-  streamController?.enqueue({
-    delta: '',
-    accumulated: 'busca',
-    preview: 'busca',
-    isFinal: true,
-  });
-  await new Promise((resolve) => setTimeout(resolve, 10));
-  assert.equal(assistant.body?.isUserSpeaking, false);
-  // onUserSpeechEnd must NOT have flushed Cingulate before Prefrontal enters thinking
-  assert.equal(cingulateEvals.length, 1);
-  assert.equal(assistant.body?.deferredCingulateEval?.event, 'brain_failed');
+    const hearingStream = new ReadableStream<TranscriptDelta>({
+      start(controller) {
+        streamController = controller;
+      },
+    });
+    emitSignal(
+      assistant,
+      HearingSignalType.STREAM,
+      { stream: hearingStream },
+      'offscreen-assistant:offscreen-hearing',
+    );
 
-  // Active confirmation also blocks idle flush even on status-changed('listening')
-  emitSignal(
-    assistant,
-    BrainSignalType.CONFIRMATION_REQUIRED,
-    {
-      taskId: 'task-c1',
-      confirmationId: 'conf-c1',
-      title: 'Borrar guardado',
-      summary: 'Eliminar propiedad guardada',
-      voiceCommand: 'Confirmo borrar guardado',
-      expiresAt: Date.now() + 60_000,
-      timestamp: Date.now(),
-    },
-    'offscreen-assistant:offscreen-brain',
-  );
-  emitSignal(
-    assistant,
-    PrefrontalSignalType.STATUS_CHANGED,
-    { status: 'listening', timestamp: Date.now() },
-    'offscreen-assistant:offscreen-prefrontal',
-  );
-  assert.equal(cingulateEvals.length, 1);
+    streamController?.enqueue({
+      delta: 'busca',
+      accumulated: 'busca',
+      preview: 'busca',
+      isFinal: false,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(assistant.body?.isUserSpeaking, true);
+    assert.equal(assistant.body?.cingulateGateOpen, true);
 
-  // Resolving confirmation and returning to listening flushes cleanly
-  emitSignal(
-    assistant,
-    BrainSignalType.CONFIRMATION_RESOLVED,
-    {
-      taskId: 'task-c1',
-      confirmationId: 'conf-c1',
-      status: 'approved',
-      timestamp: Date.now(),
-    },
-    'offscreen-assistant:offscreen-brain',
-  );
-  emitSignal(
-    assistant,
-    PrefrontalSignalType.STATUS_CHANGED,
-    { status: 'listening', timestamp: Date.now() },
-    'offscreen-assistant:offscreen-prefrontal',
-  );
-  assert.equal(cingulateEvals.length, 2);
-  assert.equal(assistant.body?.deferredCingulateEval, null);
+    streamController?.enqueue({
+      delta: '',
+      accumulated: 'busca',
+      preview: 'busca',
+      isFinal: true,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(assistant.body?.isUserSpeaking, false);
+    assert.equal(assistant.body?.cingulateGateOpen, true);
 
-  streamController?.close();
-  assistant.denervate();
+    emitSignal(
+      assistant,
+      BrainSignalType.CONFIRMATION_REQUIRED,
+      {
+        taskId: 'task-c1',
+        confirmationId: 'conf-c1',
+        title: 'Borrar guardado',
+        summary: 'Eliminar propiedad guardada',
+        voiceCommand: 'Confirmo borrar guardado',
+        expiresAt: Date.now() + 60_000,
+        timestamp: Date.now(),
+      },
+      'offscreen-assistant:offscreen-brain',
+    );
+    assert.equal(assistant.body?.cingulateGateOpen, true);
+
+    emitSignal(
+      assistant,
+      BrainSignalType.CONFIRMATION_RESOLVED,
+      {
+        taskId: 'task-c1',
+        confirmationId: 'conf-c1',
+        status: 'approved',
+        timestamp: Date.now(),
+      },
+      'offscreen-assistant:offscreen-brain',
+    );
+    assert.equal(assistant.body?.cingulateGateOpen, true);
+
+    // Real barge-in keeps background gate open
+    const voiceStops: unknown[] = [];
+    listenSignal(assistant, VoiceSignalType.STOP, (v) => voiceStops.push(v));
+    emitSignal(
+      assistant,
+      PrefrontalSignalType.SPEAK,
+      { text: 'Probando barge-in.' },
+      'offscreen-assistant:offscreen-prefrontal',
+    );
+    assert.equal(assistant.body?.cingulateGateOpen, true);
+    streamController?.enqueue({
+      delta: 'para',
+      accumulated: 'para',
+      preview: 'para',
+      isFinal: false,
+      bargeIn: true,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(voiceStops.length, 1);
+    assert.equal(assistant.body?.isVoiceSpeaking, false);
+    assert.equal(assistant.body?.cingulateGateOpen, true);
+
+    streamController?.enqueue({
+      delta: '',
+      accumulated: 'para busca',
+      preview: 'para busca',
+      isFinal: true,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(assistant.body?.cingulateGateOpen, true);
+    assert.deepEqual(gateEvents, []);
+
+    // 1. Mute closes gate; unmute while exploring re-opens gate
+    emitSignal(
+      assistant,
+      CommunicationSignalType.CHANGED,
+      { event: ASSISTANT_STORAGE_EVENTS.PIP_OPENED, value: { language: 'es', timestamp: Date.now() } },
+      'offscreen-assistant:communication',
+    );
+    emitSignal(
+      assistant,
+      CommunicationSignalType.CHANGED,
+      { event: AssistantSignalType.WAIT, value: { muted: true, timestamp: Date.now() } },
+      'offscreen-assistant:communication',
+    );
+    assert.equal(assistant.body?.cingulateGateOpen, false);
+
+    emitSignal(
+      assistant,
+      CommunicationSignalType.CHANGED,
+      { event: AssistantSignalType.WAIT, value: { muted: false, timestamp: Date.now() } },
+      'offscreen-assistant:communication',
+    );
+    assert.equal(assistant.body?.cingulateGateOpen, true);
+
+    // 2. PiP close closes gate; PiP reopen re-opens gate
+    emitSignal(
+      assistant,
+      CommunicationSignalType.CHANGED,
+      { event: ASSISTANT_STORAGE_EVENTS.PIP_CLOSED, value: { language: 'es', timestamp: Date.now() } },
+      'offscreen-assistant:communication',
+    );
+    assert.equal(assistant.body?.cingulateGateOpen, false);
+
+    emitSignal(
+      assistant,
+      CommunicationSignalType.CHANGED,
+      { event: ASSISTANT_STORAGE_EVENTS.PIP_OPENED, value: { language: 'es', timestamp: Date.now() } },
+      'offscreen-assistant:communication',
+    );
+    assert.equal(assistant.body?.cingulateGateOpen, true);
+
+    // 3. cingulate.ready(false) closes gate; cingulate.ready(true) re-opens even while status is waiting
+    emitSignal(
+      assistant,
+      PrefrontalSignalType.STATUS_CHANGED,
+      { status: 'waiting', timestamp: Date.now() },
+      'offscreen-assistant:offscreen-prefrontal',
+    );
+    emitSignal(
+      assistant,
+      CingulateSignalType.READY,
+      { llmAvailable: false, timestamp: Date.now() },
+      'offscreen-assistant:offscreen-cingulate',
+    );
+    assert.equal(assistant.body?.cingulateGateOpen, false);
+
+    emitSignal(
+      assistant,
+      CingulateSignalType.READY,
+      { llmAvailable: true, timestamp: Date.now() },
+      'offscreen-assistant:offscreen-cingulate',
+    );
+    assert.equal(assistant.body?.cingulateGateOpen, true);
+
+    assert.deepEqual(
+      gateEvents.map((g) => g.open),
+      [false, true, false, true, false, true],
+    );
+  } finally {
+    streamController?.close();
+    assistant.denervate();
+  }
 });
 
 test('Confirmation relay forwards required/decision/resolved and hard-locks new prefrontal.brain-turn', () => {
@@ -1175,4 +1353,1083 @@ test('PagesAssistantUca dispatches unwrapped @onStorageChanged events via dispat
   assert.deepEqual(transcriptEvents, [{ delta: 'busco piso', isFinal: true }]);
 
   pageAssistant.denervate();
+});
+
+test('Confirmation relay propagates summaries, category, origin, rememberable, rememberVoiceCommand, and rememberForSite intact', () => {
+  const assistant = createAssistant();
+  const toPrefrontalRequired: Array<Record<string, unknown>> = [];
+  const toBrainResponses: Array<Record<string, unknown>> = [];
+
+  listenSignal<Record<string, unknown>>(
+    assistant,
+    PrefrontalSignalType.CONFIRMATION_REQUIRED,
+    (v) => toPrefrontalRequired.push(v),
+  );
+  listenSignal<Record<string, unknown>>(
+    assistant,
+    BrainSignalType.CONFIRMATION_RESPONSE,
+    (v) => toBrainResponses.push(v),
+  );
+
+  emitSignal(
+    assistant,
+    BrainSignalType.CONFIRMATION_REQUIRED,
+    {
+      taskId: 'task_rel_1',
+      confirmationId: 'conf_rel_1',
+      title: 'Aplicar filtros',
+      summary: 'Aplicar precio máximo 1200 €',
+      summaries: ['Precio máximo 1200 €', '2 habitaciones'],
+      category: 'filters',
+      origin: 'https://portal.example',
+      rememberable: true,
+      voiceCommand: 'Confirmo aplicar filtros',
+      rememberVoiceCommand: 'Confirmo y recordar en este sitio',
+      expiresAt: Date.now() + 60_000,
+      timestamp: Date.now(),
+    },
+    'offscreen-assistant:offscreen-brain',
+  );
+
+  assert.equal(toPrefrontalRequired.length, 1);
+  assert.deepEqual(toPrefrontalRequired[0].summaries, ['Precio máximo 1200 €', '2 habitaciones']);
+  assert.equal(toPrefrontalRequired[0].category, 'filters');
+  assert.equal(toPrefrontalRequired[0].origin, 'https://portal.example');
+  assert.equal(toPrefrontalRequired[0].rememberable, true);
+  assert.equal(toPrefrontalRequired[0].rememberVoiceCommand, 'Confirmo y recordar en este sitio');
+
+  emitSignal(
+    assistant,
+    PrefrontalSignalType.CONFIRMATION_DECISION,
+    {
+      taskId: 'task_rel_1',
+      confirmationId: 'conf_rel_1',
+      approved: true,
+      source: 'voice',
+      rememberForSite: true,
+      timestamp: Date.now(),
+    },
+    'offscreen-assistant:offscreen-prefrontal',
+  );
+
+  assert.equal(toBrainResponses.length, 1);
+  assert.equal(toBrainResponses[0].rememberForSite, true);
+  assert.equal(toBrainResponses[0].approved, true);
+  assert.equal(assistant.body?.activePendingConfirmation, null);
+
+  assistant.denervate();
+});
+
+test('brain.confirmation-resolved immediately stops active confirmation TTS when matching activePendingConfirmation', () => {
+  const assistant = createAssistant();
+  const eventOrder: string[] = [];
+  const feedSpokenValues: Array<{ isSpeaking?: boolean }> = [];
+  const spokenCommEvents: Array<{ event?: string }> = [];
+
+  listenSignal(assistant, VoiceSignalType.STOP, () => eventOrder.push('voice.stop'));
+  listenSignal<{ isSpeaking?: boolean }>(assistant, HearingSignalType.FEED_SPOKEN, (v) => {
+    eventOrder.push('hearing.feed-spoken');
+    feedSpokenValues.push(v);
+  });
+  listenSignal<{ event?: string }>(assistant, CommunicationSignalType.SET, (v) => {
+    if (v?.event === 'assistant.spoken') {
+      spokenCommEvents.push(v);
+    }
+  });
+  listenSignal(assistant, PrefrontalSignalType.CONFIRMATION_RESOLVED, () =>
+    eventOrder.push('prefrontal.confirmation-resolved'),
+  );
+
+  emitSignal(
+    assistant,
+    BrainSignalType.CONFIRMATION_REQUIRED,
+    {
+      taskId: 'task-cut',
+      confirmationId: 'conf-cut-1',
+      title: 'Aplicar filtro',
+      summary: 'Aplicar 2 habitaciones',
+      voiceCommand: 'Confirmo aplicar filtro',
+      expiresAt: Date.now() + 60_000,
+      timestamp: Date.now(),
+    },
+    'offscreen-assistant:offscreen-brain',
+  );
+  emitSignal(
+    assistant,
+    PrefrontalSignalType.SPEAK,
+    { text: 'Para aplicar el filtro, di Confirmo aplicar filtro.' },
+    'offscreen-assistant:offscreen-prefrontal',
+  );
+  assert.equal(assistant.body?.isVoiceSpeaking, true);
+  assert.equal(assistant.body?.status, 'speaking');
+
+  // PiP click resolves confirmation while TTS is actively speaking -> stops voice and resumes Hearing before relaying
+  emitSignal(
+    assistant,
+    BrainSignalType.CONFIRMATION_RESOLVED,
+    {
+      taskId: 'task-cut',
+      confirmationId: 'conf-cut-1',
+      status: 'approved',
+      timestamp: Date.now(),
+    },
+    'offscreen-assistant:offscreen-brain',
+  );
+
+  assert.equal(assistant.body?.activePendingConfirmation, null);
+  assert.equal(assistant.body?.isVoiceSpeaking, false);
+  assert.equal(assistant.body?.status, 'listening');
+  assert.equal(assistant.body?.speechText, undefined);
+  assert.deepEqual(feedSpokenValues, [{ isSpeaking: false }]);
+  assert.equal(spokenCommEvents.length, 1);
+  assert.deepEqual(eventOrder, [
+    'hearing.feed-spoken',
+    'voice.stop',
+    'prefrontal.confirmation-resolved',
+  ]);
+
+  // Mismatched confirmationId while speaking new announcement must NOT stop voice
+  eventOrder.length = 0;
+  emitSignal(
+    assistant,
+    BrainSignalType.CONFIRMATION_REQUIRED,
+    {
+      taskId: 'task-cut',
+      confirmationId: 'conf-cut-2',
+      title: 'Enviar formulario',
+      summary: 'Enviar',
+      voiceCommand: 'Confirmo enviar',
+      expiresAt: Date.now() + 60_000,
+      timestamp: Date.now(),
+    },
+    'offscreen-assistant:offscreen-brain',
+  );
+  emitSignal(
+    assistant,
+    PrefrontalSignalType.SPEAK,
+    { text: 'Para enviar, di Confirmo enviar.' },
+    'offscreen-assistant:offscreen-prefrontal',
+  );
+  emitSignal(
+    assistant,
+    BrainSignalType.CONFIRMATION_RESOLVED,
+    {
+      taskId: 'task-cut',
+      confirmationId: 'conf-cut-1',
+      status: 'cancelled',
+      timestamp: Date.now(),
+    },
+    'offscreen-assistant:offscreen-brain',
+  );
+
+  assert.equal(assistant.body?.activePendingConfirmation?.confirmationId, 'conf-cut-2');
+  assert.equal(assistant.body?.isVoiceSpeaking, true);
+  assert.deepEqual(eventOrder, ['prefrontal.confirmation-resolved']);
+
+  assistant.denervate();
+});
+
+test('Burst-safe direct cingulate.evaluate emits back-to-back brain_preempted + brain_failed with unique envelope tokens', () => {
+  const assistant = createAssistant();
+  const cingulateEvals: CingulateEvaluatePayload[] = [];
+  const seenTokens: string[] = [];
+  listenSignal<CingulateEvaluatePayload>(assistant, CingulateSignalType.EVALUATE, (v) => {
+    cingulateEvals.push(v);
+    if (assistant.body?.pendingCingulateEvaluatePayload?.token) {
+      seenTokens.push(assistant.body.pendingCingulateEvaluatePayload.token);
+    }
+  });
+
+  // Back-to-back brain_preempted + brain_failed in the same millisecond
+  emitSignal(
+    assistant,
+    BrainSignalType.CANCELLED,
+    {
+      reason: 'superseded_by_turn',
+      preemptedGoal: {
+        aim: 'Abrir filtros',
+        rootActionHash: 'root-burst-1',
+        attempts: 2,
+        maxAttempts: 10,
+        hostname: 'portal.example',
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-assistant:offscreen-brain',
+  );
+  emitSignal(
+    assistant,
+    BrainSignalType.FAILED,
+    {
+      operation: 'click',
+      message: 'Control missing',
+      tool: 'page.click_at',
+      aim: 'Abrir filtros',
+      rootActionHash: 'root-burst-2',
+      timestamp: Date.now(),
+    },
+    'offscreen-assistant:offscreen-brain',
+  );
+
+  // Identical repeated failure back-to-back also avoids uca-core isValueEqual suppression
+  emitSignal(
+    assistant,
+    BrainSignalType.FAILED,
+    {
+      operation: 'click',
+      message: 'Control missing',
+      tool: 'page.click_at',
+      aim: 'Abrir filtros',
+      rootActionHash: 'root-burst-2',
+      timestamp: Date.now(),
+    },
+    'offscreen-assistant:offscreen-brain',
+  );
+
+  assert.equal(cingulateEvals.length, 3);
+  assert.equal(cingulateEvals[0].event, 'brain_preempted');
+  assert.equal(cingulateEvals[1].event, 'brain_failed');
+  assert.equal(cingulateEvals[2].event, 'brain_failed');
+  assert.equal(seenTokens.length, 3);
+  assert.equal(new Set(seenTokens).size, 3);
+
+  assistant.denervate();
+});
+
+test('Cingulate feedback -> hippocampus.consolidate -> write-ack round-trip merges createdIds only into activeRecalledMemoryIds and handles failures', () => {
+  const assistant = createAssistant();
+  const registry = (assistant as unknown as { registry?: Map<string, { pulse?: () => void }> })
+    .registry;
+  const hippo = registry?.get('offscreen-assistant:offscreen-hippocampus');
+  if (hippo) {
+    hippo.pulse = () => {};
+  }
+
+  const consolidates: Array<{ requestId?: string; items: unknown[] }> = [];
+  const writeAcks: CingulateWriteAckPayload[] = [];
+  const cingulateEvals: CingulateEvaluatePayload[] = [];
+  const brainTurns: Array<{ turnId: string }> = [];
+
+  listenSignal<(typeof consolidates)[number]>(assistant, HippocampusSignalType.CONSOLIDATE, (v) =>
+    consolidates.push(v),
+  );
+  listenSignal<CingulateWriteAckPayload>(assistant, CingulateSignalType.WRITE_ACK, (v) =>
+    writeAcks.push(v),
+  );
+  listenSignal<CingulateEvaluatePayload>(assistant, CingulateSignalType.EVALUATE, (v) =>
+    cingulateEvals.push(v),
+  );
+  listenSignal<(typeof brainTurns)[number]>(assistant, BrainSignalType.TURN, (v) =>
+    brainTurns.push(v),
+  );
+
+  // Seed recalled Tier-1 + Tier-2 + Tier-3 IDs
+  emitSignal(
+    assistant,
+    HippocampusSignalType.RECALLED,
+    {
+      requestId: 'seed-recall',
+      purpose: 'turn',
+      query: 'piso',
+      tier1: [{ id: 't1-1', content: 'Tutear' }],
+      tier2: [{ id: 't2-1', content: 'Abrir filtros' }],
+      tier3: [{ id: 't3-1', content: 'Descartado' }],
+      tier2Formatted: '',
+      tier3Formatted: '',
+      estimatedTokens: 10,
+      timestamp: Date.now(),
+    },
+    'offscreen-assistant:offscreen-hippocampus',
+  );
+
+  // 1) Round-trip success: cingulate.feedback -> hippocampus.consolidate -> hippocampus.consolidated -> cingulate.write-ack
+  emitSignal(
+    assistant,
+    CingulateSignalType.FEEDBACK,
+    {
+      requestId: 'pipe-req-1',
+      sessionId: 'sess-1',
+      event: 'turn_completed',
+      source: 'cloud',
+      items: [
+        {
+          action: 'CREATE_MEMORY',
+          content: 'Prefiere trato cercano',
+          topic: 'preferences',
+          confidence: 0.92,
+          isNorm: true,
+        },
+      ],
+      timestamp: Date.now(),
+    },
+    'offscreen-assistant:offscreen-cingulate',
+  );
+  assert.equal(consolidates.length, 1);
+  assert.equal(consolidates[0].requestId, 'pipe-req-1');
+  assert.equal(assistant.body?.activeCingulateWriteRequestId, 'pipe-req-1');
+
+  emitSignal(
+    assistant,
+    HippocampusSignalType.CONSOLIDATED,
+    {
+      requestId: 'pipe-req-1',
+      appliedCount: 1,
+      createdIds: ['t1-created-1'],
+      updatedIds: ['t2-1'],
+      forgottenIds: [],
+      totalMemories: 4,
+      timestamp: Date.now(),
+    },
+    'offscreen-assistant:offscreen-hippocampus',
+  );
+  assert.equal(assistant.body?.activeCingulateWriteRequestId, null);
+  assert.equal(writeAcks.length, 1);
+  assert.equal(writeAcks[0].requestId, 'pipe-req-1');
+  assert.equal(writeAcks[0].ok, true);
+  assert.deepEqual(writeAcks[0].createdIds, ['t1-created-1']);
+  assert.deepEqual(writeAcks[0].updatedIds, ['t2-1']);
+  assert.deepEqual(assistant.body?.activeRecalledMemoryIds, [
+    't1-1',
+    't2-1',
+    't3-1',
+    't1-created-1',
+  ]);
+  // activeNonTier1MemoryIds must remain strictly isolated from consolidated createdIds!
+  assert.deepEqual(assistant.body?.activeNonTier1MemoryIds, ['t2-1', 't3-1']);
+
+  // Verify subsequent passive_observation still excludes created Tier-1 ID
+  emitSignal(
+    assistant,
+    BrainSignalType.COMPLETED,
+    {
+      purpose: BRAIN_VISUAL_EVENT_PURPOSE,
+      tool: 'visual_event',
+      args: {},
+      result: { origin: 'user', url: 'https://portal.example/piso/9', title: 'Piso 9' },
+      summary: 'Viendo Piso 9',
+      timestamp: Date.now(),
+    },
+    'offscreen-assistant:offscreen-brain',
+  );
+  assert.equal(cingulateEvals.length, 1);
+  assert.deepEqual(cingulateEvals[0].recalledMemoryIds, ['t2-1', 't3-1']);
+
+  // 2) Failure path: hippocampus.error matching activeCingulateWriteRequestId emits write-ack ok=false without releasing unrelated stagedBrainTurnPayload
+  emitSignal(
+    assistant,
+    HippocampusSignalType.READY,
+    { embeddingsReady: true, timestamp: Date.now() },
+    'offscreen-assistant:offscreen-hippocampus',
+  );
+  emitSignal(
+    assistant,
+    PrefrontalSignalType.BRAIN_TURN,
+    { turnId: 'turn-staged', userMessage: 'Filtra balcón', timestamp: Date.now() },
+    'offscreen-assistant:offscreen-prefrontal',
+  );
+  assert.equal(brainTurns.length, 0);
+
+  emitSignal(
+    assistant,
+    CingulateSignalType.FEEDBACK,
+    {
+      requestId: 'pipe-req-2',
+      event: 'brain_failed',
+      source: 'cloud',
+      items: [
+        {
+          action: 'CREATE_MEMORY',
+          content: 'Abrir panel antes de filtrar',
+          topic: 'learning',
+          confidence: 0.88,
+        },
+      ],
+      timestamp: Date.now(),
+    },
+    'offscreen-assistant:offscreen-cingulate',
+  );
+  assert.equal(assistant.body?.activeCingulateWriteRequestId, 'pipe-req-2');
+
+  emitSignal(
+    assistant,
+    HippocampusSignalType.ERROR,
+    {
+      requestId: 'pipe-req-2',
+      operation: 'consolidate',
+      message: 'IndexedDB write failed',
+      timestamp: Date.now(),
+    },
+    'offscreen-assistant:offscreen-hippocampus',
+  );
+  assert.equal(assistant.body?.activeCingulateWriteRequestId, null);
+  assert.equal(writeAcks.length, 2);
+  assert.equal(writeAcks[1].requestId, 'pipe-req-2');
+  assert.equal(writeAcks[1].ok, false);
+  // Staged turn was NOT falsely released by write error
+  assert.equal(brainTurns.length, 0);
+
+  // 3) Empty feedback items with requestId immediately acks ok=false without calling consolidate
+  emitSignal(
+    assistant,
+    CingulateSignalType.FEEDBACK,
+    {
+      requestId: 'pipe-req-empty',
+      event: 'turn_completed',
+      source: 'cloud',
+      items: [],
+      timestamp: Date.now(),
+    },
+    'offscreen-assistant:offscreen-cingulate',
+  );
+  assert.equal(consolidates.length, 2);
+  assert.equal(writeAcks.length, 3);
+  assert.equal(writeAcks[2].requestId, 'pipe-req-empty');
+  assert.equal(writeAcks[2].ok, false);
+  assert.equal(assistant.body?.activeCingulateWriteRequestId, null);
+
+  // 4) Matching staged turnId error still releases stagedBrainTurnPayload cleanly
+  emitSignal(
+    assistant,
+    HippocampusSignalType.ERROR,
+    {
+      requestId: 'turn-staged',
+      operation: 'recall',
+      message: 'Recall failed',
+      timestamp: Date.now(),
+    },
+    'offscreen-assistant:offscreen-hippocampus',
+  );
+  assert.equal(brainTurns.length, 1);
+  assert.equal(brainTurns[0].turnId, 'turn-staged');
+
+  assistant.denervate();
+});
+
+test('Passive origin=user visual analysis dispatches passive_observation directly with non-Tier-1 IDs without clearing hasActiveBrainTurn', () => {
+  const assistant = createAssistant();
+  const cingulateEvals: CingulateEvaluatePayload[] = [];
+  listenSignal<CingulateEvaluatePayload>(assistant, CingulateSignalType.EVALUATE, (v) =>
+    cingulateEvals.push(v),
+  );
+
+  // Simulate recalled Tier-1 + Tier-2 + Tier-3 IDs; passive_observation must only receive non-Tier-1 IDs
+  emitSignal(
+    assistant,
+    HippocampusSignalType.RECALLED,
+    {
+      requestId: 'bg-recall',
+      purpose: 'turn',
+      query: 'piso',
+      tier1: [{ id: 't1-1', content: 'Tutear' }],
+      tier2: [{ id: 't2-1', content: 'Abrir filtros' }],
+      tier3: [{ id: 't3-1', content: 'Descartado' }],
+      tier2Formatted: '',
+      tier3Formatted: '',
+      estimatedTokens: 10,
+      timestamp: Date.now(),
+    },
+    'offscreen-assistant:offscreen-hippocampus',
+  );
+
+  // Active brain turn in flight
+  emitSignal(
+    assistant,
+    PrefrontalSignalType.BRAIN_TURN,
+    { turnId: 'turn-active', userMessage: 'Mira este piso', timestamp: Date.now() },
+    'offscreen-assistant:offscreen-prefrontal',
+  );
+  assert.equal(assistant.body?.hasActiveBrainTurn, true);
+  assert.equal(assistant.body?.hasPendingUserTurnEvaluation, true);
+
+  // First passive observation
+  emitSignal(
+    assistant,
+    BrainSignalType.COMPLETED,
+    {
+      purpose: BRAIN_VISUAL_EVENT_PURPOSE,
+      tool: 'visual_event',
+      args: {},
+      result: {
+        origin: 'user',
+        url: 'https://portal.example/piso/1?utm_campaign=abc',
+        title: 'Piso 1',
+      },
+      summary: 'Primera observación',
+      timestamp: Date.now(),
+    },
+    'offscreen-assistant:offscreen-brain',
+  );
+
+  // Second passive observation emits directly (StreamPipeline handles coalescing)
+  emitSignal(
+    assistant,
+    BrainSignalType.COMPLETED,
+    {
+      purpose: BRAIN_VISUAL_EVENT_PURPOSE,
+      tool: 'visual_event',
+      args: {},
+      result: {
+        origin: 'user',
+        url: 'https://portal.example/piso/2?ref=home#gallery',
+        title: 'Piso 2',
+      },
+      summary: 'Segunda observación',
+      timestamp: Date.now(),
+    },
+    'offscreen-assistant:offscreen-brain',
+  );
+
+  assert.equal(assistant.body?.hasActiveBrainTurn, true);
+  assert.equal(assistant.body?.hasPendingUserTurnEvaluation, true);
+  assert.equal(cingulateEvals.length, 2);
+  assert.equal(cingulateEvals[1].event, 'passive_observation');
+  assert.equal(cingulateEvals[1].pageUrl, 'https://portal.example/piso/2');
+  assert.equal(cingulateEvals[1].pageTitle, 'Piso 2');
+  assert.equal(cingulateEvals[1].toolSummary, 'Segunda observación');
+  assert.deepEqual(cingulateEvals[1].recalledMemoryIds, ['t2-1', 't3-1']);
+
+  assistant.denervate();
+});
+
+test('brain.page-changed triggers deduplicated anticipatory hippocampus.recall and enriches brain-turn recall query', () => {
+  const assistant = createAssistant();
+  const registry = (assistant as unknown as { registry?: Map<string, { pulse?: () => void }> })
+    .registry;
+  const hippo = registry?.get('offscreen-assistant:offscreen-hippocampus');
+  if (hippo) {
+    hippo.pulse = () => {};
+  }
+  const recalls: Array<{ requestId?: string; query: string }> = [];
+  const brainTurns: Array<{ turnId: string; learnedMemories?: string }> = [];
+
+  listenSignal<(typeof recalls)[number]>(assistant, HippocampusSignalType.RECALL, (v) =>
+    recalls.push(v),
+  );
+  listenSignal<(typeof brainTurns)[number]>(assistant, BrainSignalType.TURN, (v) =>
+    brainTurns.push(v),
+  );
+
+  emitSignal(
+    assistant,
+    HippocampusSignalType.READY,
+    { embeddingsReady: true, timestamp: Date.now() },
+    'offscreen-assistant:offscreen-hippocampus',
+  );
+
+  // First page-changed triggers anticipatory page_recall_*
+  emitSignal(
+    assistant,
+    BrainSignalType.PAGE_CHANGED,
+    {
+      url: 'https://portal.example/inmueble/77?b=2&a=1&utm_source=x#photos',
+      title: 'Ático Salamanca',
+      source: 'assisted',
+      timestamp: Date.now(),
+    },
+    'offscreen-assistant:offscreen-brain',
+  );
+  assert.equal(recalls.length, 1);
+  assert.ok(recalls[0].requestId?.startsWith('page_recall_'));
+  assert.ok(recalls[0].query.includes('Ático Salamanca'));
+  assert.ok(recalls[0].query.includes('https://portal.example/inmueble/77?a=1&b=2'));
+  assert.ok(recalls[0].query.includes('portal.example'));
+
+  // Same canonical URL (even with different param order / hash / utm) does NOT re-trigger
+  emitSignal(
+    assistant,
+    BrainSignalType.PAGE_CHANGED,
+    {
+      url: 'https://portal.example/inmueble/77?a=1&b=2&fbclid=xyz#desc',
+      title: 'Ático Salamanca',
+      source: 'manual',
+      timestamp: Date.now(),
+    },
+    'offscreen-assistant:offscreen-brain',
+  );
+  assert.equal(recalls.length, 1);
+
+  // Incoming brain-turn enriches recall query with pageTitle + pageUrl + hostname and waits for its turnId recall
+  emitSignal(
+    assistant,
+    PrefrontalSignalType.BRAIN_TURN,
+    { turnId: 'turn-enriched', userMessage: 'Qué opinas de este piso', timestamp: Date.now() },
+    'offscreen-assistant:offscreen-prefrontal',
+  );
+  assert.equal(recalls.length, 2);
+  assert.equal(recalls[1].requestId, 'turn-enriched');
+  assert.ok(recalls[1].query.includes('Qué opinas de este piso'));
+  assert.ok(recalls[1].query.includes('Ático Salamanca'));
+  assert.ok(recalls[1].query.includes('https://portal.example/inmueble/77?a=1&b=2'));
+  assert.ok(recalls[1].query.includes('portal.example'));
+  assert.equal(brainTurns.length, 0);
+
+  // Anticipatory page_recall_* returning late must NOT prematurely release stagedBrainTurnPayload
+  emitSignal(
+    assistant,
+    HippocampusSignalType.RECALLED,
+    {
+      requestId: recalls[0].requestId,
+      purpose: 'turn',
+      query: recalls[0].query,
+      tier1: [],
+      tier2: [],
+      tier3: [],
+      tier2Formatted: '',
+      tier3Formatted: 'Descartado previamente',
+      estimatedTokens: 10,
+      timestamp: Date.now(),
+    },
+    'offscreen-assistant:offscreen-hippocampus',
+  );
+  assert.equal(brainTurns.length, 0);
+
+  // Matching turnId recall releases stagedBrainTurnPayload cleanly
+  emitSignal(
+    assistant,
+    HippocampusSignalType.RECALLED,
+    {
+      requestId: 'turn-enriched',
+      purpose: 'turn',
+      query: recalls[1].query,
+      tier1: [],
+      tier2: [],
+      tier3: [{ id: 'ep-1', content: 'Descartado previamente' }],
+      tier2Formatted: '',
+      tier3Formatted: 'Descartado previamente',
+      estimatedTokens: 12,
+      timestamp: Date.now(),
+    },
+    'offscreen-assistant:offscreen-hippocampus',
+  );
+  assert.equal(brainTurns.length, 1);
+  assert.equal(brainTurns[0].turnId, 'turn-enriched');
+  assert.ok(brainTurns[0].learnedMemories?.includes('Descartado previamente'));
+
+  assistant.denervate();
+});
+
+test('handleStorageUserDataSnapshot caches unfiltered latestUserRequirements & latestUserProfile (ignoring bare updatedAt) and injects both into brain.turn', () => {
+  const assistant = createAssistant();
+  const brainTurns: Array<Record<string, unknown>> = [];
+  listenSignal<Record<string, unknown>>(assistant, BrainSignalType.TURN, (v) => {
+    brainTurns.push(v);
+  });
+
+  // Bare { updatedAt } snapshot is ignored as empty
+  emitSignal(
+    assistant,
+    CommunicationSignalType.CHANGED,
+    {
+      event: 'user-data.snapshot',
+      value: {
+        requirements: { updatedAt: 100 },
+        profile: { updatedAt: 100 },
+      },
+      timestamp: 100,
+    },
+    'offscreen-assistant:communication',
+  );
+  assert.equal(assistant.body?.latestUserRequirements, null);
+  assert.equal(assistant.body?.latestUserProfile, null);
+
+  // Unfiltered snapshot with canonical keys + profile metadata is cached persistently
+  const rawReqs = {
+    operation: 'buy',
+    minBathrooms: 2,
+    minPrice: 150000,
+    maxPrice: 320000,
+    minFloor: 3,
+    updatedAt: 200,
+  };
+  const rawProfile = {
+    name: 'Lucía',
+    email: 'lucia@example.com',
+    phone: '600123456',
+    updatedAt: 200,
+  };
+  emitSignal(
+    assistant,
+    CommunicationSignalType.CHANGED,
+    {
+      event: 'user-data.snapshot',
+      value: {
+        requirements: rawReqs,
+        profile: rawProfile,
+      },
+      timestamp: 200,
+    },
+    'offscreen-assistant:communication',
+  );
+  assert.deepEqual(assistant.body?.latestUserRequirements, rawReqs);
+  assert.deepEqual(assistant.body?.latestUserProfile, rawProfile);
+
+  // Unrelated status change clears pending slots without wiping cached latestUserRequirements/latestUserProfile
+  emitSignal(
+    assistant,
+    PrefrontalSignalType.STATUS_CHANGED,
+    { status: 'listening', timestamp: 201 },
+    'offscreen-assistant:offscreen-prefrontal',
+  );
+  assert.deepEqual(assistant.body?.latestUserRequirements, rawReqs);
+  assert.deepEqual(assistant.body?.latestUserProfile, rawProfile);
+
+  // Immediate brain.turn (when hippocampusReady is false) injects cached requirements & userProfile even when prefrontal.brain-turn omits them
+  emitSignal(
+    assistant,
+    PrefrontalSignalType.BRAIN_TURN,
+    {
+      turnId: 'turn-unfiltered-1',
+      userMessage: 'Busca pisos en Madrid',
+      aim: { description: 'Buscar pisos en Madrid', updatedAt: 202 },
+      timestamp: 202,
+    },
+    'offscreen-assistant:offscreen-prefrontal',
+  );
+  assert.equal(brainTurns.length, 1);
+  assert.deepEqual(brainTurns[0].requirements, rawReqs);
+  assert.deepEqual(brainTurns[0].userProfile, rawProfile);
+
+  // Staged brain.turn (when hippocampusReady is true) also retains injected requirements & userProfile after recall
+  const registry = (assistant as unknown as { registry?: Map<string, { pulse?: () => void }> })
+    .registry;
+  const hippo = registry?.get('offscreen-assistant:offscreen-hippocampus');
+  if (hippo) {
+    hippo.pulse = () => {};
+  }
+  emitSignal(
+    assistant,
+    HippocampusSignalType.READY,
+    { embeddingsReady: true },
+    'offscreen-assistant:offscreen-hippocampus',
+  );
+  emitSignal(
+    assistant,
+    PrefrontalSignalType.BRAIN_TURN,
+    {
+      turnId: 'turn-unfiltered-2',
+      userMessage: 'Filtra por 2 baños',
+      aim: { description: 'Aplicar filtro de 2 baños', updatedAt: 203 },
+      timestamp: 203,
+    },
+    'offscreen-assistant:offscreen-prefrontal',
+  );
+  assert.equal(brainTurns.length, 1);
+
+  emitSignal(
+    assistant,
+    HippocampusSignalType.RECALLED,
+    {
+      requestId: 'turn-unfiltered-2',
+      purpose: 'turn',
+      query: 'Filtra por 2 baños',
+      tier1: [],
+      tier2: [],
+      tier3: [],
+      tier2Formatted: '',
+      tier3Formatted: '',
+      estimatedTokens: 0,
+      timestamp: 204,
+    },
+    'offscreen-assistant:offscreen-hippocampus',
+  );
+  assert.equal(brainTurns.length, 2);
+  assert.deepEqual(brainTurns[1].requirements, rawReqs);
+  assert.deepEqual(brainTurns[1].userProfile, rawProfile);
+
+  assistant.denervate();
+});
+
+test('user-data.snapshot with requirements: null clears latestUserRequirements and forwards requirements: null in prefrontal.requirements-synced', () => {
+  const assistant = createAssistant();
+  const registry = (
+    assistant as unknown as {
+      registry?: Map<string, { pulse?: (property: string, value: unknown) => void }>;
+    }
+  ).registry;
+  const comm = registry?.get('offscreen-assistant:communication');
+  const emitCommSnapshot = (value: Record<string, unknown>, timestamp: number): void => {
+    const payload = { event: 'user-data.snapshot', value, timestamp };
+    if (comm?.pulse) {
+      comm.pulse(CommunicationSignalType.CHANGED, payload);
+    } else {
+      emitSignal(
+        assistant,
+        CommunicationSignalType.CHANGED,
+        payload,
+        'offscreen-assistant:communication',
+      );
+    }
+  };
+  const syncedPayloads: Array<Record<string, unknown>> = [];
+  const brainTurns: Array<Record<string, unknown>> = [];
+  listenSignal<Record<string, unknown>>(
+    assistant,
+    PrefrontalSignalType.REQUIREMENTS_SYNCED,
+    (v) => {
+      syncedPayloads.push(v);
+    },
+  );
+  listenSignal<Record<string, unknown>>(assistant, BrainSignalType.TURN, (v) => {
+    brainTurns.push(v);
+  });
+
+  emitCommSnapshot(
+    {
+      requirements: { operation: 'buy', minBathrooms: 2 },
+      profile: { name: 'Ana' },
+    },
+    100,
+  );
+  assert.equal(syncedPayloads.length, 1);
+  assert.deepEqual(syncedPayloads[0].requirements, { operation: 'buy', minBathrooms: 2 });
+
+  emitCommSnapshot(
+    {
+      requirements: null,
+      profile: { name: 'Ana' },
+    },
+    200,
+  );
+  assert.equal(assistant.body?.latestUserRequirements, null);
+  assert.equal(syncedPayloads.length, 2);
+  assert.equal(syncedPayloads[1].requirements, null);
+
+  emitSignal(
+    assistant,
+    PrefrontalSignalType.BRAIN_TURN,
+    {
+      turnId: 'turn-cleared-reqs',
+      userMessage: 'Hola',
+      aim: { description: 'Buscar pisos', updatedAt: 201 },
+      timestamp: 201,
+    },
+    'offscreen-assistant:offscreen-prefrontal',
+  );
+  assert.equal(brainTurns.length, 1);
+  assert.equal('requirements' in brainTurns[0], false);
+  assert.deepEqual(brainTurns[0].userProfile, { name: 'Ana' });
+
+  // Clearing via bare { updatedAt } after previously populated snapshot also emits requirements: null
+  emitCommSnapshot(
+    {
+      requirements: { operation: 'rent', minPrice: 900 },
+      profile: { name: 'Ana' },
+    },
+    202,
+  );
+  assert.deepEqual(assistant.body?.latestUserRequirements, { operation: 'rent', minPrice: 900 });
+
+  emitCommSnapshot(
+    {
+      requirements: { updatedAt: 203 },
+      profile: { name: 'Ana' },
+    },
+    203,
+  );
+  assert.equal(assistant.body?.latestUserRequirements, null);
+  assert.equal(syncedPayloads.length, 4);
+  assert.equal(syncedPayloads[3].requirements, null);
+
+  assistant.denervate();
+});
+
+test('Mute and PiP close emit cingulate.cancel with muted / pip_closed reason and clear pendingCingulateCancelPayload on subsequent updates', () => {
+  const assistant = createAssistant();
+  const cingulateCancels: Array<{ reason?: string }> = [];
+  listenSignal<{ reason?: string }>(assistant, CingulateSignalType.CANCEL, (v) =>
+    cingulateCancels.push(v),
+  );
+
+  // 1. Mute via assistant.wait { muted: true } emits cingulate.cancel { reason: 'muted' }
+  emitSignal(
+    assistant,
+    CommunicationSignalType.CHANGED,
+    { event: AssistantSignalType.WAIT, value: { muted: true, timestamp: Date.now() } },
+    'offscreen-assistant:communication',
+  );
+  assert.equal(cingulateCancels.length, 1);
+  assert.equal(cingulateCancels[0].reason, 'muted');
+  assert.equal(assistant.body?.pendingCingulateCancelPayload, null);
+
+  // Unmute clears pendingCingulateCancelPayload without re-emitting cingulate.cancel
+  emitSignal(
+    assistant,
+    CommunicationSignalType.CHANGED,
+    { event: AssistantSignalType.WAIT, value: { muted: false, timestamp: Date.now() } },
+    'offscreen-assistant:communication',
+  );
+  assert.equal(assistant.body?.pendingCingulateCancelPayload, null);
+  assert.equal(cingulateCancels.length, 1);
+
+  // 2. Closing PiP emits cingulate.cancel { reason: 'pip_closed' }
+  emitSignal(
+    assistant,
+    CommunicationSignalType.CHANGED,
+    { event: ASSISTANT_STORAGE_EVENTS.PIP_CLOSED, value: { language: 'es', timestamp: Date.now() } },
+    'offscreen-assistant:communication',
+  );
+  assert.equal(cingulateCancels.length, 2);
+  assert.equal(cingulateCancels[1].reason, 'pip_closed');
+  assert.equal(assistant.body?.pendingCingulateCancelPayload, null);
+
+  // Subsequent status change clears pendingCingulateCancelPayload cleanly
+  emitSignal(
+    assistant,
+    PrefrontalSignalType.STATUS_CHANGED,
+    { status: 'waiting', timestamp: Date.now() },
+    'offscreen-assistant:offscreen-prefrontal',
+  );
+  assert.equal(assistant.body?.pendingCingulateCancelPayload, null);
+  assert.equal(cingulateCancels.length, 2);
+
+  assistant.denervate();
+});
+
+test('non-superseded brain.cancelled with preemptedGoal emits brain_preempted with reason while clearing hasActiveBrainTurn', () => {
+  const assistant = createAssistant();
+  const cingulateEvals: CingulateEvaluatePayload[] = [];
+  const cancelledToPrefrontal: Array<{ reason?: string; pausedGoal?: string }> = [];
+
+  listenSignal<CingulateEvaluatePayload>(assistant, CingulateSignalType.EVALUATE, (v) =>
+    cingulateEvals.push(v),
+  );
+  listenSignal<(typeof cancelledToPrefrontal)[number]>(
+    assistant,
+    PrefrontalSignalType.BRAIN_CANCELLED,
+    (v) => cancelledToPrefrontal.push(v),
+  );
+
+  emitSignal(
+    assistant,
+    PrefrontalSignalType.BRAIN_TURN,
+    { turnId: 'turn-reject-1', userMessage: 'Abre la galería', timestamp: Date.now() },
+    'offscreen-assistant:offscreen-prefrontal',
+  );
+  assert.equal(assistant.body?.hasActiveBrainTurn, true);
+  assert.equal(assistant.body?.hasPendingUserTurnEvaluation, true);
+
+  emitSignal(
+    assistant,
+    BrainSignalType.CANCELLED,
+    {
+      reason: 'confirmation_rejected',
+      preemptedGoal: {
+        aim: 'Abrir galería de fotos',
+        rootActionHash: 'ah_reject_1',
+        attempts: 1,
+        maxAttempts: 10,
+        hostname: 'portal.example',
+      },
+      timestamp: Date.now(),
+    },
+    'offscreen-assistant:offscreen-brain',
+  );
+
+  assert.equal(assistant.body?.hasActiveBrainTurn, false);
+  assert.equal(assistant.body?.hasPendingUserTurnEvaluation, false);
+  assert.equal(cancelledToPrefrontal.length, 1);
+  assert.equal(cancelledToPrefrontal[0].reason, 'confirmation_rejected');
+  assert.equal(cingulateEvals.length, 1);
+  assert.equal(cingulateEvals[0].event, 'brain_preempted');
+  assert.equal(cingulateEvals[0].toolSummary, 'Goal cancelled: confirmation_rejected');
+  assert.equal(cingulateEvals[0].aim, 'Abrir galería de fotos');
+
+  assistant.denervate();
+});
+
+test('prefrontal.brain-turn includes aim.description inside hippocampus.recall query', () => {
+  const assistant = createAssistant();
+  const recallPayloads: Array<{ query: string }> = [];
+
+  emitSignal(
+    assistant,
+    HippocampusSignalType.READY,
+    { embeddingsReady: true, timestamp: Date.now() },
+    'offscreen-assistant:offscreen-hippocampus',
+  );
+  listenSignal<{ query: string }>(assistant, HippocampusSignalType.RECALL, (v) =>
+    recallPayloads.push(v),
+  );
+
+  emitSignal(
+    assistant,
+    BrainSignalType.PAGE_CHANGED,
+    {
+      url: 'https://portal.example/listing/10',
+      title: 'Listing 10',
+      source: 'assisted',
+      timestamp: Date.now(),
+    },
+    'offscreen-assistant:offscreen-brain',
+  );
+  recallPayloads.length = 0;
+
+  emitSignal(
+    assistant,
+    PrefrontalSignalType.BRAIN_TURN,
+    {
+      turnId: 'turn-aim-query',
+      userMessage: 'Hazlo',
+      aim: { description: 'Abrir galería de fotos' },
+      timestamp: Date.now(),
+    },
+    'offscreen-assistant:offscreen-prefrontal',
+  );
+
+  assert.equal(recallPayloads.length, 1);
+  assert.ok(recallPayloads[0].query.includes('Abrir galería de fotos'));
+  assert.ok(recallPayloads[0].query.includes('Hazlo'));
+
+  assistant.denervate();
+});
+
+test('brain.completed with result.skipped === true after voice.spoken emits turn_completed and clears hasPendingUserTurnEvaluation', () => {
+  const assistant = createAssistant();
+  const cingulateEvals: CingulateEvaluatePayload[] = [];
+  listenSignal<CingulateEvaluatePayload>(assistant, CingulateSignalType.EVALUATE, (v) =>
+    cingulateEvals.push(v),
+  );
+
+  emitSignal(
+    assistant,
+    PrefrontalSignalType.BRAIN_TURN,
+    { turnId: 'turn-skip-1', userMessage: 'Prefiero que me tutees', timestamp: Date.now() },
+    'offscreen-assistant:offscreen-prefrontal',
+  );
+  assert.equal(assistant.body?.hasActiveBrainTurn, true);
+  assert.equal(assistant.body?.hasPendingUserTurnEvaluation, true);
+
+  // Voice finishes while Brain turn is still marked active, so voice.spoken defers turn_completed
+  emitSignal(
+    assistant,
+    VoiceSignalType.SPOKEN,
+    { text: 'Perfecto, te tutearé a partir de ahora.' },
+    'offscreen-assistant:offscreen-voice',
+  );
+  assert.equal(cingulateEvals.length, 0);
+  assert.equal(assistant.body?.hasPendingUserTurnEvaluation, true);
+
+  // Brain then resolves with skipped: true -> fallback emits turn_completed
+  emitSignal(
+    assistant,
+    BrainSignalType.COMPLETED,
+    {
+      purpose: BRAIN_EVALUATE_TURN_PURPOSE,
+      tool: 'none',
+      args: {},
+      result: { skipped: true },
+      summary: '',
+      timestamp: Date.now(),
+    },
+    'offscreen-assistant:offscreen-brain',
+  );
+
+  assert.equal(assistant.body?.hasActiveBrainTurn, false);
+  assert.equal(assistant.body?.hasPendingUserTurnEvaluation, false);
+  assert.equal(cingulateEvals.length, 1);
+  assert.equal(cingulateEvals[0].event, 'turn_completed');
+  assert.equal(cingulateEvals[0].userMessage, 'Prefiero que me tutees');
+  assert.equal(cingulateEvals[0].assistantSpeech, 'Perfecto, te tutearé a partir de ahora.');
+
+  assistant.denervate();
 });

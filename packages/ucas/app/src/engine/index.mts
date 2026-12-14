@@ -345,11 +345,17 @@ export class AppUca extends Uca<EngineBody> {
     const value = signal?.value as
       | { tab?: string; propertyId?: string; timestamp?: number }
       | undefined;
-    if (value && typeof value === 'object') {
-      const path = this.buildWorkspacePath(value.tab, value.propertyId);
+    const isObjectPayload = Boolean(value && typeof value === 'object');
+    const eventTimestamp =
+      isObjectPayload && typeof value?.timestamp === 'number' ? value.timestamp : null;
+    const isDuplicate =
+      eventTimestamp !== null && eventTimestamp === this.body?.lastWorkspaceOpenTimestamp;
+    if (isObjectPayload && !isDuplicate) {
+      const path = this.buildWorkspacePath(value?.tab, value?.propertyId);
       const cleared = this.buildClearedPendingSlotsPatch();
       this.updateDisposition({
         ...cleared,
+        lastWorkspaceOpenTimestamp: eventTimestamp ?? Date.now(),
         pendingOpenPage: {
           path,
           timestamp: Date.now(),

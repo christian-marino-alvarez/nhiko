@@ -20,6 +20,8 @@ import {
   EMBEDDING_SEARCH_SEMANTIC_WEIGHT,
   MEMORY_BUDGET_DEDUPE_THRESHOLD,
   MEMORY_DEDUPE_COSINE_THRESHOLD,
+  MEMORY_DEDUPE_LEXICAL_MIN_TOKENS,
+  MEMORY_DEDUPE_LEXICAL_THRESHOLD,
   MEMORY_FORGET_MIN_IMPORTANCE,
   MEMORY_OTHER_WINDOW_HOURS,
   MEMORY_SUPERSEDE_OVERLAP_THRESHOLD,
@@ -359,6 +361,26 @@ export class OffscreenEmbeddingSearch extends Capability<EmbeddingSearchBody> {
     return queryTokens.length > 0 ? matched / queryTokens.length : 0;
   }
 
+  private computeSymmetricTokenOverlap(textA: string, textB: string): number {
+    const tokensA = this.tokenizeNormalized(textA);
+    const tokensB = this.tokenizeNormalized(textB);
+    const setA = new Set(tokensA);
+    const setB = new Set(tokensB);
+    let intersection = 0;
+    for (const token of setA) {
+      if (setB.has(token)) {
+        intersection += 1;
+      }
+    }
+    const unionSize = setA.size + setB.size - intersection;
+    const meetsMinTokens =
+      setA.size >= MEMORY_DEDUPE_LEXICAL_MIN_TOKENS &&
+      setB.size >= MEMORY_DEDUPE_LEXICAL_MIN_TOKENS &&
+      unionSize > 0;
+    const overlap = meetsMinTokens ? intersection / unionSize : 0;
+    return overlap;
+  }
+
   private computeCosineSimilarity(a: number[], b: number[]): number {
     const len = Math.min(a.length, b.length);
     let dot = 0;
@@ -533,7 +555,17 @@ export class OffscreenEmbeddingSearch extends Capability<EmbeddingSearchBody> {
       canCompareVector && payload.vector && candidate.vector
         ? this.computeCosineSimilarity(payload.vector, candidate.vector)
         : 0;
-    return sameId || sameCanonical || sameTopicText || cosine >= MEMORY_DEDUPE_COSINE_THRESHOLD;
+    const canCompareLexical = !canCompareVector && candidate.topic === payload.topic;
+    const lexicalOverlap = canCompareLexical
+      ? this.computeSymmetricTokenOverlap(candidate.content, payload.content)
+      : 0;
+    return (
+      sameId ||
+      sameCanonical ||
+      sameTopicText ||
+      cosine >= MEMORY_DEDUPE_COSINE_THRESHOLD ||
+      lexicalOverlap >= MEMORY_DEDUPE_LEXICAL_THRESHOLD
+    );
   }
 
   private upsertMemoryIntoState(

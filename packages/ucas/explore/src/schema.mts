@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { pendingConfirmationSchema } from '@nhiko/capability-document-pip/schema';
 
 export const exploreRenderPayloadSchema = z.object({
   parentTo: z.string().optional(),
@@ -20,17 +21,7 @@ export const exploreUpdatePayloadSchema = z.object({
   transcriptChunk: z.unknown().optional(),
   requirements: z.record(z.string(), z.unknown()).optional(),
   isMuted: z.boolean().optional(),
-  pendingConfirmation: z
-    .object({
-      taskId: z.string(),
-      confirmationId: z.string(),
-      title: z.string().min(1),
-      summary: z.string(),
-      voiceCommand: z.string().min(1),
-      expiresAt: z.number().optional(),
-    })
-    .nullable()
-    .optional(),
+  pendingConfirmation: pendingConfirmationSchema.nullable().optional(),
   compactPrompt: z
     .object({
       mode: z.enum(['compact', 'expand']),

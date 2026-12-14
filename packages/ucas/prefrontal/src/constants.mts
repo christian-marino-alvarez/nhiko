@@ -95,7 +95,8 @@ export const TURN_INFERENCE_MARKER = '[TURN_END]';
 export const TRAILING_STT_ECHO_WINDOW_MS = 2000;
 export const TRAILING_STT_SHORT_FRAGMENT_WINDOW_MS = 1200;
 export const TRAILING_STT_SHORT_FRAGMENT_MAX_WORDS = 4;
-export const ACTION_PROGRESS_COOLDOWN_MS = 3500;
+export const ACTION_PROGRESS_COOLDOWN_MS = 8000;
+export const ACTION_PROGRESS_RECENT_SPEECH_SUPPRESS_MS = 6500;
 export const PREFRONTAL_DEFAULT_TASK_LIMITS = { maxAttempts: 10, ttlMs: 60_000 } as const;
 
 export const SPOKEN_LANGUAGE_NAMES: Record<string, string> = {
@@ -106,20 +107,5 @@ export const SPOKEN_LANGUAGE_NAMES: Record<string, string> = {
   ja: 'Japanese',
 };
 
-export const PREFRONTAL_REQUIREMENT_SCALAR_KEYS = [
-  'operation',
-  'budgetMax',
-  'budgetMin',
-  'minRooms',
-  'minAreaM2',
-  'buildingType',
-  'constructionPhase',
-  'condition',
-] as const;
-
-export const PREFRONTAL_REQUIREMENT_LIST_KEYS = [
-  'zones',
-  'propertyTypes',
-  'mustHave',
-  'dealBreakers',
-] as const;
+export const PREFRONTAL_OPAQUE_METADATA_KEYS = ['updatedAt'] as const;
+export const PREFRONTAL_MAX_OPAQUE_LIST_ITEMS = 6;

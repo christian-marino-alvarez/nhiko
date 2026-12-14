@@ -5,7 +5,7 @@
 - **Package**: `@nhiko/capability-runtime`
 - **Source Files**: `src/base.mts`, `src/schema.mts`, `src/types.mts`, `src/constants.mts`, `src/engine/index.mts`
 - **Core Dependency**: `@christian-marino-alvarez/uca-core@^0.1.5`
-- **Invariants**: Listeners nativos (`action.onClicked`, `runtime.onInstalled`, `runtime.onStartup`, `runtime.onUpdateAvailable`, `runtime.onMessageExternal`), `pendingUpdateVersion` y flag `listening` encapsulados en `WeakMap<EngineRuntime, EngineRuntimeState>` (cero campos de instancia), Single Return y `1 Handler = 1 Pulso`.
+- **Invariants**: Listeners nativos (`action.onClicked`, `runtime.onInstalled`, `runtime.onStartup`, `runtime.onUpdateAvailable`, `runtime.onMessageExternal`), `pendingUpdateVersion`, `pendingOpenByBaseUrl` (`Map<string, Promise<number | undefined>>` single-flight por `baseUrl` para evitar pestañas duplicadas ante `runtime.open-page` concurrentes, limpiado en `finally` solo si coincide la promesa activa y tolerante a fallos previos) y flag `listening` encapsulados en `WeakMap<EngineRuntime, EngineRuntimeState>` (cero campos de instancia), Single Return y `1 Handler = 1 Pulso`.
 - **AIM**: Monitor and dispatch extension lifecycle events, external update checks (`requestUpdateCheck()` + `reload()`), action clicks, and page navigation
 
 ## Signal Contract (`SignalType`)
@@ -32,7 +32,7 @@
 ## Disposition Inputs (`inputs`)
 | Signal | Handler | DataType | Schema | Description |
 | :--- | :--- | :--- | :--- | :--- |
-| `SignalType.OPEN_PAGE` | `handleOpenPage` | `DataType.OPEN_PAGE` | `openPageSchema` | Abre o enfoca una pestaña existente consultando por URL base (`baseUrl*`) para soportar query/hash sin duplicar pestañas y actualizando la URL si difiere |
+| `SignalType.OPEN_PAGE` | `handleOpenPage` | `DataType.OPEN_PAGE` | `openPageSchema` | Abre o enfoca una pestaña existente consultando por URL base (`baseUrl*`) bajo single-flight `pendingOpenByBaseUrl` (esperando cualquier apertura concurrente en curso para el mismo `baseUrl` antes de consultar/crear) para soportar query/hash sin duplicar pestañas y actualizando la URL si difiere |
 | `SignalType.ENSURE_OFFSCREEN` | `handleEnsureOffscreen` | `DataType.ENSURE_OFFSCREEN` | `ensureOffscreenSchema` | Asegurar la existencia del documento offscreen con las reasons requeridas |
 
 ## Disposition Outputs (`outputs`)

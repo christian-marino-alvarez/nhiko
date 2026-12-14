@@ -9,6 +9,9 @@ import type {
   interactionPagePendingDispatchSchema,
   interactionPageResultSchema,
   interactionPageToolNameSchema,
+  pageControlCategorySchema,
+  pageControlSchema,
+  pageControlsSchema,
   pageEventGroupSchema,
   pageEventOriginSchema,
   pageEventRectSchema,
@@ -26,6 +29,9 @@ import type {
 } from './schema.mjs';
 
 export type InteractionPageToolName = z.infer<typeof interactionPageToolNameSchema>;
+export type PageControlCategory = z.infer<typeof pageControlCategorySchema>;
+export type PageControl = z.infer<typeof pageControlSchema>;
+export type PageControls = z.infer<typeof pageControlsSchema>;
 export type ClickAtPayload = z.infer<typeof clickAtPayloadSchema>;
 export type DragDropPayload = z.infer<typeof dragDropPayloadSchema>;
 export type FillAtPayload = z.infer<typeof fillAtPayloadSchema>;

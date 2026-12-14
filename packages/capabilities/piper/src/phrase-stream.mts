@@ -5,18 +5,18 @@
 
 import {
   LOCALE_TEXT_RULES,
-  NUMERIC_VITS_SCALES,
+  PROSODY_LONG_CLAUSE_MIN_CHARS,
   PROSODY_PAUSE_BEFORE_QUESTION_SEC,
-  PROSODY_PAUSE_CLAUSE_SEC,
+  PROSODY_PAUSE_LONG_CLAUSE_SEC,
   PROSODY_PAUSE_SENTENCE_SEC,
-  QUESTION_VITS_SCALES,
+  PROSODY_PAUSE_SHORT_CLAUSE_SEC,
   type LocaleTextRules,
 } from './constants.mts';
 
-export const FIRST_PHRASE_CLAUSE_MIN_CHARS = 28;
-export const FIRST_PHRASE_MAX_CHARS = 92;
+export const FIRST_PHRASE_CLAUSE_MIN_CHARS = 36;
+export const FIRST_PHRASE_MAX_CHARS = 150;
 export const MIN_PHRASE_LENGTH_CHARS = 110;
-export const MAX_PHRASE_LENGTH_CHARS = 175;
+export const MAX_PHRASE_LENGTH_CHARS = 200;
 export const MIN_SENTENCE_CHARS = 18;
 export const MAX_MICRO_OPENER_WORDS = 3;
 export const MAX_MICRO_OPENER_CHARS = 28;
@@ -25,12 +25,30 @@ export const MIN_FIRST_PHRASE_TAIL_CHARS = 18;
 const SENTENCE_END = /[.!?]+["»)]?\s+|\n+/g;
 const TERMINAL_SENTENCE_END = /[.!?]+["»)]?\s*$/;
 const CLAUSE_END = /[,;:—–]\s+/g;
-const NUMERIC_PROSODY_PATTERN =
-  /\d|\b(?:euros?|d[oó]lares?|mil|mill[oó]n(?:es)?|doscientos|trescientos|cuatrocientos|quinientos|seiscientos|setecientos|ochocientos|novecientos|metros\s+cuadrados|por\s+ciento|eur[ií]bor|hipoteca)\b/i;
+
+function resolveClausePauseSec(prev: string): number {
+  let clausePauseSec = PROSODY_PAUSE_SHORT_CLAUSE_SEC;
+  if (prev.length >= PROSODY_LONG_CLAUSE_MIN_CHARS) {
+    clausePauseSec = PROSODY_PAUSE_LONG_CLAUSE_SEC;
+  }
+  return clausePauseSec;
+}
+
+function resolveNonEmptyInterPhrasePauseSec(prev: string, next: string): number {
+  const isQuestion = next.startsWith('¿') || next.endsWith('?');
+  const isSentenceEnd = /[.!?]["»)]?$/.test(prev);
+  let pauseSec = resolveClausePauseSec(prev);
+  if (isQuestion) {
+    pauseSec = PROSODY_PAUSE_BEFORE_QUESTION_SEC;
+  } else if (isSentenceEnd) {
+    pauseSec = PROSODY_PAUSE_SENTENCE_SEC;
+  }
+  return pauseSec;
+}
 
 /**
  * Calcula la pausa respiratoria natural (en segundos) que debe insertarse en AudioContext
- * entre dos segmentos consecutivos según su puntuación prosódica.
+ * entre dos segmentos consecutivos según su puntuación prosódica y longitud de cláusula.
  * El primer segmento (sin frase previa) siempre inicia con 0 s para no añadir latencia al TTFA.
  */
 export function resolveInterPhrasePauseSec(prevText: string | undefined, nextText: string): number {
@@ -39,36 +57,10 @@ export function resolveInterPhrasePauseSec(prevText: string | undefined, nextTex
   let pauseSec = 0;
 
   if (prev.length > 0 && next.length > 0) {
-    if (next.startsWith('¿') || next.endsWith('?')) {
-      pauseSec = PROSODY_PAUSE_BEFORE_QUESTION_SEC;
-    } else if (/[.!?]["»)]?$/.test(prev)) {
-      pauseSec = PROSODY_PAUSE_SENTENCE_SEC;
-    } else {
-      pauseSec = PROSODY_PAUSE_CLAUSE_SEC;
-    }
+    pauseSec = resolveNonEmptyInterPhrasePauseSec(prev, next);
   }
 
   return pauseSec;
-}
-
-/**
- * Selecciona escalas VITS adaptativas [noiseScale, lengthScale, noiseW] según la intención
- * prosódica de la frase: preguntas más ágiles/expresivas, cifras/precios más pausados y nítidos.
- */
-export function resolvePhraseVitsScales(
-  text: string,
-  baseScales: readonly [number, number, number],
-): readonly [number, number, number] {
-  const trimmed = text.trim();
-  let selected: readonly [number, number, number] = baseScales;
-
-  if (trimmed.includes('¿') || trimmed.endsWith('?')) {
-    selected = QUESTION_VITS_SCALES;
-  } else if (NUMERIC_PROSODY_PATTERN.test(trimmed)) {
-    selected = NUMERIC_VITS_SCALES;
-  }
-
-  return selected;
 }
 const UNIVERSAL_TRAILING_NUMBER = /\b\d+(?:[.,]\d+)?\s*$/;
 const LEADING_MICRO_SENTENCE =
@@ -262,9 +254,10 @@ function findCut(
   let result: CutResult = { cut: -1, isWatchdog: false };
   const sentenceCut = firstMatchEnd(buffer, SENTENCE_END, 1);
   const minSentenceChars = isFirstPhrase ? MIN_SENTENCE_CHARS : 28;
-  const maxSentenceCut = isFirstPhrase
+  const baseMaxSentenceCut = isFirstPhrase
     ? Math.max(FIRST_PHRASE_MAX_CHARS + 36, MIN_PHRASE_LENGTH_CHARS)
     : MAX_PHRASE_LENGTH_CHARS;
+  const maxSentenceCut = /[¿¡]/.test(buffer) ? MAX_PHRASE_LENGTH_CHARS : baseMaxSentenceCut;
   const minClauseChars = isFirstPhrase
     ? FIRST_PHRASE_CLAUSE_MIN_CHARS
     : MIN_PHRASE_LENGTH_CHARS;

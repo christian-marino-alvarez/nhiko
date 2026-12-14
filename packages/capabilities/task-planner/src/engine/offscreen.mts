@@ -101,6 +101,7 @@ export class OffscreenTaskPlanner extends Capability<TaskPlannerBody> {
         'Deterministic, domain-agnostic resource-aware task queue governor preventing loops and running independent steps in parallel',
       body: {
         ...DEFAULT_TASK_PLANNER_BODY,
+        approvedConfirmationGroups: [],
         inFlightSteps: [],
         pendingSteps: [],
         collectedResults: [],
@@ -295,6 +296,7 @@ export class OffscreenTaskPlanner extends Capability<TaskPlannerBody> {
       phase: 'completed',
       streamOpen: false,
       activeConfirmation: null,
+      approvedConfirmationGroups: [],
       inFlightSteps: [],
       pendingSteps: [],
       collectedResults: [],
@@ -320,19 +322,29 @@ export class OffscreenTaskPlanner extends Capability<TaskPlannerBody> {
     collectedResults: TaskStepResult[],
     now: number,
     streamOpen: boolean,
+    approvedConfirmationGroups: string[],
   ): Partial<TaskPlannerBody> {
     const confirmationId = `confirm_${taskId}_${now}`;
     const confirmationSteps = batch.filter((step) => step.requiresConfirmation === true);
     const primaryStep = confirmationSteps[0];
+    const confirmationGroup = primaryStep?.confirmationGroup;
     const title =
       primaryStep?.confirmationTitle?.trim() ||
       primaryStep?.confirmationSummary?.trim() ||
       primaryStep?.action ||
       'action';
-    const summaryParts = confirmationSteps.map(
+    const groupedSteps = confirmationGroup
+      ? [...batch, ...remaining].filter(
+          (step) =>
+            step.requiresConfirmation === true && step.confirmationGroup === confirmationGroup,
+        )
+      : confirmationSteps;
+    const rawSummaries = groupedSteps.map(
       (step) => step.confirmationSummary?.trim() || step.action,
     );
-    const summary = summaryParts.join(', ');
+    const uniqueSummaries = new Set(rawSummaries);
+    const summaries = Array.from(uniqueSummaries);
+    const summary = confirmationGroup ? summaries.join(', ') : rawSummaries.join(', ');
     const expiresAt = now + TASK_PLANNER_CONFIRMATION_TIMEOUT_MS;
     const confirmationRecord: TaskPlannerConfirmationRequired = {
       taskId,
@@ -341,6 +353,7 @@ export class OffscreenTaskPlanner extends Capability<TaskPlannerBody> {
       steps: batch,
       title,
       summary,
+      ...(confirmationGroup ? { confirmationGroup, summaries } : {}),
       expiresAt,
       timestamp: now,
     };
@@ -359,6 +372,7 @@ export class OffscreenTaskPlanner extends Capability<TaskPlannerBody> {
       phase: 'awaiting_confirmation',
       streamOpen,
       activeConfirmation: confirmationRecord,
+      approvedConfirmationGroups,
       inFlightSteps: batch,
       pendingSteps: remaining,
       collectedResults,
@@ -454,6 +468,22 @@ export class OffscreenTaskPlanner extends Capability<TaskPlannerBody> {
     };
   }
 
+  private normalizeEnqueuedStep(step: TaskStep, approvedGroups: string[]): TaskStep {
+    const isGroupApproved = Boolean(
+      step.requiresConfirmation === true &&
+        step.confirmationGroup &&
+        approvedGroups.includes(step.confirmationGroup),
+    );
+    const normalized = isGroupApproved
+      ? {
+          ...step,
+          requiresConfirmation: false,
+          args: { ...step.args, confirmed: true },
+        }
+      : step;
+    return normalized;
+  }
+
   private buildStartBatchPatch(
     taskId: string,
     goal: string,
@@ -461,6 +491,7 @@ export class OffscreenTaskPlanner extends Capability<TaskPlannerBody> {
     collectedResults: TaskStepResult[],
     streamOpen: boolean,
     now: number,
+    approvedConfirmationGroups: string[],
   ): Partial<TaskPlannerBody> {
     const { batch, remaining } = this.selectNextExecutableBatch(steps);
     const needsConfirmation = batch.some((step) => step.requiresConfirmation === true);
@@ -474,6 +505,7 @@ export class OffscreenTaskPlanner extends Capability<TaskPlannerBody> {
         collectedResults,
         now,
         streamOpen,
+        approvedConfirmationGroups,
       );
     } else {
       const scheduled = this.buildScheduledBatchFields(taskId, goal, batch, now);
@@ -483,6 +515,7 @@ export class OffscreenTaskPlanner extends Capability<TaskPlannerBody> {
         phase: 'executing',
         streamOpen,
         activeConfirmation: null,
+        approvedConfirmationGroups,
         inFlightSteps: batch,
         pendingSteps: remaining,
         collectedResults,
@@ -496,24 +529,67 @@ export class OffscreenTaskPlanner extends Capability<TaskPlannerBody> {
   }
 
   private buildParallelEnqueuePatch(
-    payload: TaskPlannerEnqueuePayload,
+    taskId: string,
+    goalInput: string,
+    step: TaskStep,
     inFlightSteps: TaskStep[],
     now: number,
   ): Partial<TaskPlannerBody> {
-    const goal = this.body?.goal ?? payload.goal;
+    const goal = this.body?.goal ?? goalInput;
     return {
       streamOpen: true,
-      inFlightSteps: [...inFlightSteps, payload.step],
+      inFlightSteps: [...inFlightSteps, step],
       pendingNextBatch: {
-        taskId: payload.taskId,
+        taskId,
         goal,
-        steps: [payload.step],
+        steps: [step],
         timestamp: now,
       },
       pendingConfirmation: null,
       pendingCompleted: null,
       pendingCancelled: null,
     };
+  }
+
+  private resolveStartOrHoldEnqueuePatch(
+    payload: TaskPlannerEnqueuePayload,
+    step: TaskStep,
+    isSameTask: boolean,
+    existingApproved: string[],
+    now: number,
+  ): Partial<TaskPlannerBody> {
+    const goal = isSameTask ? (this.body?.goal ?? payload.goal) : payload.goal;
+    const collectedResults = isSameTask ? (this.body?.collectedResults ?? []) : [];
+    let patch: Partial<TaskPlannerBody>;
+    if (step.requiresConfirmation === true) {
+      patch = {
+        taskId: payload.taskId,
+        goal,
+        phase: 'executing',
+        streamOpen: true,
+        activeConfirmation: null,
+        approvedConfirmationGroups: existingApproved,
+        inFlightSteps: [],
+        pendingSteps: [step],
+        collectedResults,
+        pendingNextBatch: null,
+        pendingConfirmation: null,
+        pendingCompleted: null,
+        pendingCancelled: null,
+        stagedDelayedBatch: null,
+      };
+    } else {
+      patch = this.buildStartBatchPatch(
+        payload.taskId,
+        goal,
+        [step],
+        collectedResults,
+        true,
+        now,
+        existingApproved,
+      );
+    }
+    return patch;
   }
 
   private resolveCommitPatch(payload: TaskPlannerCommitPayload): Partial<TaskPlannerBody> {
@@ -529,6 +605,7 @@ export class OffscreenTaskPlanner extends Capability<TaskPlannerBody> {
         [],
         false,
         now,
+        [],
       );
     }
     return patch;
@@ -539,6 +616,8 @@ export class OffscreenTaskPlanner extends Capability<TaskPlannerBody> {
     isSameTask: boolean,
   ): Partial<TaskPlannerBody> {
     const now = Date.now();
+    const existingApproved = isSameTask ? (this.body?.approvedConfirmationGroups ?? []) : [];
+    const step = this.normalizeEnqueuedStep(payload.step, existingApproved);
     const inFlightSteps = this.body?.inFlightSteps ?? [];
     const pendingSteps = this.body?.pendingSteps ?? [];
     const isExecuting = this.body?.phase === 'executing';
@@ -547,36 +626,39 @@ export class OffscreenTaskPlanner extends Capability<TaskPlannerBody> {
       inFlightSteps.length === 0 &&
       pendingSteps.length === 0 &&
       this.body?.stagedDelayedBatch === null;
-    const canStartNow = !isSameTask || isIdleStream;
-    const hasConflict = this.conflictsWithInFlight(payload.step, inFlightSteps);
+    const shouldStartOrHold = !isSameTask || (isIdleStream && step.requiresConfirmation !== true);
+    const hasConflict = this.conflictsWithInFlight(step, inFlightSteps);
     const canParallelize =
       isSameTask &&
       isExecuting &&
       inFlightSteps.length > 0 &&
       pendingSteps.length === 0 &&
       this.body?.stagedDelayedBatch === null &&
-      payload.step.requiresConfirmation !== true &&
-      (payload.step.delayMs ?? 0) === 0 &&
+      step.requiresConfirmation !== true &&
+      (step.delayMs ?? 0) === 0 &&
       !hasConflict;
 
     let patch: Partial<TaskPlannerBody>;
-    if (canStartNow) {
-      const goal = isSameTask ? (this.body?.goal ?? payload.goal) : payload.goal;
-      const collectedResults = isSameTask ? (this.body?.collectedResults ?? []) : [];
-      patch = this.buildStartBatchPatch(
-        payload.taskId,
-        goal,
-        [payload.step],
-        collectedResults,
-        true,
+    if (shouldStartOrHold) {
+      patch = this.resolveStartOrHoldEnqueuePatch(
+        payload,
+        step,
+        isSameTask,
+        existingApproved,
         now,
       );
     } else if (canParallelize) {
-      patch = this.buildParallelEnqueuePatch(payload, inFlightSteps, now);
+      patch = this.buildParallelEnqueuePatch(
+        payload.taskId,
+        payload.goal,
+        step,
+        inFlightSteps,
+        now,
+      );
     } else {
       patch = {
         streamOpen: true,
-        pendingSteps: [...pendingSteps, payload.step],
+        pendingSteps: [...pendingSteps, step],
         pendingNextBatch: null,
         pendingConfirmation: null,
         pendingCompleted: null,
@@ -588,18 +670,28 @@ export class OffscreenTaskPlanner extends Capability<TaskPlannerBody> {
 
   private resolveSealPatch(payload: TaskPlannerSealPayload): Partial<TaskPlannerBody> {
     const now = Date.now();
-    const isDrained = Boolean(
-      this.body?.phase === 'executing' &&
-        (this.body.inFlightSteps?.length ?? 0) === 0 &&
-        (this.body.pendingSteps?.length ?? 0) === 0 &&
-        this.body.stagedDelayedBatch === null,
-    );
+    const inFlightSteps = this.body?.inFlightSteps ?? [];
+    const pendingSteps = this.body?.pendingSteps ?? [];
     const collectedResults = this.body?.collectedResults ?? [];
+    const isIdleExecuting =
+      this.body?.phase === 'executing' &&
+      inFlightSteps.length === 0 &&
+      this.body?.stagedDelayedBatch === null;
+    const isDrained = isIdleExecuting && pendingSteps.length === 0;
+    const canFlushPending =
+      inFlightSteps.length === 0 &&
+      pendingSteps.length > 0 &&
+      !this.body?.activeConfirmation &&
+      this.body?.stagedDelayedBatch === null;
+
     let patch: Partial<TaskPlannerBody>;
-    if (isDrained && collectedResults.length === 0) {
-      patch = this.buildEmptyCompletedPatch(payload.taskId, this.body?.goal ?? '', now);
-    } else if (isDrained) {
-      patch = this.buildCompletedTaskPatch(payload.taskId, collectedResults);
+    if (isDrained) {
+      patch =
+        collectedResults.length === 0
+          ? this.buildEmptyCompletedPatch(payload.taskId, this.body?.goal ?? '', now)
+          : this.buildCompletedTaskPatch(payload.taskId, collectedResults);
+    } else if (canFlushPending) {
+      patch = this.buildNextBatchPatch(payload.taskId, pendingSteps, collectedResults, false);
     } else {
       patch = {
         streamOpen: false,
@@ -664,9 +756,26 @@ export class OffscreenTaskPlanner extends Capability<TaskPlannerBody> {
   ): Partial<TaskPlannerBody> {
     const { batch, remaining } = this.selectNextExecutableBatch(effectivePending);
     const needsConfirmation = batch.some((step) => step.requiresConfirmation === true);
+    const hasGroupedConfirmation = batch.some(
+      (step) => step.requiresConfirmation === true && Boolean(step.confirmationGroup),
+    );
     const now = Date.now();
+    const approvedConfirmationGroups = this.body?.approvedConfirmationGroups ?? [];
     let patch: Partial<TaskPlannerBody>;
-    if (needsConfirmation) {
+    if (streamOpen && hasGroupedConfirmation) {
+      patch = {
+        phase: 'executing',
+        streamOpen: true,
+        inFlightSteps: [],
+        pendingSteps: effectivePending,
+        collectedResults: nextCollected,
+        pendingNextBatch: null,
+        pendingConfirmation: null,
+        pendingCompleted: null,
+        pendingCancelled: null,
+        stagedDelayedBatch: null,
+      };
+    } else if (needsConfirmation) {
       patch = this.buildConfirmationRequiredPatch(
         taskId,
         this.body?.goal ?? '',
@@ -675,6 +784,7 @@ export class OffscreenTaskPlanner extends Capability<TaskPlannerBody> {
         nextCollected,
         now,
         streamOpen,
+        approvedConfirmationGroups,
       );
     } else {
       patch = this.buildExecutableNextBatchPatch(
@@ -732,6 +842,7 @@ export class OffscreenTaskPlanner extends Capability<TaskPlannerBody> {
       phase: 'completed',
       streamOpen: false,
       activeConfirmation: null,
+      approvedConfirmationGroups: [],
       inFlightSteps: [],
       pendingSteps: [],
       collectedResults: nextCollected,
@@ -818,11 +929,15 @@ export class OffscreenTaskPlanner extends Capability<TaskPlannerBody> {
       ? (this.body?.pendingSteps ?? []).filter((step) => step.persistOnCancel === true)
       : [];
     const hasRetained = Boolean(payload.keepPersistent && retainedSteps.length > 0);
+    const approvedConfirmationGroups = hasRetained
+      ? (this.body?.approvedConfirmationGroups ?? [])
+      : [];
 
     return {
       phase: hasRetained ? 'executing' : 'idle',
       streamOpen: false,
       activeConfirmation: null,
+      approvedConfirmationGroups,
       inFlightSteps: [],
       pendingSteps: hasRetained ? retainedSteps : [],
       pendingNextBatch: null,
@@ -839,6 +954,12 @@ export class OffscreenTaskPlanner extends Capability<TaskPlannerBody> {
   }
 
   private buildConfirmApprovedPatch(payload: TaskPlannerConfirmPayload): Partial<TaskPlannerBody> {
+    const activeGroup = this.body?.activeConfirmation?.confirmationGroup;
+    const existingGroups = this.body?.approvedConfirmationGroups ?? [];
+    const nextApprovedGroups =
+      activeGroup && !existingGroups.includes(activeGroup)
+        ? [...existingGroups, activeGroup]
+        : existingGroups;
     const confirmedSteps = (this.body?.inFlightSteps ?? []).map((step) =>
       step.requiresConfirmation === true
         ? {
@@ -848,6 +969,17 @@ export class OffscreenTaskPlanner extends Capability<TaskPlannerBody> {
           }
         : step,
     );
+    const nextPendingSteps = activeGroup
+      ? (this.body?.pendingSteps ?? []).map((step) =>
+          step.confirmationGroup === activeGroup
+            ? {
+                ...step,
+                requiresConfirmation: false,
+                args: { ...step.args, confirmed: true },
+              }
+            : step,
+        )
+      : [...(this.body?.pendingSteps ?? [])];
     const now = Date.now();
     const scheduled = this.buildScheduledBatchFields(
       payload.taskId,
@@ -858,7 +990,9 @@ export class OffscreenTaskPlanner extends Capability<TaskPlannerBody> {
     return {
       phase: 'executing',
       activeConfirmation: null,
+      approvedConfirmationGroups: nextApprovedGroups,
       inFlightSteps: confirmedSteps,
+      pendingSteps: nextPendingSteps,
       pendingConfirmation: null,
       pendingCompleted: null,
       pendingCancelled: null,

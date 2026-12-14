@@ -145,6 +145,7 @@ export const llmStreamPayloadSchema = z
   .object({
     prompt: z.string().optional(),
     fallbackPrompt: z.string().optional(),
+    historyContent: z.string().optional(),
     stream: z
       .custom<ReadableStream<unknown>>(
         isReadableStreamLike,

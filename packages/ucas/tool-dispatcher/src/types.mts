@@ -13,11 +13,17 @@ import type {
   toolDispatcherDispatchTaskPayloadSchema,
   toolDispatcherEnqueueToolPayloadSchema,
   toolDispatcherFailedSchema,
+  toolDispatcherPermissionCategorySchema,
   toolDispatcherRefreshToolsPayloadSchema,
   toolDispatcherSealTaskPayloadSchema,
   toolDispatcherSignalCommandSchema,
+  toolDispatcherSitePermissionGrantSchema,
+  toolDispatcherSitePermissionsMapSchema,
+  toolDispatcherStepConfirmMetaSchema,
   toolDispatcherStepResultSummarySchema,
   toolDispatcherStorageCallSchema,
+  toolDispatcherStorageReadSchema,
+  toolDispatcherStorageWriteSchema,
   toolDispatcherTaskCancelledSchema,
   toolDispatcherTaskCompletedSchema,
   toolDispatcherToolsUpdatedSchema,
@@ -47,6 +53,18 @@ export type ToolDispatcherRefreshToolsPayload = z.infer<
 export type ToolDispatcherCaptureVisiblePayload = z.infer<
   typeof toolDispatcherCaptureVisiblePayloadSchema
 >;
+export type ToolDispatcherPermissionCategory = z.infer<
+  typeof toolDispatcherPermissionCategorySchema
+>;
+export type ToolDispatcherSitePermissionGrant = z.infer<
+  typeof toolDispatcherSitePermissionGrantSchema
+>;
+export type ToolDispatcherSitePermissionsMap = z.infer<
+  typeof toolDispatcherSitePermissionsMapSchema
+>;
+export type ToolDispatcherStepConfirmMeta = z.infer<typeof toolDispatcherStepConfirmMetaSchema>;
+export type ToolDispatcherStorageRead = z.infer<typeof toolDispatcherStorageReadSchema>;
+export type ToolDispatcherStorageWrite = z.infer<typeof toolDispatcherStorageWriteSchema>;
 export type ToolDispatcherToolsUpdated = z.infer<typeof toolDispatcherToolsUpdatedSchema>;
 export type ToolDispatcherConfirmationRequired = z.infer<
   typeof toolDispatcherConfirmationRequiredSchema

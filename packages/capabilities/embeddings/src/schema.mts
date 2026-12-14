@@ -44,6 +44,7 @@ export const embeddingsReadyResultSchema = z.object({
   backend: embeddingsBackendSchema,
   modelId: z.string(),
   dim: z.number().int().nonnegative(),
+  fallbackReason: z.string().optional(),
   timestamp: z.number(),
 });
 

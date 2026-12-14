@@ -31,6 +31,7 @@ export type {
   WorkspacePendingBookmarksSync,
   WorkspacePendingBrowserCopyText,
   WorkspacePendingBrowserDownloadFile,
+  WorkspacePendingLogsDownloadRequest,
   WorkspacePendingBrowserReadHash,
   WorkspacePendingBrowserReplaceHash,
   WorkspacePendingCacheCommand,

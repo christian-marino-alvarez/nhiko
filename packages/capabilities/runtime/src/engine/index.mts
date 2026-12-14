@@ -94,6 +94,7 @@ function extensionApi(): typeof chrome {
 interface EngineRuntimeState {
   listening: boolean;
   pendingUpdateVersion?: string;
+  pendingOpenByBaseUrl: Map<string, Promise<number | undefined>>;
   onIconClicked: (tab: chrome.tabs.Tab) => void;
   onInstalled: (details: chrome.runtime.InstalledDetails) => void;
   onStartup: () => void;
@@ -148,6 +149,7 @@ export class EngineRuntime extends Runtime {
       rt = {
         listening: false,
         pendingUpdateVersion: undefined,
+        pendingOpenByBaseUrl: new Map<string, Promise<number | undefined>>(),
         onIconClicked: (tab: chrome.tabs.Tab): void => {
           this.pulse(SignalType.ICON_CLICKED, { tabId: tab.id, windowId: tab.windowId });
         },
@@ -431,14 +433,51 @@ export class EngineRuntime extends Runtime {
     }
   }
 
+  private async runSingleFlightOpenPage(
+    api: ReturnType<typeof extensionApi>,
+    url: string,
+    previousOpen: Promise<number | undefined> | undefined,
+  ): Promise<number | undefined> {
+    if (previousOpen) {
+      try {
+        await previousOpen;
+      } catch {
+        // Swallow prior open failure so a fresh retry can proceed.
+      }
+    }
+    const openedTabId = await this.activateOrCreatePageTab(api, url);
+    return openedTabId;
+  }
+
+  private async openSingleFlightPage(
+    api: ReturnType<typeof extensionApi>,
+    url: string,
+  ): Promise<number | undefined> {
+    const rt = this.getRuntime();
+    const baseUrl = url.split(/[?#]/)[0];
+    const previousOpen = rt.pendingOpenByBaseUrl.get(baseUrl);
+    const currentPromise = this.runSingleFlightOpenPage(api, url, previousOpen);
+    rt.pendingOpenByBaseUrl.set(baseUrl, currentPromise);
+    let openedTabId: number | undefined;
+    try {
+      openedTabId = await currentPromise;
+    } finally {
+      if (rt.pendingOpenByBaseUrl.get(baseUrl) === currentPromise) {
+        rt.pendingOpenByBaseUrl.delete(baseUrl);
+      }
+    }
+    return openedTabId;
+  }
+
   private async openPage(path: string): Promise<void> {
     let openedTabId: number | undefined;
     let errorToEmit: unknown;
     try {
       const api = extensionApi();
       // Prevent external URLs: only packaged extension pages are allowed.
-      const url = api.runtime.getURL(path.replace(/^\/+/, ''));
-      openedTabId = await this.activateOrCreatePageTab(api, url);
+      const normalizedPath = path.replace(/^\/+/, '');
+      const url = api.runtime.getURL(normalizedPath);
+      openedTabId = await this.openSingleFlightPage(api, url);
     } catch (error) {
       errorToEmit = error;
     }

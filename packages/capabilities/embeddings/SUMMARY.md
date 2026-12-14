@@ -17,7 +17,7 @@
 - `embeddings.clear`: Clear all indexed pages from `IndexedDB`.
 
 ### Outputs:
-- `embeddings.ready`: `{ backend, modelId, dim, timestamp }`
+- `embeddings.ready`: `{ backend, modelId, dim, fallbackReason?, timestamp }`
 - `embeddings.embedded`: `{ requestId?, text, role, vector, strategy: { backend, modelId, dim }, timestamp }`
 - `embeddings.indexed`: `{ requestId?, url, title, backend, modelId, totalIndexed, timestamp }`
 - `embeddings.results`: `{ requestId?, query, backend, modelId, hits: [{ url, title, facts, score, updatedAt }], timestamp }`
@@ -25,7 +25,7 @@
 - `embeddings.error`: `{ requestId?, operation, message, timestamp }`
 
 ## Invariants
-- Shared singleton Worker across sibling UCAs (`Brain` & `Hippocampus`): `sharedWorker`, `ACTIVE_INSTANCES`, `cachedReadyResult`, and `REQUEST_OWNERS` (instance-scoped wire `requestId` `<instanceId>::<requestId>` preventing cross-UCA collisions while restoring original `requestId` to callers) live at module scope, initialized via `onInnervated()` and terminated when `ACTIVE_INSTANCES` empties in `onDenervated()` (zero class instance fields, `CAPABILITY_NO_INSTANCE_FIELDS`).
+- Shared singleton Worker across sibling UCAs (`Brain` & `Hippocampus`): `sharedWorker`, `ACTIVE_INSTANCES`, `cachedReadyResult` (short-circuiting only non-`lexical` cached results so retries after cooldown reach the worker), and `REQUEST_OWNERS` (instance-scoped wire `requestId` `<instanceId>::<requestId>` preventing cross-UCA collisions while restoring original `requestId` to callers) live at module scope, initialized via `onInnervated()` and terminated when `ACTIVE_INSTANCES` empties in `onDenervated()` (zero class instance fields, `CAPABILITY_NO_INSTANCE_FIELDS`).
 - Vector space isolation: every `IndexedDB` record stores `modelId`; cosine similarity is only evaluated when `record.modelId === activeModelId`, with automatic lexical fallback otherwise.
-- Remote CDN + local MV3 runtime split: keeps `ort-wasm-simd-threaded.jsep.mjs` local (`vendor/ort-transformers/`, resolved inside dedicated Web Workers via `chrome.runtime?.getURL` with `self.location.origin` fallback so ORT never falls back to `cdn.jsdelivr.net` under MV3 `script-src 'self'`) while fetching `ort-wasm-simd-threaded.jsep.wasm` (`runtime/ort-transformers/`) and ONNX model artifacts from `NHIKO_MODELS_BASE_URL` (Cloudflare R2 `https://models.nhiko.com`) with persistent browser `Cache API` (`nhiko-models-v1`) and local fallback when bundled.
+- Remote CDN + local MV3 runtime split & resilience: keeps `ort-wasm-simd-threaded.jsep.mjs` local (`vendor/ort-transformers/`, resolved inside dedicated Web Workers via `chrome.runtime?.getURL` with `self.location.origin` fallback so ORT never falls back to `cdn.jsdelivr.net` under MV3 `script-src 'self'`), sets `wasmEnv.numThreads = 1`, `wasmEnv.proxy = false`, and `wasmEnv.wasmPaths = { mjs: localMjsUrl, wasm: remoteWasmUrl || localWasmUrl }` while fetching `ort-wasm-simd-threaded.jsep.wasm` (`runtime/ort-transformers/`) and ONNX model artifacts from `NHIKO_MODELS_BASE_URL` (Cloudflare R2 `https://models.nhiko.com`) with persistent browser `Cache API` (`nhiko-models-v1`) and local fallback when bundled. If WebGPU and `customHost` WASM both fail, falls back once to `https://huggingface.co/` keeping cached `wasmEnv.wasmBinary`; if all neural backends fail, emits `embeddings.ready` with `backend: 'lexical'`, bounded `fallbackReason` (`<= 240` chars), and `LEXICAL_RETRY_COOLDOWN_MS = 30_000` (retryable only via `embeddings.prepare`, never on `embed`/`index`/`search`).
 - Zero `console.*` (`NO_DIRECT_CONSOLE`), `1 Handler = 1 Pulso`, `NO_MIX_UPDATE_AND_PULSE`, `SINGLE_RETURN`, `MAX_BRANCH_DEPTH <= 1`, `NO_NESTED_CALL_AS_ARG`, `CONSTANTS_NO_LOGIC`, `SCHEMA_NO_LOGIC`, `TYPES_NO_LOGIC`.

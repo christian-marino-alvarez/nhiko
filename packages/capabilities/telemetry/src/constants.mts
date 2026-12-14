@@ -114,9 +114,26 @@ export const TELEMETRY_INLINE_PREVIEW_SIGNALS = [
   'llm.response',
   'llm.fields',
   'llm.item',
+  'firebase-ai.inferred',
+  'firebase-ai.usage',
   'brain.completed',
   'voice.spoken',
   'prefrontal.speak',
   'prefrontal.aim-updated',
 ] as const;
+
+export const TELEMETRY_LOG_EVENT_PREFIX = 'telemetry.logs.';
+export const TELEMETRY_LOG_STORAGE_KEY_PREFIX = 'signal::telemetry.logs.';
+export const TELEMETRY_LOG_CLEARED_AT_STORAGE_KEY = 'nhiko:telemetry:logs-cleared-at';
+export const TELEMETRY_LOG_MAX_ENTRIES_PER_SCOPE = 500;
+export const TELEMETRY_LOG_FLUSH_DEBOUNCE_MS = 400;
+export const TELEMETRY_LOG_MAX_LINE_CHARS = 900;
+
+export const TELEMETRY_LOG_NEWLINE_REGEX = /[\r\n]+/g;
+export const TELEMETRY_REDACT_DATA_IMAGE_REGEX =
+  /data:image\/[^,\s"'`<>)\]}]+(?:,[^\s"'`<>)\]},]+)?/gi;
+export const TELEMETRY_REDACT_IMAGE_DATA_URL_REGEX =
+  /(["']?imageDataUrl["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,}\]]+)/gi;
+export const TELEMETRY_REDACT_ACTION_HASH_REGEX =
+  /(["']?actionHash["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,}\]]+)/gi;
 

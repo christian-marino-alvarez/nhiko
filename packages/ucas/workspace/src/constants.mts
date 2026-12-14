@@ -271,6 +271,14 @@ export interface WorkspaceLocaleLabels {
     copyJsonBtn: string;
     downloadJsonBtn: string;
     deleteKeyBtn: string;
+    logsTitle: string;
+    logsDesc: string;
+    logsLinesUnit: string;
+    downloadLogsBtn: string;
+    clearLogsBtn: string;
+    logsDownloadedToast: string;
+    logsClearedToast: string;
+    logsEmptyToast: string;
     engineCards: {
       bookmarksTitle: string;
       bookmarksDesc: string;
@@ -464,6 +472,14 @@ export const WORKSPACE_LABELS_BY_LANGUAGE: Record<string, WorkspaceLocaleLabels>
       copyJsonBtn: 'Copiar JSON',
       downloadJsonBtn: 'Descargar .json',
       deleteKeyBtn: 'Eliminar clave',
+      logsTitle: 'Registros de diagnóstico',
+      logsDesc: 'Traza técnica local almacenada en el navegador para depurar incidencias de sesión.',
+      logsLinesUnit: 'líneas',
+      downloadLogsBtn: 'Descargar logs.txt',
+      clearLogsBtn: 'Vaciar registros',
+      logsDownloadedToast: 'Archivo logs.txt descargado',
+      logsClearedToast: 'Registros de diagnóstico eliminados',
+      logsEmptyToast: 'No hay registros de diagnóstico guardados',
       engineCards: {
         bookmarksTitle: 'Marcadores de Chrome (chrome.bookmarks)',
         bookmarksDesc: 'Carpeta dedicada «Nhiko / Mis pisos» sincronizada bajo permiso explícito.',
@@ -681,6 +697,14 @@ export const WORKSPACE_LABELS_BY_LANGUAGE: Record<string, WorkspaceLocaleLabels>
       copyJsonBtn: 'Copy JSON',
       downloadJsonBtn: 'Download .json',
       deleteKeyBtn: 'Delete key',
+      logsTitle: 'Diagnostic logs',
+      logsDesc: 'Local technical trace stored in your browser to debug session errors and flows.',
+      logsLinesUnit: 'lines',
+      downloadLogsBtn: 'Download logs.txt',
+      clearLogsBtn: 'Clear logs',
+      logsDownloadedToast: 'logs.txt file downloaded',
+      logsClearedToast: 'Diagnostic logs cleared',
+      logsEmptyToast: 'No diagnostic logs recorded',
       engineCards: {
         bookmarksTitle: 'Chrome Bookmarks (chrome.bookmarks)',
         bookmarksDesc: 'Dedicated «Nhiko / My homes» folder synced only after explicit permission.',

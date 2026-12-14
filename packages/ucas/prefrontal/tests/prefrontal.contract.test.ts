@@ -17,6 +17,7 @@ import { SignalType as StreamTransformerSignalType } from '@nhiko/capability-str
 import type { StreamFieldChunk } from '@nhiko/capability-stream-transformer/types';
 import {
   ACTION_PROGRESS_COOLDOWN_MS,
+  ACTION_PROGRESS_RECENT_SPEECH_SUPPRESS_MS,
   SignalType as PrefrontalSignalType,
 } from '../src/constants.mjs';
 import {
@@ -45,6 +46,7 @@ import { SignalType as SileroVadSignalType } from '../../../capabilities/silero-
 import { SignalType as SpeechRecognitionSignalType } from '../../../capabilities/speech-recognition/src/constants.mjs';
 import { OffscreenPrefrontalUca } from '../src/engine/offscreen.mjs';
 import { createHearingLlmPromptTransform } from '../src/engine/transforms/hearing-llm-prompt.mjs';
+import { prefrontalSetupResponseSchema, prefrontalTurnResponseSchema } from '../src/schema.mjs';
 import type { PrefrontalBody } from '../src/types.mjs';
 
 function emitBusSignal(
@@ -102,22 +104,31 @@ function createTestPrefrontal(initial: Partial<PrefrontalBody> = {}): {
   return { uca, getBody: () => state };
 }
 
-test('handleLlmFields wakes Brain only when brain=true and drops staged turn on chitchat', () => {
+test('handleLlmFields wakes Brain only when brainAim is non-empty and drops staged turn on chitchat', () => {
   const staged = { turnId: 'staged_1', language: 'es', userMessage: 'Hola', timestamp: 1 };
   const { uca: chatUca, getBody: getChatBody } = createTestPrefrontal({
     stagedBrainTurnPayload: staged,
   });
   (chatUca as unknown as { handleLlmFields: (sig: { value: unknown }) => void }).handleLlmFields({
-    value: { brain: false, speech: 'Hola, qué tal.' },
+    value: { brainAim: null, speech: 'Hola, qué tal.' },
   });
   assert.equal(getChatBody().stagedBrainTurnPayload, null);
   assert.equal(getChatBody().pendingBrainTurnPayload, null);
+
+  const { uca: emptyAimUca, getBody: getEmptyAimBody } = createTestPrefrontal({
+    stagedBrainTurnPayload: staged,
+  });
+  (emptyAimUca as unknown as { handleLlmFields: (sig: { value: unknown }) => void }).handleLlmFields({
+    value: { brainAim: '   ', speech: 'Hola de nuevo.' },
+  });
+  assert.equal(getEmptyAimBody().stagedBrainTurnPayload, null);
+  assert.equal(getEmptyAimBody().pendingBrainTurnPayload, null);
 
   const { uca: actionUca, getBody: getActionBody } = createTestPrefrontal({
     stagedBrainTurnPayload: { ...staged, userMessage: 'Busca pisos en Madrid' },
   });
   (actionUca as unknown as { handleLlmFields: (sig: { value: unknown }) => void }).handleLlmFields({
-    value: { brain: true, speech: 'Voy a buscar pisos en Madrid.' },
+    value: { brainAim: 'Buscar pisos en Madrid', speech: 'Voy a buscar pisos en Madrid.' },
   });
   assert.equal(getActionBody().stagedBrainTurnPayload, null);
   const pending = getActionBody().pendingBrainTurnPayload as {
@@ -311,7 +322,7 @@ test('handleBrainCancelled stores pausedFlowGoal into <context> and clears it af
   assert.ok(ctx.includes('Centra las imágenes del piso'));
 
   (uca as unknown as { handleLlmFields: (sig: { value: unknown }) => void }).handleLlmFields({
-    value: { brain: true, speech: 'Vale, paro un segundo. ¿Seguimos centrando las imágenes o prefieres ver otra cosa?' },
+    value: { brainAim: null, speech: 'Vale, paro un segundo. ¿Seguimos centrando las imágenes o prefieres ver otra cosa?' },
   });
   assert.equal(getBody().pausedFlowGoal, null);
 });
@@ -654,9 +665,8 @@ test('handleLlmFields updates activeTaskAim, emits aim-updated before brain-turn
   });
 
   emitBusSignal(bus, LlmSignalType.FIELDS, {
-    speech: 'Voy a abrir el primer anuncio.',
-    brain: true,
     brainAim: 'Abrir la ficha del primer anuncio visible',
+    speech: 'Voy a abrir el primer anuncio.',
   });
 
   assert.deepEqual(emittedOrder, [
@@ -669,9 +679,8 @@ test('handleLlmFields updates activeTaskAim, emits aim-updated before brain-turn
   assert.equal(emittedTurnValue?.limits?.maxAttempts, 10);
 
   emitBusSignal(bus, LlmSignalType.FIELDS, {
-    speech: 'Perfecto, lo dejamos.',
-    brain: false,
     brainAim: null,
+    speech: 'Perfecto, lo dejamos.',
   });
   assert.equal(emittedAimValue?.aim, null);
   assert.equal(
@@ -1730,7 +1739,7 @@ test('OffscreenAssistantUca + OffscreenHearingUca resume SpeechRecognition uncon
   }
 });
 
-test('handleLlmFields drops stale pendingBrainQueue only when brain=true wakes Brain, and preserves queue on brain=false', () => {
+test('handleLlmFields drops stale pendingBrainQueue only when non-empty brainAim wakes Brain, and preserves queue on brainAim=null', () => {
   const { uca, getBody } = createTestPrefrontal({
     isExploring: true,
     isPipClosed: false,
@@ -1756,9 +1765,8 @@ test('handleLlmFields drops stale pendingBrainQueue only when brain=true wakes B
 
   (uca as unknown as { handleLlmFields: (sig: { value: unknown }) => void }).handleLlmFields({
     value: {
-      brain: true,
-      speech: 'Claro, busco pisos en Málaga centro.',
       brainAim: 'Buscar pisos en Málaga centro',
+      speech: 'Claro, busco pisos en Málaga centro.',
     },
   });
   assert.equal(getBody().pendingBrainQueue?.length, 0);
@@ -1791,7 +1799,7 @@ test('handleLlmFields drops stale pendingBrainQueue only when brain=true wakes B
 
   (chatUca as unknown as { handleLlmFields: (sig: { value: unknown }) => void }).handleLlmFields({
     value: {
-      brain: false,
+      brainAim: null,
       speech: 'De nada, dime qué necesitas.',
     },
   });
@@ -1801,16 +1809,40 @@ test('handleLlmFields drops stale pendingBrainQueue only when brain=true wakes B
 
 test('PREFRONTAL_EXPLORE_RULES.style and PREFRONTAL_REACTION_DIRECTIVES allow rich jargon-free property exposition without clipping page/visual reactions', () => {
   assert.ok(PREFRONTAL_EXPLORE_RULES.style.includes('1 to 2 natural spoken sentences'));
-  assert.ok(PREFRONTAL_EXPLORE_RULES.style.includes('3 to 5 natural, breathable spoken sentences'));
+  assert.ok(PREFRONTAL_EXPLORE_RULES.style.includes('2 to 4 concise, breathable spoken sentences'));
   assert.ok(PREFRONTAL_EXPLORE_RULES.style.includes('plain everyday user language'));
 
   assert.ok(PREFRONTAL_REACTION_DIRECTIVES.visual_event.includes('2 to 4 warm, clear spoken sentences'));
+  assert.ok(PREFRONTAL_REACTION_DIRECTIVES.visual_event.includes('verdict-first everyday synthesis'));
+  assert.ok(PREFRONTAL_REACTION_DIRECTIVES.visual_event.includes('zero UI-control play-by-play'));
   assert.equal(PREFRONTAL_REACTION_DIRECTIVES.visual_event.includes('1 to 2'), false);
+  assert.ok(ACTION_PROGRESS_DIRECTIVE.includes('zero UI or browser-action narration'));
+  assert.ok(PREFRONTAL_CONFIRMATION_REQUIRED_DIRECTIVE.includes('Category'));
+  assert.ok(PREFRONTAL_CONFIRMATION_REQUIRED_DIRECTIVE.includes('Origin'));
+  assert.ok(PREFRONTAL_CONFIRMATION_REQUIRED_DIRECTIVE.includes('Rememberable'));
+  assert.ok(PREFRONTAL_CONFIRMATION_REQUIRED_DIRECTIVE.includes('RememberVoiceCommand'));
+  assert.ok(PREFRONTAL_CONFIRMATION_REQUIRED_DIRECTIVE.includes('will not ask again'));
+  assert.ok(PREFRONTAL_CONFIRMATION_REQUIRED_DIRECTIVE.includes('Sensitive Data / Privacy'));
+  assert.ok(
+    PREFRONTAL_CONFIRMATION_REQUIRED_DIRECTIVE.includes(
+      'requires explicit confirmation each time',
+    ),
+  );
+  assert.ok(
+    PREFRONTAL_CONFIRMATION_REQUIRED_DIRECTIVE.includes(
+      'without ever speaking raw internal category identifiers aloud',
+    ),
+  );
 
   assert.ok(PREFRONTAL_REACTION_DIRECTIVES.tool.includes('1 to 2 crisp spoken sentences'));
   assert.ok(PREFRONTAL_REACTION_DIRECTIVES.tool.includes('completed outcome'));
   assert.ok(PREFRONTAL_REACTION_DIRECTIVES.tool.includes('NEVER promise'));
   assert.ok(PREFRONTAL_REACTION_DIRECTIVES.error.includes('ONE short spoken sentence'));
+  assert.ok(
+    PREFRONTAL_REACTION_DIRECTIVES.error.includes(
+      'NEVER claim, promise, or imply retrying, re-running, or executing any further action automatically',
+    ),
+  );
 
   assert.ok(PREFRONTAL_EXPLORE_RULES.persona.includes('fulfills their requirements'));
   assert.ok(PREFRONTAL_EXPLORE_RULES.persona.includes('polite'));
@@ -1825,16 +1857,27 @@ test('PREFRONTAL_EXPLORE_RULES.style and PREFRONTAL_REACTION_DIRECTIVES allow ri
   assert.ok(PREFRONTAL_REACTION_DIRECTIVES.visual_event.includes('already discarded'));
   assert.ok(PREFRONTAL_EXPLORE_RULES.limits.includes('vocative addressing the assistant'));
   assert.ok(
-    PREFRONTAL_EXPLORE_RULES.limits.includes('NEVER set brain=true to save or overwrite userName'),
+    PREFRONTAL_EXPLORE_RULES.limits.includes('NEVER set a non-empty brainAim to save or overwrite userName'),
   );
   assert.ok(
     PREFRONTAL_EXPLORE_RULES.limits.includes(
-      'saved preferences, criteria, filters, or profile data were cleared, deleted, or updated while returning brain=false',
+      'saved preferences, criteria, filters, or profile data were cleared, deleted, or updated while returning brainAim=null',
     ),
   );
   assert.ok(
-    PREFRONTAL_EXPLORE_RULES.limits.includes('any state mutation MUST set brain=true with a concrete brainAim'),
+    PREFRONTAL_EXPLORE_RULES.limits.includes(
+      'any state mutation MUST set brainAim to a concrete non-empty objective',
+    ),
   );
+  assert.ok(
+    PIP_OPEN_GREETING_DIRECTIVE.includes('never verbalizing timestamps or elapsed minutes verbatim'),
+  );
+  assert.ok(EXPLORE_TURN_DIRECTIVE_WITH_NAV.includes('brainAim=null'));
+  assert.ok(EXPLORE_TURN_DIRECTIVE_WITHOUT_NAV.includes('brainAim=null'));
+  assert.equal(EXPLORE_TURN_DIRECTIVE_WITH_NAV.includes('brain=true'), false);
+  assert.equal(EXPLORE_TURN_DIRECTIVE_WITH_NAV.includes('brain=false'), false);
+  assert.equal(EXPLORE_TURN_DIRECTIVE_WITHOUT_NAV.includes('brain=true'), false);
+  assert.equal(EXPLORE_TURN_DIRECTIVE_WITHOUT_NAV.includes('brain=false'), false);
   assert.equal(PIP_OPEN_GREETING_DIRECTIVE.includes('slightly formal'), false);
   assert.equal(PIP_OPEN_GREETING_DIRECTIVE.includes('MUST explicitly include BOTH'), false);
   assert.equal(PIP_OPEN_GREETING_DIRECTIVE.includes('ask for help at any time'), false);
@@ -1856,6 +1899,11 @@ test('PREFRONTAL_EXPLORE_RULES.style and PREFRONTAL_REACTION_DIRECTIVES allow ri
   assert.ok(
     PREFRONTAL_EXPLORE_RULES.language.includes('Never narrate internal bookkeeping or screen perception'),
   );
+  assert.ok(
+    PREFRONTAL_EXPLORE_RULES.language.includes(
+      'Never narrate browser mechanics, scrolling gestures, clicking controls',
+    ),
+  );
   assert.ok(PREFRONTAL_SETUP_RULES.language.includes('strict first-person singular'));
   assert.ok(PREFRONTAL_SETUP_RULES.language.includes('complete natural spoken sentences'));
   assert.ok(PREFRONTAL_REACTION_DIRECTIVES.visual_event.includes('requirementsSaved'));
@@ -1865,6 +1913,17 @@ test('PREFRONTAL_EXPLORE_RULES.style and PREFRONTAL_REACTION_DIRECTIVES allow ri
   assert.ok(PREFRONTAL_REACTION_DIRECTIVES.visual_event.includes('VisualContext'));
 
   const inlineExamplePattern = /\b(?:such as|e\.g\.|for example|i\.e\.)\b/i;
+  const quotedSamplePhrasePattern = /["'][^"'\n]+\s+[^"'\n]+["']/;
+  const overlyCasualPattern = /\b(?:colloquial|casually|casual\s+voice|casual\s+everyday|friend)\b/i;
+  assert.ok(PREFRONTAL_EXPLORE_RULES.language.includes('vague trailing fillers'));
+  assert.ok(PREFRONTAL_EXPLORE_RULES.language.includes('repetitive sentence-final confirmation tags'));
+  assert.ok(PREFRONTAL_SETUP_RULES.language.includes('vague trailing fillers'));
+  assert.ok(PREFRONTAL_SETUP_RULES.language.includes('repetitive sentence-final confirmation tags'));
+  assert.ok(
+    PREFRONTAL_EXPLORE_RULES.style.includes(
+      'never padding endings with vague conversational trailing fillers or habitual tag questions',
+    ),
+  );
   const allPromptStrings = [
     BARGE_IN_INTERRUPTION_DIRECTIVE,
     PIP_OPEN_GREETING_DIRECTIVE,
@@ -1882,7 +1941,19 @@ test('PREFRONTAL_EXPLORE_RULES.style and PREFRONTAL_REACTION_DIRECTIVES allow ri
   ];
   for (const promptText of allPromptStrings) {
     assert.equal(inlineExamplePattern.test(promptText), false);
+    assert.equal(quotedSamplePhrasePattern.test(promptText), false);
+    assert.equal(promptText.includes('brain=true'), false);
+    assert.equal(promptText.includes('brain=false'), false);
+    assert.equal(overlyCasualPattern.test(promptText), false);
   }
+  assert.equal(
+    overlyCasualPattern.test(prefrontalSetupResponseSchema.shape.speech.description ?? ''),
+    false,
+  );
+  assert.equal(
+    overlyCasualPattern.test(prefrontalTurnResponseSchema.shape.speech.description ?? ''),
+    false,
+  );
 });
 
 test('PREFRONTAL_EXPLORE_RULES.limits and PREFRONTAL_REACTION_DIRECTIVES enforce explicit MUST user confirmation before entering search engine results', () => {
@@ -1890,10 +1961,10 @@ test('PREFRONTAL_EXPLORE_RULES.limits and PREFRONTAL_REACTION_DIRECTIVES enforce
   assert.ok(PREFRONTAL_EXPLORE_RULES.limits.includes('MUST always require explicit user confirmation first'));
   assert.ok(PREFRONTAL_EXPLORE_RULES.limits.includes('scope brainAim strictly to searching in the default search engine'));
   assert.ok(PREFRONTAL_EXPLORE_RULES.limits.includes('without commanding autonomous entry into a result'));
-  assert.ok(PREFRONTAL_EXPLORE_RULES.limits.includes('returning brain=false'));
+  assert.ok(PREFRONTAL_EXPLORE_RULES.limits.includes('returning brainAim=null'));
   assert.ok(
     PREFRONTAL_EXPLORE_RULES.limits.includes(
-      'ONLY set brain=true to enter or open a page once the user explicitly chooses or confirms it',
+      'ONLY set brainAim to a concrete objective to enter or open a page once the user explicitly chooses or confirms it',
     ),
   );
 
@@ -2159,12 +2230,38 @@ test('OffscreenPrefrontalUca narrates prefrontal.action-progress only when idle 
   assert.equal(getBody().pendingThinkPromptPayload?.prompt, firstPrompt);
   assert.equal((getBody().pendingBrainQueue ?? []).length, 0);
 
-  // 5) Emits again once cooldown has elapsed (also verifying optional stepAim / nextStepAim omission)
+  // 5) Silently drops when assistant spoke within ACTION_PROGRESS_RECENT_SPEECH_SUPPRESS_MS even outside cooldown
+  assert.equal(ACTION_PROGRESS_COOLDOWN_MS, 8000);
+  assert.equal(ACTION_PROGRESS_RECENT_SPEECH_SUPPRESS_MS, 6500);
   p.updateDisposition({
     status: 'listening',
     isUserSpeaking: false,
     interrupted: false,
     lastActionProgressAt: Date.now() - ACTION_PROGRESS_COOLDOWN_MS - 50,
+    lastAssistantSpeechAt: Date.now() - 1000,
+  });
+  handleActionProgress({
+    value: {
+      turnId: 't_prog_5b',
+      rootActionHash: 'ah_prog_root',
+      actionHash: 'ah_prog_root:try_2b',
+      aim: 'Aplicar filtro de dos habitaciones y leer resultados',
+      observedSummary: 'Ignorado tras habla reciente del asistente',
+      attempt: 2,
+      maxAttempts: 6,
+      timestamp: Date.now(),
+    },
+  });
+  assert.equal(getBody().pendingThinkPromptPayload?.prompt, firstPrompt);
+  assert.equal((getBody().pendingBrainQueue ?? []).length, 0);
+
+  // 6) Emits again once both cooldown and recent-speech suppression have elapsed
+  p.updateDisposition({
+    status: 'listening',
+    isUserSpeaking: false,
+    interrupted: false,
+    lastActionProgressAt: Date.now() - ACTION_PROGRESS_COOLDOWN_MS - 50,
+    lastAssistantSpeechAt: Date.now() - ACTION_PROGRESS_RECENT_SPEECH_SUPPRESS_MS - 50,
   });
   const ts2 = Date.now();
   handleActionProgress({
@@ -2189,6 +2286,37 @@ test('OffscreenPrefrontalUca narrates prefrontal.action-progress only when idle 
     getBody().activeTaskAim?.description,
     'Aplicar filtro de dos habitaciones y leer resultados',
   );
+
+  // 7) Silently drops when activePendingConfirmation is set even while idle listening outside cooldown
+  p.updateDisposition({
+    status: 'listening',
+    isUserSpeaking: false,
+    interrupted: false,
+    lastActionProgressAt: Date.now() - ACTION_PROGRESS_COOLDOWN_MS - 50,
+    lastAssistantSpeechAt: Date.now() - ACTION_PROGRESS_RECENT_SPEECH_SUPPRESS_MS - 50,
+    activePendingConfirmation: {
+      taskId: 'task_conf_prog',
+      confirmationId: 'conf_prog_1',
+      title: 'Confirmar',
+      summary: 'Confirmar filtro',
+      voiceCommand: 'Confirmo',
+      expiresAt: Date.now() + 30_000,
+      timestamp: Date.now(),
+    },
+  });
+  handleActionProgress({
+    value: {
+      turnId: 't_prog_7',
+      rootActionHash: 'ah_prog_root',
+      actionHash: 'ah_prog_root:try_4',
+      aim: 'Aplicar filtro de dos habitaciones y leer resultados',
+      observedSummary: 'Ignorado mientras hay confirmación pendiente',
+      attempt: 4,
+      maxAttempts: 6,
+      timestamp: Date.now(),
+    },
+  });
+  assert.equal(getBody().pendingThinkPromptPayload?.prompt, secondPrompt);
 });
 
 test('OffscreenAssistantUca synchronous prefrontal burst (aim-updated + brain-turn + pip-mode) emits pip.compact-prompt, preserves taskAim, recalls Hippocampus, and emits brain.turn', () => {
@@ -2924,6 +3052,173 @@ test('Workstream 2: prefrontal.confirmation-required announces immediately when 
       PREFRONTAL_CONFIRMATION_REQUIRED_DIRECTIVE,
     ),
   );
+
+  // Ambient narration in flight (e.g. action-progress) while !isUserSpeaking -> preempts immediately
+  const ambientBus = new EventTarget();
+  const ambientUca = new OffscreenPrefrontalUca();
+  try {
+    const emittedSignals: string[] = [];
+    listenBusSignal(ambientBus, StreamTransformerSignalType.DROP, () =>
+      emittedSignals.push('stream.drop'),
+    );
+    listenBusSignal(ambientBus, LlmSignalType.CANCEL, () => emittedSignals.push('llm.cancel'));
+    listenBusSignal(ambientBus, LlmSignalType.STREAM, () => emittedSignals.push('llm.stream'));
+    ambientUca.innervate(ambientBus);
+    (
+      ambientUca as unknown as { updateDisposition: (p: Partial<PrefrontalBody>) => void }
+    ).updateDisposition({
+      status: 'thinking',
+      isExploring: true,
+      isUserSpeaking: false,
+      isAmbientNarrationInFlight: true,
+    });
+    emitBusSignal(
+      ambientBus,
+      PrefrontalSignalType.CONFIRMATION_REQUIRED,
+      pendingPayload,
+      'offscreen-assistant',
+    );
+    assert.equal(ambientUca.body?.needsConfirmationAnnouncement, false);
+    assert.equal(ambientUca.body?.isAmbientNarrationInFlight, false);
+    assert.equal(ambientUca.body?.pendingThinkPromptPayload?.emitFields, false);
+    assert.deepEqual(emittedSignals.slice(0, 2), ['stream.drop', 'llm.cancel']);
+  } finally {
+    ambientUca.denervate();
+  }
+});
+
+test('Workstream 2: rememberable confirmation exposes RememberVoiceCommand/Origin/grouped summaries and sets rememberForSite strictly on rememberVoiceCommand match', () => {
+  const bus = new EventTarget();
+  const uca = new OffscreenPrefrontalUca();
+  const decisions: Array<{
+    taskId: string;
+    confirmationId: string;
+    approved: boolean;
+    source: string;
+    rememberForSite?: boolean;
+  }> = [];
+
+  listenBusSignal<(typeof decisions)[number]>(
+    bus,
+    PrefrontalSignalType.CONFIRMATION_DECISION,
+    (val) => decisions.push(val),
+  );
+
+  uca.innervate(bus);
+  (uca as unknown as { updateDisposition: (p: Partial<PrefrontalBody>) => void }).updateDisposition({
+    isExploring: true,
+    isMuted: false,
+    isPipClosed: false,
+    status: 'listening',
+  });
+
+  // 1) Rememberable confirmation -> prompt includes grouped summaries, RememberVoiceCommand, Origin
+  emitBusSignal(
+    bus,
+    PrefrontalSignalType.CONFIRMATION_REQUIRED,
+    {
+      taskId: 'task_rem_1',
+      confirmationId: 'conf_rem_1',
+      title: 'Aplicar filtros',
+      summary: 'Precio máximo 1200 €',
+      summaries: ['Precio máximo 1200 €', '2 habitaciones'],
+      category: 'filters',
+      origin: 'https://portal.example',
+      rememberable: true,
+      voiceCommand: 'Confirmo aplicar filtros',
+      rememberVoiceCommand: 'Confirmo y recordar en este sitio',
+      expiresAt: Date.now() + 60_000,
+      timestamp: Date.now(),
+    },
+    'offscreen-assistant',
+  );
+
+  const remPrompt = uca.body?.pendingThinkPromptPayload?.prompt ?? '';
+  assert.ok(remPrompt.includes('Summary: Precio máximo 1200 €; 2 habitaciones'));
+  assert.ok(remPrompt.includes('Category: filters'));
+  assert.ok(remPrompt.includes('Origin: https://portal.example'));
+  assert.ok(remPrompt.includes('Rememberable: true'));
+  assert.ok(remPrompt.includes('RememberVoiceCommand: Confirmo y recordar en este sitio'));
+
+  // Exact match on rememberVoiceCommand (ignoring accents/case) -> rememberForSite: true
+  const skipRemember = (
+    uca as unknown as { finalizeUserTurn: (t: string, e: boolean) => boolean }
+  ).finalizeUserTurn('confirmo y recordar en este sitio!', true);
+  assert.equal(skipRemember, true);
+  assert.equal(decisions.length, 1);
+  assert.equal(decisions[0].approved, true);
+  assert.equal(decisions[0].rememberForSite, true);
+
+  // 2) Rememberable page_interaction with standard voiceCommand -> exposes Category/Origin/Rememberable:true and sets rememberForSite: false
+  emitBusSignal(
+    bus,
+    PrefrontalSignalType.CONFIRMATION_REQUIRED,
+    {
+      taskId: 'task_rem_2',
+      confirmationId: 'conf_rem_2',
+      title: 'Abrir galería',
+      summary: 'Abrir galería de fotos del anuncio',
+      category: 'page_interaction',
+      origin: 'https://portal.example',
+      rememberable: true,
+      voiceCommand: 'Confirmo abrir galería',
+      rememberVoiceCommand: 'Confirmo y recordar en este sitio',
+      expiresAt: Date.now() + 60_000,
+      timestamp: Date.now(),
+    },
+    'offscreen-assistant',
+  );
+  const pageInteractionPrompt = uca.body?.pendingThinkPromptPayload?.prompt ?? '';
+  assert.ok(pageInteractionPrompt.includes('Category: page_interaction'));
+  assert.ok(pageInteractionPrompt.includes('Origin: https://portal.example'));
+  assert.ok(pageInteractionPrompt.includes('Rememberable: true'));
+  assert.ok(
+    pageInteractionPrompt.includes('RememberVoiceCommand: Confirmo y recordar en este sitio'),
+  );
+  (
+    uca as unknown as { finalizeUserTurn: (t: string, e: boolean) => boolean }
+  ).finalizeUserTurn('Confirmo abrir galería', true);
+  assert.equal(decisions.length, 2);
+  assert.equal(decisions[1].rememberForSite, false);
+
+  // 3) Non-rememberable form_submit -> includes Category/Origin/Rememberable:false, omits RememberVoiceCommand, and never sets rememberForSite: true
+  emitBusSignal(
+    bus,
+    PrefrontalSignalType.CONFIRMATION_REQUIRED,
+    {
+      taskId: 'task_submit_1',
+      confirmationId: 'conf_submit_1',
+      title: 'Enviar formulario',
+      summary: 'Enviar solicitud de visita',
+      category: 'form_submit',
+      origin: 'https://portal.example',
+      rememberable: false,
+      voiceCommand: 'Confirmo enviar formulario',
+      rememberVoiceCommand: 'Confirmo y recordar en este sitio',
+      expiresAt: Date.now() + 60_000,
+      timestamp: Date.now(),
+    },
+    'offscreen-assistant',
+  );
+  const submitPrompt = uca.body?.pendingThinkPromptPayload?.prompt ?? '';
+  assert.ok(submitPrompt.includes('Category: form_submit'));
+  assert.ok(submitPrompt.includes('Origin: https://portal.example'));
+  assert.ok(submitPrompt.includes('Rememberable: false'));
+  assert.equal(submitPrompt.includes('RememberVoiceCommand:'), false);
+
+  (
+    uca as unknown as { finalizeUserTurn: (t: string, e: boolean) => boolean }
+  ).finalizeUserTurn('Confirmo y recordar en este sitio', true);
+  assert.equal(decisions.length, 2);
+  assert.equal(uca.body?.activePendingConfirmation?.confirmationId, 'conf_submit_1');
+
+  (
+    uca as unknown as { finalizeUserTurn: (t: string, e: boolean) => boolean }
+  ).finalizeUserTurn('Confirmo enviar formulario', true);
+  assert.equal(decisions.length, 3);
+  assert.equal(decisions[2].rememberForSite, false);
+
+  uca.denervate();
 });
 
 test('Workstream 2: strict 0-LLM verbatim voice gate approves exact normalized match with 0 llm.stream/brain.turn and blocks non-matches + hard locks handleLlmFields', async () => {
@@ -2982,14 +3277,13 @@ test('Workstream 2: strict 0-LLM verbatim voice gate approves exact normalized m
   const streamsAfterAnnounce = llmStreams.length;
   assert.equal(streamsAfterAnnounce, 1);
 
-  // Hard lock in handleLlmFields: even with staged turn + brain=true, 0 brain.turn while pending
+  // Hard lock in handleLlmFields: even with staged turn + concrete brainAim, 0 brain.turn while pending
   (uca as unknown as { updateDisposition: (p: Partial<PrefrontalBody>) => void }).updateDisposition({
     stagedBrainTurnPayload: { turnId: 'race_1', language: 'es', userMessage: 'abre piso', timestamp: 1 },
   });
   emitBusSignal(bus, LlmSignalType.FIELDS, {
-    speech: 'Abriendo.',
-    brain: true,
     brainAim: 'Abrir anuncio',
+    speech: 'Abriendo.',
   });
   assert.equal(brainTurns.length, 0);
 
@@ -3217,6 +3511,103 @@ test('Workstream 2: prefrontal.confirmation-resolved cleans up silently on appro
     },
   });
   assert.equal(getStaleBody().activePendingConfirmation?.confirmationId, 'conf_res_1');
+
+  // Approved while announcing (status: thinking/speaking) -> stops stream/LLM and transitions to listening
+  const announceBus = new EventTarget();
+  const announceUca = new OffscreenPrefrontalUca();
+  try {
+    const announceSignals: string[] = [];
+    listenBusSignal(announceBus, StreamTransformerSignalType.DROP, () =>
+      announceSignals.push('stream.drop'),
+    );
+    listenBusSignal(announceBus, LlmSignalType.CANCEL, () => announceSignals.push('llm.cancel'));
+    announceUca.innervate(announceBus);
+    (
+      announceUca as unknown as { updateDisposition: (p: Partial<PrefrontalBody>) => void }
+    ).updateDisposition({
+      status: 'thinking',
+      isExploring: true,
+      isAmbientNarrationInFlight: true,
+      activePendingConfirmation: basePending,
+    });
+    emitBusSignal(
+      announceBus,
+      PrefrontalSignalType.CONFIRMATION_RESOLVED,
+      {
+        taskId: 'task_res_1',
+        confirmationId: 'conf_res_1',
+        status: 'approved',
+        timestamp: Date.now(),
+      },
+      'offscreen-assistant',
+    );
+    assert.equal(announceUca.body?.activePendingConfirmation, null);
+    assert.equal(announceUca.body?.status, 'listening');
+    assert.equal(announceUca.body?.isAmbientNarrationInFlight, false);
+    assert.deepEqual(announceSignals, ['stream.drop', 'llm.cancel']);
+
+    // Rejected while announcing (status: speaking, !isUserSpeaking) -> cancels stream/LLM and announces rejection
+    announceSignals.length = 0;
+    (
+      announceUca as unknown as { updateDisposition: (p: Partial<PrefrontalBody>) => void }
+    ).updateDisposition({
+      pendingStreamGateCommand: null,
+      pendingLlmControlCommand: null,
+      pendingThinkPromptPayload: null,
+      status: 'speaking',
+      isExploring: true,
+      isUserSpeaking: false,
+      brainPendingCount: 1,
+      activePendingConfirmation: basePending,
+    });
+    emitBusSignal(
+      announceBus,
+      PrefrontalSignalType.CONFIRMATION_RESOLVED,
+      {
+        taskId: 'task_res_1',
+        confirmationId: 'conf_res_1',
+        status: 'rejected',
+        timestamp: Date.now(),
+      },
+      'offscreen-assistant',
+    );
+    assert.equal(announceUca.body?.activePendingConfirmation, null);
+    assert.equal(announceUca.body?.status, 'thinking');
+    assert.equal(announceUca.body?.pendingThinkPromptPayload?.emitFields, false);
+    assert.deepEqual(announceSignals, ['stream.drop', 'llm.cancel']);
+
+    // Rejected while announcing and user is speaking -> cancels stream/LLM and resets to listening without prompting
+    announceSignals.length = 0;
+    (
+      announceUca as unknown as { updateDisposition: (p: Partial<PrefrontalBody>) => void }
+    ).updateDisposition({
+      pendingStreamGateCommand: null,
+      pendingLlmControlCommand: null,
+      pendingThinkPromptPayload: null,
+      status: 'speaking',
+      isExploring: true,
+      isUserSpeaking: true,
+      brainPendingCount: 1,
+      activePendingConfirmation: basePending,
+    });
+    emitBusSignal(
+      announceBus,
+      PrefrontalSignalType.CONFIRMATION_RESOLVED,
+      {
+        taskId: 'task_res_1',
+        confirmationId: 'conf_res_1',
+        status: 'expired',
+        timestamp: Date.now(),
+      },
+      'offscreen-assistant',
+    );
+    assert.equal(announceUca.body?.activePendingConfirmation, null);
+    assert.equal(announceUca.body?.status, 'listening');
+    assert.equal(announceUca.body?.isAmbientNarrationInFlight, false);
+    assert.deepEqual(announceSignals, ['stream.drop', 'llm.cancel']);
+  } finally {
+    announceUca.denervate();
+  }
 });
 
 test('PREFRONTAL_EXPLORE_RULES.appGuide and PIP_OPEN_GREETING_DIRECTIVE support Workspace discoverability and Help Mode', () => {
@@ -3229,8 +3620,8 @@ test('PREFRONTAL_EXPLORE_RULES.appGuide and PIP_OPEN_GREETING_DIRECTIVE support 
   assert.ok(PREFRONTAL_EXPLORE_RULES.appGuide.includes('personal-data'));
   assert.ok(PREFRONTAL_EXPLORE_RULES.appGuide.includes('sensitive-data'));
   assert.ok(PREFRONTAL_EXPLORE_RULES.appGuide.includes('HELP MODE'));
-  assert.ok(PREFRONTAL_EXPLORE_RULES.appGuide.includes('brain=false'));
-  assert.ok(PREFRONTAL_EXPLORE_RULES.appGuide.includes('brain=true'));
+  assert.ok(PREFRONTAL_EXPLORE_RULES.appGuide.includes('brainAim=null'));
+  assert.ok(PREFRONTAL_EXPLORE_RULES.appGuide.includes('concrete non-empty objective'));
 
   assert.ok(
     PREFRONTAL_EXPLORE_RULES.appGuide.includes(
@@ -3626,7 +4017,7 @@ test('Multi-instance OffscreenStreamTransformer isolation on shared EventTarget 
           start(controller) {
             controller.enqueue({
               isFinal: true,
-              delta: JSON.stringify({ speech: 'Desde standalone LLM', brain: false }),
+              delta: JSON.stringify({ brainAim: null, speech: 'Desde standalone LLM' }),
             });
             controller.close();
           },
@@ -3684,12 +4075,11 @@ test('handleLlmFields validates flat fields per prefrontalTurnResponseSchema.sha
     uca as unknown as { handleLlmFields: (sig: { value: unknown }) => void }
   ).handleLlmFields.bind(uca);
 
-  // 1) Malformed optional pipMode ('normal') MUST NOT drop valid brain=true and brainAim
+  // 1) Malformed optional pipMode ('normal') MUST NOT drop valid brainAim and speech
   handleLlmFields({
     value: {
-      speech: '  Busco pisos con terraza.  ',
-      brain: true,
       brainAim: 'Buscar pisos con terraza',
+      speech: '  Busco pisos con terraza.  ',
       pipMode: 'normal',
     },
   });
@@ -3699,7 +4089,7 @@ test('handleLlmFields validates flat fields per prefrontalTurnResponseSchema.sha
   assert.ok(body.pendingBrainTurnPayload);
   assert.equal(body.pendingPipModePayload, null);
 
-  // 2) Legacy stateUpdate wrapper is ignored when flat brain is absent
+  // 2) Legacy stateUpdate wrapper is ignored when flat brainAim is absent
   (uca as unknown as { updateDisposition: (p: Partial<PrefrontalBody>) => void }).updateDisposition({
     activeTaskAim: null,
     pendingBrainTurnPayload: null,
@@ -3714,7 +4104,6 @@ test('handleLlmFields validates flat fields per prefrontalTurnResponseSchema.sha
     value: {
       speech: 'Claro.',
       stateUpdate: {
-        brain: true,
         brainAim: 'Abrir propiedades',
         pipMode: 'compact',
       },
@@ -3724,6 +4113,37 @@ test('handleLlmFields validates flat fields per prefrontalTurnResponseSchema.sha
   assert.equal(body.activeTaskAim, null);
   assert.equal(body.pendingBrainTurnPayload, null);
   assert.equal(body.pendingPipModePayload, null);
+});
+
+test('prefrontalTurnResponseSchema enforces unified brainAim -> speech -> pipMode key order without brain boolean', () => {
+  assert.deepEqual(Object.keys(prefrontalTurnResponseSchema.shape), ['brainAim', 'speech', 'pipMode']);
+  assert.equal('brain' in prefrontalTurnResponseSchema.shape, false);
+
+  const { uca, getBody } = createTestPrefrontal({
+    isExploring: true,
+    isPipClosed: false,
+    isMuted: false,
+    status: 'thinking',
+    stagedBrainTurnPayload: {
+      turnId: 'turn_unified_1',
+      language: 'es',
+      userMessage: 'Sí, retómala',
+      timestamp: 300,
+    },
+  });
+  (uca as unknown as { handleLlmFields: (sig: { value: unknown }) => void }).handleLlmFields({
+    value: {
+      brainAim: 'Retomar la búsqueda de pisos en Chamberí',
+      speech: 'Claro, retomo esa búsqueda ahora mismo.',
+    },
+  });
+
+  const body = getBody();
+  assert.equal(body.activeTaskAim?.description, 'Retomar la búsqueda de pisos en Chamberí');
+  assert.equal(
+    (body.pendingBrainTurnPayload as { aim?: { description?: string } } | null)?.aim?.description,
+    'Retomar la búsqueda de pisos en Chamberí',
+  );
 });
 
 test('handleLlmStreamed gates typed StreamFieldChunk stream with key speech and records completed text', async () => {
@@ -3788,4 +4208,429 @@ test('handleLlmStreamed gates typed StreamFieldChunk stream with key speech and 
   } finally {
     uca.denervate();
   }
+});
+
+test('createHearingLlmPromptTransform attaches clean <user> historyContent without <context>, memory blocks, or <directive>', async () => {
+  const exploreTransform = createHearingLlmPromptTransform({
+    isExploring: () => true,
+    getResetToken: () => 0,
+    formatStateContext: () =>
+      '<context>{"hasOpenWebPage":false}</context>\n<personality_memory>{}</personality_memory>\n<learned_memory>Lesson</learned_memory>\n<episodic_memory>Past</episodic_memory>',
+    buildExploreTurnDirectivePrompt: () => '<directive>\nExplore turn\n</directive>',
+    onFinalizeTurn: () => false,
+    resolveResponseConstraint: () => ({}),
+    resolveContextualSystemInstruction: () => 'sys',
+  });
+
+  const writer = exploreTransform.writable.getWriter();
+  const reader = exploreTransform.readable.getReader();
+  const chunks: Array<{ isFinal?: boolean; delta?: string; prompt?: string; historyContent?: string }> = [];
+  const readLoop = (async () => {
+    let next = await reader.read();
+    while (!next.done) {
+      chunks.push(next.value);
+      next = await reader.read();
+    }
+  })();
+
+  await writer.write({ delta: 'Busco piso ', accumulated: 'Busco piso ', isFinal: false, timestamp: 1 });
+  await writer.write({
+    delta: 'en Madrid',
+    accumulated: 'Busco piso en Madrid',
+    isFinal: true,
+    timestamp: 2,
+  });
+  await writer.close();
+  await readLoop;
+
+  assert.equal(chunks.length, 2);
+  assert.equal(chunks[0]?.isFinal, false);
+  assert.equal(chunks[0]?.historyContent, undefined);
+  const finalChunk = chunks[1];
+  assert.equal(finalChunk?.isFinal, true);
+  assert.ok(chunks[0]?.delta?.includes('<context>'));
+  assert.ok(finalChunk?.prompt?.includes('<directive>'));
+  assert.equal(finalChunk?.historyContent, '<user>\nBusco piso en Madrid\n</user>');
+  assert.equal(finalChunk?.historyContent?.includes('<context>'), false);
+  assert.equal(finalChunk?.historyContent?.includes('_memory>'), false);
+  assert.equal(finalChunk?.historyContent?.includes('<directive>'), false);
+
+  const setupTransform = createHearingLlmPromptTransform({
+    isExploring: () => false,
+    getResetToken: () => 0,
+    formatStateContext: () => '<context>{}</context>',
+    buildExploreTurnDirectivePrompt: () => '<directive>x</directive>',
+    onFinalizeTurn: () => false,
+    resolveResponseConstraint: () => ({}),
+    resolveContextualSystemInstruction: () => 'sys',
+  });
+  const setupWriter = setupTransform.writable.getWriter();
+  const setupReader = setupTransform.readable.getReader();
+  const setupChunks: Array<{ isFinal?: boolean; historyContent?: string }> = [];
+  const setupReadLoop = (async () => {
+    let next = await setupReader.read();
+    while (!next.done) {
+      setupChunks.push(next.value);
+      next = await setupReader.read();
+    }
+  })();
+  await setupWriter.write({ delta: 'Hola', accumulated: 'Hola', isFinal: true, timestamp: 3 });
+  await setupWriter.close();
+  await setupReadLoop;
+  assert.equal(setupChunks[0]?.historyContent, undefined);
+});
+
+test('Brain reactions and Explore prompts dispatch stripped historyContent into llm.stream and place volatile timestamps at end of <context>', () => {
+  const bus = new EventTarget();
+  const uca = new OffscreenPrefrontalUca();
+  const streamedPayloads: Array<{ historyContent?: string; emitFields?: boolean }> = [];
+
+  listenBusSignal<{ historyContent?: string; emitFields?: boolean }>(
+    bus,
+    LlmSignalType.STREAM,
+    (value) => {
+      streamedPayloads.push(value);
+    },
+  );
+
+  try {
+    uca.innervate(bus);
+    (uca as unknown as { updateDisposition: (p: Partial<PrefrontalBody>) => void }).updateDisposition({
+      isExploring: true,
+      isPipClosed: false,
+      isMuted: false,
+      status: 'listening',
+      isUserSpeaking: false,
+      userName: 'Lucía',
+      requirements: { operation: 'buy', zones: ['Retiro'] },
+      learnedMemory: 'Prefer bright floors',
+      episodicMemory: 'Visited portal earlier',
+    });
+
+    emitBusSignal(
+      bus,
+      PrefrontalSignalType.BRAIN_COMPLETED,
+      {
+        turnId: 't_hist_1',
+        purpose: BRAIN_VISUAL_EVENT_PURPOSE,
+        summary: 'Piso luminoso de 3 habitaciones en Retiro por 420.000 euros.',
+        result: { title: 'Piso Retiro', eventType: 'load', origin: 'assisted' },
+        timestamp: Date.now(),
+      },
+      'test',
+    );
+
+    assert.equal(streamedPayloads.length, 1);
+    const reactionHistory = streamedPayloads[0]?.historyContent ?? '';
+    assert.ok(reactionHistory.includes('[VISUAL_EVENT_CONTEXT]'));
+    assert.ok(reactionHistory.includes('Piso luminoso de 3 habitaciones en Retiro'));
+    assert.equal(reactionHistory.includes('<context>'), false);
+    assert.equal(reactionHistory.includes('_memory>'), false);
+    assert.equal(reactionHistory.includes('<directive>'), false);
+
+    // Check formatTurnContext places dateNow/currentDateTime after stable state keys
+    const ctxText = (
+      uca as unknown as {
+        formatTurnContext: (
+          hasNavigated: boolean,
+          reqs?: Record<string, unknown>,
+          activePageTitle?: string,
+          userName?: string,
+          includeLastSessionGap?: boolean,
+        ) => string;
+      }
+    ).formatTurnContext(false, { operation: 'buy' }, undefined, 'Lucía', true);
+    const jsonMatch = /<context>\n([\s\S]*?)\n<\/context>/.exec(ctxText);
+    assert.ok(jsonMatch?.[1]);
+    const parsedKeys = Object.keys(JSON.parse(jsonMatch[1]) as Record<string, unknown>);
+    assert.ok(parsedKeys.indexOf('hasOpenWebPage') < parsedKeys.indexOf('dateNow'));
+    assert.ok(parsedKeys.indexOf('requirementsSaved') < parsedKeys.indexOf('dateNow'));
+    assert.ok(parsedKeys.indexOf('dateNow') < parsedKeys.indexOf('currentDateTime'));
+  } finally {
+    uca.denervate();
+  }
+});
+
+test('EXPLORE_TURN_DIRECTIVE_WITH_NAV, PREFRONTAL_EXPLORE_RULES, and PREFRONTAL_REACTION_DIRECTIVES enforce user-taught procedures, learned_memory tactics, and blocked guidance', () => {
+  assert.ok(
+    EXPLORE_TURN_DIRECTIVE_WITH_NAV.includes(
+      'preserve that concrete user-taught procedure in brainAim alongside the goal',
+    ),
+  );
+  assert.ok(
+    EXPLORE_TURN_DIRECTIVE_WITH_NAV.includes(
+      'incorporate any matching operational tactic from <learned_memory>',
+    ),
+  );
+  assert.ok(
+    EXPLORE_TURN_DIRECTIVE_WITH_NAV.includes(
+      'teaches a reusable procedure solely for future turns without requesting an immediate action now',
+    ),
+  );
+  assert.ok(EXPLORE_TURN_DIRECTIVE_WITH_NAV.includes('noted with brainAim=null'));
+
+  assert.ok(
+    PREFRONTAL_EXPLORE_RULES.context.includes(
+      '<learned_memory>: prior site or task operational tactics to apply in replies and brainAim',
+    ),
+  );
+
+  assert.ok(
+    PREFRONTAL_EXPLORE_RULES.continuity.includes('matching <learned_memory> operational tactic'),
+  );
+  assert.ok(
+    PREFRONTAL_EXPLORE_RULES.continuity.includes('concrete steps, controls, panels, or corrections'),
+  );
+  assert.ok(
+    PREFRONTAL_EXPLORE_RULES.continuity.includes(
+      'never compressing user-taught procedures into a generic goal',
+    ),
+  );
+  assert.ok(
+    PREFRONTAL_EXPLORE_RULES.continuity.includes(
+      'teaches a reusable procedure purely for future turns without asking to act now, acknowledge briefly with brainAim=null',
+    ),
+  );
+
+  assert.ok(
+    PREFRONTAL_REACTION_DIRECTIVES.visual_event.includes(
+      'when goalStatus is blocked because a requested filter, control, or action could not be completed',
+    ),
+  );
+  assert.ok(
+    PREFRONTAL_REACTION_DIRECTIVES.visual_event.includes(
+      'concisely state what could not be done and naturally invite the user to guide how to proceed or where to reach it on that page',
+    ),
+  );
+  assert.equal(PREFRONTAL_REACTION_DIRECTIVES.visual_event.includes('1 to 2'), false);
+});
+
+test('EXPLORE_TURN_DIRECTIVE_WITH_NAV, PREFRONTAL_EXPLORE_RULES.continuity, and PREFRONTAL_REACTION_DIRECTIVES.visual_event enforce filter-application brainAim and no-unexecuted-promise terminal visual reactions', () => {
+  assert.ok(
+    EXPLORE_TURN_DIRECTIVE_WITH_NAV.includes(
+      'adds, updates, or asks to narrow results by specific criteria or filters on an open listing page',
+    ),
+  );
+  assert.ok(
+    EXPLORE_TURN_DIRECTIVE_WITH_NAV.includes(
+      'both persist new or changed criteria and apply available page filters rather than merely inspecting visible listings',
+    ),
+  );
+
+  assert.ok(
+    PREFRONTAL_EXPLORE_RULES.continuity.includes(
+      'requests narrowing results by criteria or filters',
+    ),
+  );
+  assert.ok(
+    PREFRONTAL_EXPLORE_RULES.continuity.includes(
+      'applying matching filters and persisting new or updated criteria rather than merely inspecting cards',
+    ),
+  );
+
+  assert.ok(
+    PREFRONTAL_REACTION_DIRECTIVES.visual_event.includes(
+      'When goalStatus is achieved or none, NEVER promise, claim, or imply starting any further unexecuted check, review, or action during this reaction turn',
+    ),
+  );
+  assert.ok(
+    PREFRONTAL_REACTION_DIRECTIVES.visual_event.includes(
+      'report ONLY concrete findings already in [VISUAL_EVENT_CONTEXT] and offer or ask what the user wants next',
+    ),
+  );
+  assert.equal(PREFRONTAL_REACTION_DIRECTIVES.visual_event.includes('1 to 2'), false);
+});
+
+test('PREFRONTAL_EXPLORE_RULES total length stays <= 8000 chars while preserving all behavioral invariants', () => {
+  const totalChars = Object.values(PREFRONTAL_EXPLORE_RULES).reduce(
+    (sum, section) => sum + section.length,
+    0,
+  );
+  assert.ok(totalChars <= 8000, `Expected <= 8000 chars, got ${totalChars}`);
+  assert.ok(totalChars >= 5500, `Expected meaningful rule coverage >= 5500 chars, got ${totalChars}`);
+});
+
+test('formatTurnContext passes opaque canonical and custom requirement keys while stripping updatedAt/empty values and capping lists at 6', () => {
+  const { uca } = createTestPrefrontal();
+  const ctxText = (
+    uca as unknown as {
+      formatTurnContext: (
+        hasNavigated: boolean,
+        reqs?: Record<string, unknown>,
+      ) => string;
+    }
+  ).formatTurnContext(false, {
+    operation: 'buy',
+    minBathrooms: 2,
+    minPrice: 180000,
+    maxPrice: 350000,
+    minFloor: 0,
+    customTag: 'sunny',
+    updatedAt: 1700000000000,
+    emptyStr: '',
+    nullField: null,
+    undefinedField: undefined,
+    emptyArr: [],
+    zones: ['Retiro', 'Salamanca', 'Chamberí', 'Chamartín', 'Centro', 'Moncloa', 'Arganzuela'],
+  });
+
+  const jsonMatch = /<context>\n([\s\S]*?)\n<\/context>/.exec(ctxText);
+  assert.ok(jsonMatch?.[1]);
+  const parsed = JSON.parse(jsonMatch[1]) as { requirementsSaved?: Record<string, unknown> };
+  assert.deepEqual(parsed.requirementsSaved, {
+    operation: 'buy',
+    minBathrooms: 2,
+    minPrice: 180000,
+    maxPrice: 350000,
+    minFloor: 0,
+    customTag: 'sunny',
+    zones: ['Retiro', 'Salamanca', 'Chamberí', 'Chamartín', 'Centro', 'Moncloa'],
+  });
+  assert.equal('updatedAt' in (parsed.requirementsSaved ?? {}), false);
+});
+
+test('handleRequirementsSynced with requirements: null clears stored requirements and omits requirementsSaved from context', () => {
+  const { uca, getBody } = createTestPrefrontal({
+    requirements: { operation: 'buy', minBathrooms: 2, zones: ['Madrid'] },
+  });
+  (
+    uca as unknown as { handleRequirementsSynced: (sig: { value: unknown }) => void }
+  ).handleRequirementsSynced({
+    value: { requirements: null },
+  });
+
+  assert.deepEqual(getBody().requirements, {});
+  const ctxText = (
+    uca as unknown as { buildCurrentTurnContext: () => string }
+  ).buildCurrentTurnContext();
+  const jsonMatch = /<context>\n([\s\S]*?)\n<\/context>/.exec(ctxText);
+  assert.ok(jsonMatch?.[1]);
+  const parsed = JSON.parse(jsonMatch[1]) as Record<string, unknown>;
+  assert.equal('requirementsSaved' in parsed, false);
+});
+
+test('buildStagedBrainTurnPayload and emitted prefrontal.brain-turn omit persisted requirements', () => {
+  const bus = new EventTarget();
+  const uca = new OffscreenPrefrontalUca();
+  const emittedTurns: Array<Record<string, unknown>> = [];
+  listenBusSignal<Record<string, unknown>>(
+    bus,
+    PrefrontalSignalType.BRAIN_TURN,
+    (value) => {
+      emittedTurns.push(value);
+    },
+  );
+  uca.innervate(bus);
+
+  (uca as unknown as { updateDisposition: (p: Partial<PrefrontalBody>) => void }).updateDisposition({
+    isExploring: true,
+    isPipClosed: false,
+    isMuted: false,
+    status: 'listening',
+    requirements: { operation: 'buy', minBathrooms: 2, minPrice: 200000 },
+  });
+
+  const staged = (
+    uca as unknown as {
+      buildStagedBrainTurnPayload: (trimmed: string, now: number) => Record<string, unknown>;
+    }
+  ).buildStagedBrainTurnPayload('Busca pisos con 2 baños', 500);
+  assert.equal('requirements' in staged, false);
+
+  (
+    uca as unknown as { updateDisposition: (p: Partial<PrefrontalBody>) => void }
+  ).updateDisposition({
+    status: 'thinking',
+    stagedBrainTurnPayload: staged,
+  });
+
+  emitBusSignal(bus, LlmSignalType.FIELDS, {
+    brainAim: 'Buscar pisos con 2 baños',
+    speech: 'Voy a buscar pisos con dos baños.',
+  });
+
+  assert.equal(emittedTurns.length, 1);
+  assert.equal('requirements' in emittedTurns[0], false);
+  assert.equal(emittedTurns[0].userMessage, 'Busca pisos con 2 baños');
+  uca.denervate();
+});
+
+test('handleBrainCancelled and stale handleConfirmationResolved flush pending transient slots via buildClearedPendingSlotsPatch', () => {
+  const { uca, getBody } = createTestPrefrontal({
+    status: 'thinking',
+    activePendingConfirmation: {
+      taskId: 'task-1',
+      confirmationId: 'conf-active',
+      title: 'Confirmar envío',
+      summary: 'Enviar formulario',
+      voiceCommand: 'sí confirma',
+      expiresAt: Date.now() + 60_000,
+    },
+    pendingStreamGateCommand: {
+      signal: StreamTransformerSignalType.DROP,
+      payload: { reason: 'prev', timestamp: 1 },
+    },
+    pendingLlmControlCommand: {
+      signal: LlmSignalType.CANCEL,
+      payload: { reason: 'prev', timestamp: 1 },
+    },
+    pendingThinkPromptPayload: {
+      prompt: 'stale prompt',
+      emitFields: false,
+      timestamp: 1,
+    },
+  });
+
+  // Stale confirmation-resolved (mismatched confirmationId) still flushes transient slots
+  (
+    uca as unknown as { handleConfirmationResolved: (sig: { value: unknown }) => void }
+  ).handleConfirmationResolved({
+    value: {
+      taskId: 'task-1',
+      confirmationId: 'conf-stale',
+      status: 'cancelled',
+      timestamp: 2,
+    },
+  });
+  assert.equal(getBody().pendingStreamGateCommand, null);
+  assert.equal(getBody().pendingLlmControlCommand, null);
+  assert.equal(getBody().pendingThinkPromptPayload, null);
+  assert.equal(getBody().activePendingConfirmation?.confirmationId, 'conf-active');
+
+  // Re-populate transient slots and verify handleBrainCancelled with empty pausedGoal flushes them
+  (uca as unknown as { updateDisposition: (p: Partial<PrefrontalBody>) => void }).updateDisposition({
+    pendingStreamGateCommand: {
+      signal: StreamTransformerSignalType.DROP,
+      payload: { reason: 'prev-2', timestamp: 3 },
+    },
+    pendingLlmControlCommand: {
+      signal: LlmSignalType.CANCEL,
+      payload: { reason: 'prev-2', timestamp: 3 },
+    },
+    pendingThinkPromptPayload: {
+      prompt: 'stale prompt 2',
+      emitFields: false,
+      timestamp: 3,
+    },
+  });
+  (uca as unknown as { handleBrainCancelled: (sig: { value: unknown }) => void }).handleBrainCancelled(
+    {
+      value: { reason: 'superseded_by_turn', pausedGoal: '' },
+    },
+  );
+  assert.equal(getBody().pendingStreamGateCommand, null);
+  assert.equal(getBody().pendingLlmControlCommand, null);
+  assert.equal(getBody().pendingThinkPromptPayload, null);
+});
+
+test('PREFRONTAL_EXPLORE_RULES.language forbids consecutive-turn userName repetition even when present in context and personality_memory', () => {
+  assert.ok(
+    PREFRONTAL_EXPLORE_RULES.language.includes('<context>.userName and <personality_memory>'),
+  );
+  assert.ok(
+    PREFRONTAL_EXPLORE_RULES.language.includes(
+      'use it only on initial greetings or rare natural transitions',
+    ),
+  );
+  assert.ok(PREFRONTAL_EXPLORE_RULES.language.includes('never in consecutive turns'));
 });

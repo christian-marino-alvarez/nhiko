@@ -11,6 +11,14 @@ import {
   INTERACTION_PAGE_OUTLINE_SELECTOR,
   INTERACTION_PAGE_OUTLINE_STICKY_HEADER_MAX_PX,
   INTERACTION_PAGE_OUTLINE_STICKY_HEADER_TOP_PX,
+  INTERACTION_PAGE_PAGE_CONTROLS_EVENT_TYPES,
+  INTERACTION_PAGE_PAGE_CONTROLS_FILTER_REGION_SELECTOR,
+  INTERACTION_PAGE_PAGE_CONTROLS_MAX,
+  INTERACTION_PAGE_PAGE_CONTROLS_MAX_GROUP_CHARS,
+  INTERACTION_PAGE_PAGE_CONTROLS_MAX_LABEL_CHARS,
+  INTERACTION_PAGE_PAGE_CONTROLS_MAX_OPTIONS,
+  INTERACTION_PAGE_PAGE_CONTROLS_MAX_OPTION_CHARS,
+  INTERACTION_PAGE_PAGE_CONTROLS_SELECTOR,
   INTERACTION_PAGE_POST_CLICK_SETTLE_MS,
   INTERACTION_PAGE_RUNTIME_EVENT_CHANNEL,
   INTERACTION_PAGE_SCROLL_DEBOUNCE_MS,
@@ -40,6 +48,9 @@ import {
   INTERACTION_PAGE_VIEWPORT_OVERLAY_SELECTOR,
 } from '../constants.mjs';
 import type {
+  PageControl,
+  PageControlCategory,
+  PageControls,
   PageEventGroup,
   PageEventOrigin,
   PageEventRect,
@@ -63,6 +74,7 @@ interface ShardGlobalState {
   __nhikoActiveAction?: AssistedStamp;
   __nhikoUserDragAction?: AssistedStamp;
   __nhikoLastOutlineSignature?: string;
+  __nhikoLastPageControlsSignature?: string;
 }
 
 interface ScrollEventDetail {
@@ -122,6 +134,25 @@ const VIEWPORT_MAP_EVENT_TYPE_SET: ReadonlySet<string> = new Set(
 const OUTLINE_EVENT_TYPE_SET: ReadonlySet<string> = new Set(
   INTERACTION_PAGE_OUTLINE_EVENT_TYPES,
 );
+const PAGE_CONTROLS_EVENT_TYPE_SET: ReadonlySet<string> = new Set(
+  INTERACTION_PAGE_PAGE_CONTROLS_EVENT_TYPES,
+);
+const FILTER_ROLE_SET = new Set(['checkbox', 'radio', 'switch', 'option', 'combobox', 'slider']);
+const LINK_OR_ACTION_ROLE_SET = new Set(['button', 'link', 'tab', 'menuitem']);
+const TEXT_INPUT_TYPE_SET = new Set([
+  'text',
+  'email',
+  'tel',
+  'number',
+  'search',
+  'url',
+  'date',
+  'datetime-local',
+  'month',
+  'week',
+  'time',
+]);
+const STRUCTURAL_FILTER_HINT_PATTERN = /filter|sort|facet|search|refine/i;
 
 function getShardGlobal(): ShardGlobalState {
   return window as unknown as ShardGlobalState;
@@ -692,6 +723,21 @@ interface TextExcerptAccumulator {
   lastSnippet: string;
 }
 
+interface IndexedPageControlEntry {
+  element: Element;
+  control: PageControl;
+}
+
+interface PageControlsCollection {
+  pageControls: PageControls | null;
+  indexedElements: Set<Element>;
+}
+
+interface ResolvedPageControls {
+  pageControls: PageControls | null;
+  indexedElements: ReadonlySet<Element>;
+}
+
 function normalizeSnippet(raw: string, maxChars: number): string {
   return raw.replace(/\s+/g, ' ').trim().slice(0, maxChars);
 }
@@ -1172,7 +1218,33 @@ function detectViewportMedia(roots: readonly ParentNode[], bounds: ViewportBound
   return hasMedia;
 }
 
-export function buildPageViewportMap(): PageViewportMap | null {
+function isExcludedElementVisibleInViewport(el: Element, bounds: ViewportBounds): boolean {
+  const visible = isElementVisibleStyle(el);
+  const rect = visible ? getVisibleViewportRect(el, bounds, 4, 4) : null;
+  return rect !== null;
+}
+
+function excludeIndexedPageControls(
+  excludedElements: ReadonlySet<Element> | undefined,
+  bounds: ViewportBounds,
+  seenElements: Set<Element>,
+): boolean {
+  let hasExcludedViewportControl: boolean = false;
+  if (excludedElements) {
+    for (const el of excludedElements) {
+      seenElements.add(el);
+      const inViewport: boolean = hasExcludedViewportControl
+        ? false
+        : isExcludedElementVisibleInViewport(el, bounds);
+      hasExcludedViewportControl = hasExcludedViewportControl || inViewport;
+    }
+  }
+  return hasExcludedViewportControl;
+}
+
+export function buildPageViewportMap(
+  excludedElements?: ReadonlySet<Element>,
+): PageViewportMap | null {
   const rawVw = window.innerWidth || 0;
   const rawVh = window.innerHeight || 0;
   const vw = Math.max(1, rawVw);
@@ -1183,6 +1255,11 @@ export function buildPageViewportMap(): PageViewportMap | null {
   const controls: PageViewportControl[] = [];
   const seenElements = new Set<Element>();
   const inOverlay = collectOverlayControls(overlays, bounds, controls, seenElements);
+  const hasExcludedViewportControl = excludeIndexedPageControls(
+    excludedElements,
+    bounds,
+    seenElements,
+  );
 
   for (const root of roots) {
     appendControlsFromRoot(root, bounds, controls, seenElements);
@@ -1191,7 +1268,9 @@ export function buildPageViewportMap(): PageViewportMap | null {
   const textExcerpt = collectViewportTextExcerpt(bounds);
   const hasMedia = detectViewportMedia(roots, bounds);
   const isMeaningful =
-    controls.length > 0 || textExcerpt.length >= INTERACTION_PAGE_VIEWPORT_MIN_TEXT_CHARS;
+    controls.length > 0 ||
+    hasExcludedViewportControl ||
+    textExcerpt.length >= INTERACTION_PAGE_VIEWPORT_MIN_TEXT_CHARS;
 
   let map: PageViewportMap | null = null;
   if (isMeaningful) {
@@ -1203,6 +1282,334 @@ export function buildPageViewportMap(): PageViewportMap | null {
     };
   }
   return map;
+}
+
+function hasFilterAttributeHint(el: Element): boolean {
+  let cursor: Element | null = el;
+  let matched = false;
+  for (let depth = 0; depth < 3 && cursor && !matched; depth += 1) {
+    const idVal = cursor.getAttribute('id') ?? '';
+    const classVal = cursor.getAttribute('class') ?? '';
+    const nameVal = cursor.getAttribute('name') ?? '';
+    const ariaVal = cursor.getAttribute('aria-label') ?? '';
+    const testIdVal = cursor.getAttribute('data-testid') ?? '';
+    const combined = `${idVal} ${classVal} ${nameVal} ${ariaVal} ${testIdVal}`;
+    matched = STRUCTURAL_FILTER_HINT_PATTERN.test(combined);
+    cursor = cursor.parentElement;
+  }
+  return matched;
+}
+
+function isInFilterOrSearchRegion(el: Element): boolean {
+  const closestRegion =
+    typeof el.closest === 'function'
+      ? el.closest(INTERACTION_PAGE_PAGE_CONTROLS_FILTER_REGION_SELECTOR)
+      : null;
+  const regionTag = closestRegion ? closestRegion.tagName.toLowerCase() : '';
+  const isAsideOrSearch =
+    regionTag === 'aside' ||
+    closestRegion?.getAttribute('role') === 'search' ||
+    closestRegion?.getAttribute('role') === 'region' ||
+    regionTag === 'fieldset';
+  const hasHint = isAsideOrSearch ? true : hasFilterAttributeHint(el);
+  return hasHint;
+}
+
+function isEligiblePageControl(
+  el: Element,
+  tag: string,
+  inputType: string | undefined,
+  role: string | undefined,
+): boolean {
+  let eligible = false;
+  if (tag === 'input') {
+    eligible = inputType !== 'hidden';
+  } else if (tag === 'select' || tag === 'textarea' || tag === 'button') {
+    eligible = true;
+  } else if (role && FILTER_ROLE_SET.has(role)) {
+    eligible = true;
+  } else {
+    const closestRegion =
+      typeof el.closest === 'function'
+        ? el.closest(INTERACTION_PAGE_PAGE_CONTROLS_FILTER_REGION_SELECTOR)
+        : null;
+    const inRegion = Boolean(closestRegion);
+    eligible = inRegion || hasFilterAttributeHint(el);
+  }
+  return eligible;
+}
+
+function classifyPageControlCategory(
+  el: Element,
+  tag: string,
+  inputType: string | undefined,
+  role: string | undefined,
+): PageControlCategory {
+  const rawType = (el.getAttribute('type') ?? '').trim().toLowerCase();
+  const closestForm = typeof el.closest === 'function' ? el.closest('form') : null;
+  const isInsideForm = Boolean(closestForm);
+  const isFormSubmit =
+    (tag === 'input' && inputType === 'submit') ||
+    (tag === 'button' && rawType === 'submit') ||
+    (tag === 'button' && rawType !== 'button' && rawType !== 'reset' && isInsideForm);
+  const inFilterRegion = isInFilterOrSearchRegion(el);
+  const isFilterControl =
+    inputType === 'checkbox' ||
+    inputType === 'radio' ||
+    role === 'checkbox' ||
+    role === 'radio' ||
+    role === 'switch' ||
+    role === 'slider' ||
+    role === 'option' ||
+    (tag === 'select' && (!isInsideForm || inFilterRegion)) ||
+    ((tag === 'a' || LINK_OR_ACTION_ROLE_SET.has(role ?? '')) && inFilterRegion);
+  const editableAttr = el.getAttribute('contenteditable');
+  const isFormFill =
+    tag === 'textarea' ||
+    tag === 'select' ||
+    (tag === 'input' && TEXT_INPUT_TYPE_SET.has(inputType ?? 'text')) ||
+    role === 'textbox' ||
+    role === 'searchbox' ||
+    role === 'combobox' ||
+    editableAttr === 'true' ||
+    editableAttr === '';
+
+  let category: PageControlCategory = 'navigation';
+  if (isFormSubmit) {
+    category = 'form_submit';
+  } else if (isFilterControl) {
+    category = 'filter';
+  } else if (isFormFill) {
+    category = 'form_fill';
+  }
+  return category;
+}
+
+function readPageControlGroup(el: Element): string | undefined {
+  const fieldset = typeof el.closest === 'function' ? el.closest('fieldset') : null;
+  const legend = fieldset && typeof fieldset.querySelector === 'function'
+    ? fieldset.querySelector('legend')
+    : null;
+  const container =
+    !legend && typeof el.closest === 'function'
+      ? el.closest('aside,form,section,[role="group"],[role="radiogroup"],[role="region"],[role="search"]')
+      : null;
+  const containerAria = container ? (container.getAttribute('aria-label') ?? '') : '';
+  const containerHeading =
+    container && !containerAria && typeof container.querySelector === 'function'
+      ? container.querySelector('h1,h2,h3,h4,h5,h6,[role="heading"],legend')
+      : null;
+  const rawGroup =
+    legend?.textContent ?? containerAria ?? containerHeading?.textContent ?? '';
+  const cleanGroup = normalizeSnippet(rawGroup, INTERACTION_PAGE_PAGE_CONTROLS_MAX_GROUP_CHARS);
+  return cleanGroup || undefined;
+}
+
+function readPageControlLabel(el: Element, tag: string, inputType?: string): string {
+  let labelText = '';
+  if (isSensitiveInput(el)) {
+    labelText = inputType === 'password' ? 'password' : 'protected';
+  } else {
+    const ariaLabel = el.getAttribute('aria-label') ?? '';
+    const assocLabel = ariaLabel ? '' : readAssociatedLabelText(el);
+    const titleAttr = el.getAttribute('title') ?? '';
+    const placeholderAttr = el.getAttribute('placeholder') ?? '';
+    const htmlEl = el as HTMLElement;
+    const bodyText = tag === 'select' ? '' : (htmlEl.innerText || el.textContent || '');
+    const imgAlt = readChildImgAlt(el);
+    const raw =
+      ariaLabel || assocLabel || titleAttr || placeholderAttr || bodyText || imgAlt || inputType || tag;
+    labelText = normalizeSnippet(raw, INTERACTION_PAGE_PAGE_CONTROLS_MAX_LABEL_CHARS);
+  }
+  return labelText || tag;
+}
+
+function readPageControlOptions(el: Element, tag: string): string[] | undefined {
+  const selectEl = el as HTMLSelectElement;
+  const domOptions =
+    tag === 'select' && typeof el.querySelectorAll === 'function' ? el.querySelectorAll('option') : [];
+  const rawOptions =
+    tag !== 'select'
+      ? []
+      : selectEl.options && selectEl.options.length > 0
+        ? Array.from(selectEl.options)
+        : Array.from(domOptions);
+  const collected: string[] = [];
+  for (
+    let i = 0;
+    i < rawOptions.length && collected.length < INTERACTION_PAGE_PAGE_CONTROLS_MAX_OPTIONS;
+    i += 1
+  ) {
+    const opt = rawOptions[i];
+    const clean = normalizeSnippet(
+      opt.textContent ?? (opt as HTMLOptionElement).text ?? '',
+      INTERACTION_PAGE_PAGE_CONTROLS_MAX_OPTION_CHARS,
+    );
+    if (clean) {
+      collected.push(clean);
+    }
+  }
+  return collected.length > 0 ? collected : undefined;
+}
+
+function resolvePageControlKind(
+  tag: string,
+  inputType: string | undefined,
+  role: string | undefined,
+): string {
+  let kind = tag;
+  if (tag === 'input' && inputType) {
+    kind = inputType;
+  } else if (role) {
+    kind = role;
+  } else if (tag === 'a') {
+    kind = 'link';
+  }
+  return kind;
+}
+
+function toPageControl(el: Element, bounds: ViewportBounds): PageControl | null {
+  const tag = el.tagName.toLowerCase();
+  const inputType =
+    tag === 'input'
+      ? (el.getAttribute('type') ?? 'text').trim().toLowerCase() || 'text'
+      : undefined;
+  const role = readSafeAttr(el, 'role');
+  const eligible = isEligiblePageControl(el, tag, inputType, role);
+  const styleVisible = eligible && isElementVisibleStyle(el);
+  const rawRect =
+    styleVisible && typeof el.getBoundingClientRect === 'function'
+      ? el.getBoundingClientRect()
+      : null;
+  const rect = rawRect && rawRect.width >= 4 && rawRect.height >= 4 ? rawRect : null;
+  let control: PageControl | null = null;
+
+  if (rect) {
+    const eid = ensureElementEid(el);
+    const kind = resolvePageControlKind(tag, inputType, role);
+    const label = readPageControlLabel(el, tag, inputType);
+    const group = readPageControlGroup(el);
+    const state = readViewportControlState(el);
+    const value = readViewportControlValue(el, tag, inputType);
+    const options = readPageControlOptions(el, tag);
+    const scrollOffset = isFixedElement(el) ? 0 : window.scrollY || 0;
+    const rawDocY = Math.round(rect.top + scrollOffset);
+    const docY = Math.max(0, rawDocY);
+    const inViewport = rectIntersectsViewport(rect, bounds);
+    const actionCategory = classifyPageControlCategory(el, tag, inputType, role);
+    control = {
+      eid,
+      kind,
+      label,
+      ...(group ? { group } : {}),
+      ...(state ? { state } : {}),
+      ...(value ? { value } : {}),
+      ...(options ? { options } : {}),
+      docY,
+      inViewport,
+      actionCategory,
+    };
+  }
+  return control;
+}
+
+function pushCategorizedPageControl(
+  el: Element,
+  control: PageControl | null,
+  priorityEntries: IndexedPageControlEntry[],
+  navigationEntries: IndexedPageControlEntry[],
+): void {
+  if (control) {
+    const targetList =
+      control.actionCategory === 'navigation' ? navigationEntries : priorityEntries;
+    targetList.push({ element: el, control });
+  }
+}
+
+function appendPageControlsFromRoot(
+  root: ParentNode,
+  bounds: ViewportBounds,
+  priorityEntries: IndexedPageControlEntry[],
+  navigationEntries: IndexedPageControlEntry[],
+  seenElements: Set<Element>,
+): void {
+  const matches =
+    typeof root.querySelectorAll === 'function'
+      ? root.querySelectorAll(INTERACTION_PAGE_PAGE_CONTROLS_SELECTOR)
+      : [];
+  for (let i = 0; i < matches.length; i += 1) {
+    const el = matches[i];
+    if (!seenElements.has(el)) {
+      seenElements.add(el);
+      const control = toPageControl(el, bounds);
+      pushCategorizedPageControl(el, control, priorityEntries, navigationEntries);
+    }
+  }
+}
+
+function collectPageControlsWithElements(): PageControlsCollection {
+  const vw = Math.round(window.innerWidth || 0);
+  const vh = Math.round(window.innerHeight || 0);
+  const bounds: ViewportBounds = { vw, vh };
+  let pageControls: PageControls | null = null;
+  const indexedElements = new Set<Element>();
+  if (bounds.vw > 0 && bounds.vh > 0) {
+    const roots = collectReachableRoots(document);
+    const priorityEntries: IndexedPageControlEntry[] = [];
+    const navigationEntries: IndexedPageControlEntry[] = [];
+    const seenElements = new Set<Element>();
+    for (const root of roots) {
+      appendPageControlsFromRoot(root, bounds, priorityEntries, navigationEntries, seenElements);
+    }
+    const mergedEntries = [...priorityEntries, ...navigationEntries].slice(
+      0,
+      INTERACTION_PAGE_PAGE_CONTROLS_MAX,
+    );
+    const controls: PageControl[] = [];
+    for (const entry of mergedEntries) {
+      controls.push(entry.control);
+      indexedElements.add(entry.element);
+    }
+    pageControls = controls.length > 0 ? { controls } : null;
+  }
+  return { pageControls, indexedElements };
+}
+
+export function buildPageControls(): PageControls | null {
+  const collected = collectPageControlsWithElements();
+  return collected.pageControls;
+}
+
+function buildPageControlsSignature(url: string, pageControls: PageControls): string {
+  const keys = pageControls.controls.map(
+    (ctrl) => `${ctrl.eid}:${ctrl.kind}:${ctrl.label}:${ctrl.state ?? ''}:${ctrl.value ?? ''}`,
+  );
+  const joined = keys.join('|');
+  return `${url}::${joined}`;
+}
+
+function resolvePageControlsForEvent(
+  eventType: PageEventType,
+  url: string,
+): ResolvedPageControls {
+  let pageControls: PageControls | null = null;
+  let indexedElements: ReadonlySet<Element> = new Set<Element>();
+  const isAllowedEvent = PAGE_CONTROLS_EVENT_TYPE_SET.has(eventType);
+  const collected = isAllowedEvent ? collectPageControlsWithElements() : null;
+  const candidate = collected?.pageControls ?? null;
+  const hasControls = Boolean(candidate && candidate.controls.length > 0);
+  if (hasControls && candidate && collected) {
+    const globalRef = getShardGlobal();
+    const signature = buildPageControlsSignature(url, candidate);
+    const shouldEmit =
+      eventType === 'load' || signature !== globalRef.__nhikoLastPageControlsSignature;
+    globalRef.__nhikoLastPageControlsSignature = shouldEmit
+      ? signature
+      : globalRef.__nhikoLastPageControlsSignature;
+    pageControls = shouldEmit ? candidate : null;
+    indexedElements = shouldEmit ? collected.indexedElements : new Set<Element>();
+  }
+  return { pageControls, indexedElements };
 }
 
 function buildOutlineSignature(url: string, outline: PageOutline): string {
@@ -1239,8 +1646,10 @@ function emitPageEvent(
   const stamp = resolveEventActionStamp(eventType);
   const url = window.location.href;
   const outline = resolveOutlineForEvent(eventType, url);
+  const { pageControls, indexedElements } = resolvePageControlsForEvent(eventType, url);
+  const excludedElements = pageControls ? indexedElements : undefined;
   const shouldIncludeViewportMap = VIEWPORT_MAP_EVENT_TYPE_SET.has(eventType);
-  const viewportMap = shouldIncludeViewportMap ? buildPageViewportMap() : null;
+  const viewportMap = shouldIncludeViewportMap ? buildPageViewportMap(excludedElements) : null;
   const payload: RawShardPageEvent = {
     eventId: createCounterId('evt'),
     eventType,
@@ -1258,6 +1667,7 @@ function emitPageEvent(
     ...(detail && Object.keys(detail).length > 0 ? { detail } : {}),
     ...(outline ? { outline } : {}),
     ...(viewportMap ? { viewportMap } : {}),
+    ...(pageControls ? { pageControls } : {}),
     timestamp: Date.now(),
   };
   try {

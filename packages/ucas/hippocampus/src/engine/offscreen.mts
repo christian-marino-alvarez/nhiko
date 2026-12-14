@@ -5,6 +5,11 @@ import {
   Uca,
   onDispositionPresent,
 } from '@christian-marino-alvarez/uca-core';
+import { OffscreenStreamPipeline } from '@nhiko/capability-stream-pipeline/engine/offscreen';
+import {
+  DataType as StreamPipelineDataType,
+  SignalType as StreamPipelineSignalType,
+} from '@nhiko/capability-stream-pipeline/constants';
 import { OffscreenEmbeddings } from '@nhiko/capability-embeddings/engine/offscreen';
 import {
   DataType as EmbeddingsDataType,
@@ -23,15 +28,12 @@ import {
 import type {
   EmbeddingSearchError,
   MemoryConsolidatedResult,
-  MemoryFeedbackItem,
   MemoryRecalledResult,
   MemoryStoredResult,
-  ScoredMemoryHit,
 } from '@nhiko/capability-embedding-search/types';
 import { OffscreenLlmUca } from '@nhiko/uca-llm/engine/offscreen';
 import {
   DataType as LlmDataType,
-  LlmIntent,
   LlmRoutingPolicy,
   SignalType as LlmSignalType,
 } from '@nhiko/uca-llm/constants';
@@ -41,39 +43,53 @@ import {
   DataType,
   HIPPOCAMPUS_AIM,
   HIPPOCAMPUS_DEFAULT_PERSONALITY_QUERY,
-  HIPPOCAMPUS_MAX_DIRECTIVES,
-  HIPPOCAMPUS_MAX_NANO_INPUT_CHARS,
   HIPPOCAMPUS_RECALL_MAX_TOKENS,
-  HIPPOCAMPUS_SYNTHESIZER_JSON_SCHEMA,
+  HIPPOCAMPUS_STREAM_MAX_BUFFERED,
   HIPPOCAMPUS_SYNTHESIZER_SYSTEM_PROMPT,
   HIPPOCAMPUS_TIER1_DOMAINS,
+  HIPPOCAMPUS_TRANSFORM_TIMEOUT_MS,
   HIPPOCAMPUS_UCA_ID,
+  HIPPOCAMPUS_WRITE_TIMEOUT_MS,
   SignalType,
 } from '../constants.mjs';
 import {
+  buildDeterministicProfile,
+  buildEmbeddedMatchPatch,
+  buildHippocampusError,
+  buildLlmAvailabilityPatch,
+  buildPipelineErrorPatch,
+  buildPipelineProcessPatch,
+  buildPipelineWritePatch,
+  buildRecalledOutputPayload,
+  buildTier1RefreshEnqueuePayload,
+  buildTier1SynthesisPatch,
+  isOwnPipelineSignal,
+  nextHippocampusRequestId,
+  parseSynthesizedProfile,
+  resolveRecallPurpose,
+} from '../helpers.mjs';
+import {
   hippocampusConsolidatePayloadSchema,
   hippocampusHydratePayloadSchema,
+  hippocampusQueuedOpSchema,
   hippocampusRecallPayloadSchema,
   hippocampusRememberPayloadSchema,
-  hippocampusSynthesizerOutputSchema,
 } from '../schema.mjs';
 import type {
+  HippocampusActivePipelineOp,
   HippocampusBody,
   HippocampusConsolidatedResult,
-  HippocampusConsolidatePayload,
   HippocampusError,
   HippocampusHydratePayload,
   HippocampusPersonalityUpdated,
+  HippocampusQueuedOp,
   HippocampusReadyResult,
-  HippocampusRecallPayload,
   HippocampusRecalledResult,
-  PendingConsolidationBatch,
-  PendingEmbedRequest,
-  PendingRecallMetadata,
-  PersonalityProfile,
+  StreamPipelineDrainedEvent,
+  StreamPipelineErrorEvent,
+  StreamPipelineProcessEvent,
+  StreamPipelineWriteEvent,
 } from '../types.mjs';
-
-let hippocampusRequestSequence = 0;
 
 export class OffscreenHippocampusUca extends Uca<HippocampusBody> {
   public static readonly __ID__: string = HIPPOCAMPUS_UCA_ID;
@@ -86,6 +102,10 @@ export class OffscreenHippocampusUca extends Uca<HippocampusBody> {
       SignalType.REMEMBER,
       SignalType.CONSOLIDATE,
       SignalType.RECALL,
+      StreamPipelineSignalType.PROCESS,
+      StreamPipelineSignalType.WRITE,
+      StreamPipelineSignalType.DRAINED,
+      StreamPipelineSignalType.ERROR,
       EmbeddingsSignalType.READY,
       EmbeddingsSignalType.EMBEDDED,
       EmbeddingsSignalType.ERROR,
@@ -99,17 +119,21 @@ export class OffscreenHippocampusUca extends Uca<HippocampusBody> {
       LlmSignalType.ERROR,
     ],
     inputs: [
-      { signal: SignalType.HYDRATE, type: DataType.HYDRATE_PAYLOAD, schema: hippocampusHydratePayloadSchema, description: 'Prepare shared embeddings, configure local Nano synthesizer, and hydrate Tier-1 personality', handler: OffscreenHippocampusUca.prototype.handleHydrate },
-      { signal: SignalType.REMEMBER, type: DataType.REMEMBER_PAYLOAD, schema: hippocampusRememberPayloadSchema, description: 'Embed and store a new cognitive memory into IndexedDB with dedupe', handler: OffscreenHippocampusUca.prototype.handleRemember },
-      { signal: SignalType.CONSOLIDATE, type: DataType.CONSOLIDATE_PAYLOAD, schema: hippocampusConsolidatePayloadSchema, description: 'Embed needed items and dispatch Cingulate feedback batch to IndexedDB', handler: OffscreenHippocampusUca.prototype.handleConsolidate },
-      { signal: SignalType.RECALL, type: DataType.RECALL_PAYLOAD, schema: hippocampusRecallPayloadSchema, description: 'Run 3-tier isolated competition recall for turn learnings and context', handler: OffscreenHippocampusUca.prototype.handleRecall },
+      { signal: SignalType.HYDRATE, type: DataType.HYDRATE_PAYLOAD, schema: hippocampusHydratePayloadSchema, description: 'Prepare shared embeddings, configure pipeline and local Nano synthesizer, and hydrate Tier-1 personality', handler: OffscreenHippocampusUca.prototype.handleHydrate },
+      { signal: SignalType.REMEMBER, type: DataType.REMEMBER_PAYLOAD, schema: hippocampusRememberPayloadSchema, description: 'Enqueue a cognitive memory upsert into StreamPipeline', handler: OffscreenHippocampusUca.prototype.handleRemember },
+      { signal: SignalType.CONSOLIDATE, type: DataType.CONSOLIDATE_PAYLOAD, schema: hippocampusConsolidatePayloadSchema, description: 'Enqueue a Cingulate consolidation batch into StreamPipeline', handler: OffscreenHippocampusUca.prototype.handleConsolidate },
+      { signal: SignalType.RECALL, type: DataType.RECALL_PAYLOAD, schema: hippocampusRecallPayloadSchema, description: 'Enqueue a 3-tier cognitive memory recall into StreamPipeline', handler: OffscreenHippocampusUca.prototype.handleRecall },
+      { signal: StreamPipelineSignalType.PROCESS, type: StreamPipelineDataType.PROCESS_EVENT, description: 'Transform active pipeline item by embedding required text or passing skipEmbed fast path', handler: OffscreenHippocampusUca.prototype.handlePipelineProcess },
+      { signal: StreamPipelineSignalType.WRITE, type: StreamPipelineDataType.WRITE_EVENT, description: 'Dispatch transformed active pipeline item to IndexedDB EmbeddingSearch', handler: OffscreenHippocampusUca.prototype.handlePipelineWrite },
+      { signal: StreamPipelineSignalType.DRAINED, type: StreamPipelineDataType.DRAINED_EVENT, description: 'Flush transient pipeline slots after item drains cleanly', handler: OffscreenHippocampusUca.prototype.handlePipelineDrained },
+      { signal: StreamPipelineSignalType.ERROR, type: StreamPipelineDataType.ERROR_EVENT, description: 'Recover from pipeline stage failure or watchdog timeout preserving caller requestId', handler: OffscreenHippocampusUca.prototype.handlePipelineError },
       { signal: EmbeddingsSignalType.READY, type: EmbeddingsDataType.READY_RESULT, description: 'Track shared embeddings worker readiness and active vector strategy', handler: OffscreenHippocampusUca.prototype.handleEmbeddingsReady },
-      { signal: EmbeddingsSignalType.EMBEDDED, type: EmbeddingsDataType.EMBEDDED_RESULT, description: 'Receive encoded vector and advance upsert, consolidation, or recall', handler: OffscreenHippocampusUca.prototype.handleEmbeddingsEmbedded },
-      { signal: EmbeddingsSignalType.ERROR, type: EmbeddingsDataType.ERROR_RESULT, description: 'Surface shared embeddings error without blocking recall pipeline', handler: OffscreenHippocampusUca.prototype.handleEmbeddingsError },
-      { signal: EmbeddingSearchSignalType.MEMORY_STORED, type: EmbeddingSearchDataType.MEMORY_STORED_RESULT, description: 'React to persisted memory and refresh Tier-1 personality when needed', handler: OffscreenHippocampusUca.prototype.handleMemoryStored },
-      { signal: EmbeddingSearchSignalType.MEMORY_CONSOLIDATED, type: EmbeddingSearchDataType.MEMORY_CONSOLIDATED_RESULT, description: 'Emit consolidation summary and refresh Tier-1 personality if needed', handler: OffscreenHippocampusUca.prototype.handleMemoryConsolidated },
-      { signal: EmbeddingSearchSignalType.MEMORY_RECALLED, type: EmbeddingSearchDataType.MEMORY_RECALLED_RESULT, description: 'Route 3-tier recall hits to turn consumers and trigger Nano synthesis on Tier-1 changes', handler: OffscreenHippocampusUca.prototype.handleMemoryRecalled },
-      { signal: EmbeddingSearchSignalType.ERROR, type: EmbeddingSearchDataType.ERROR_RESULT, description: 'Propagate IndexedDB cognitive memory error safely', handler: OffscreenHippocampusUca.prototype.handleEmbeddingSearchError },
+      { signal: EmbeddingsSignalType.EMBEDDED, type: EmbeddingsDataType.EMBEDDED_RESULT, description: 'Receive encoded vector for activeEmbedRequestId and advance transform stage', handler: OffscreenHippocampusUca.prototype.handleEmbeddingsEmbedded },
+      { signal: EmbeddingsSignalType.ERROR, type: EmbeddingsDataType.ERROR_RESULT, description: 'Fail matching active transform or surface prepare errors without aborting unrelated ops', handler: OffscreenHippocampusUca.prototype.handleEmbeddingsError },
+      { signal: EmbeddingSearchSignalType.MEMORY_STORED, type: EmbeddingSearchDataType.MEMORY_STORED_RESULT, description: 'Acknowledge memory-upsert write completion and enqueue decoupled Tier-1 refresh when impacted', handler: OffscreenHippocampusUca.prototype.handleMemoryStored },
+      { signal: EmbeddingSearchSignalType.MEMORY_CONSOLIDATED, type: EmbeddingSearchDataType.MEMORY_CONSOLIDATED_RESULT, description: 'Emit consolidation summary, acknowledge write completion, and enqueue decoupled Tier-1 refresh if impacted', handler: OffscreenHippocampusUca.prototype.handleMemoryConsolidated },
+      { signal: EmbeddingSearchSignalType.MEMORY_RECALLED, type: EmbeddingSearchDataType.MEMORY_RECALLED_RESULT, description: 'Route 3-tier recall hits, acknowledge write completion, and trigger out-of-band Nano synthesis on Tier-1 changes', handler: OffscreenHippocampusUca.prototype.handleMemoryRecalled },
+      { signal: EmbeddingSearchSignalType.ERROR, type: EmbeddingSearchDataType.ERROR_RESULT, description: 'Fail matching active write stage or propagate IndexedDB cognitive memory error safely', handler: OffscreenHippocampusUca.prototype.handleEmbeddingSearchError },
       { signal: LlmSignalType.STATUS, type: LlmDataType.STATUS_RESULT, description: 'Track dedicated local-only Gemini Nano synthesizer availability', handler: OffscreenHippocampusUca.prototype.handleLlmStatus },
       { signal: LlmSignalType.SESSION_CREATED, type: LlmDataType.SESSION_CREATED_RESULT, description: 'Mark dedicated local-only Gemini Nano synthesizer ready once session is created', handler: OffscreenHippocampusUca.prototype.handleLlmSessionCreated },
       { signal: LlmSignalType.RESPONSE, type: LlmDataType.RESPONSE_RESULT, description: 'Parse Gemini Nano MemorySynthesizer output into cached PersonalityProfile', handler: OffscreenHippocampusUca.prototype.handleLlmResponse },
@@ -121,6 +145,11 @@ export class OffscreenHippocampusUca extends Uca<HippocampusBody> {
       { signal: SignalType.PERSONALITY_UPDATED, type: DataType.PERSONALITY_UPDATED_RESULT, description: 'Updated cached adaptive PersonalityProfile synthesized for 0ms Prefrontal injection' },
       { signal: SignalType.CONSOLIDATED, type: DataType.CONSOLIDATED_RESULT, description: 'Consolidated memory mutation summary after Cingulate feedback' },
       { signal: SignalType.ERROR, type: DataType.ERROR_RESULT, description: 'Error payload from Hippocampus orchestration' },
+      { signal: StreamPipelineSignalType.CONFIGURE, type: StreamPipelineDataType.CONFIGURE_PAYLOAD, description: 'Configure Hippocampus StreamPipeline buffer and stage watchdogs' },
+      { signal: StreamPipelineSignalType.ENQUEUE, type: StreamPipelineDataType.ENQUEUE_PAYLOAD, description: 'Enqueue sequential memory operation into Hippocampus StreamPipeline' },
+      { signal: StreamPipelineSignalType.TRANSFORMED, type: StreamPipelineDataType.TRANSFORMED_PAYLOAD, description: 'Resolve active StreamPipeline TransformStream stage' },
+      { signal: StreamPipelineSignalType.WRITTEN, type: StreamPipelineDataType.WRITTEN_PAYLOAD, description: 'Acknowledge active StreamPipeline WritableStream stage completion' },
+      { signal: StreamPipelineSignalType.FAIL, type: StreamPipelineDataType.FAIL_PAYLOAD, description: 'Abort active StreamPipeline stage cleanly and unlock next buffered operation' },
       { signal: EmbeddingsSignalType.PREPARE, type: EmbeddingsDataType.PREPARE_PAYLOAD, description: 'Initialize shared embeddings worker' },
       { signal: EmbeddingsSignalType.EMBED, type: EmbeddingsDataType.EMBED_PAYLOAD, description: 'Encode document or query vector using shared worker' },
       { signal: EmbeddingSearchSignalType.MEMORY_UPSERT, type: EmbeddingSearchDataType.MEMORY_UPSERT_PAYLOAD, description: 'Store or dedupe a cognitive memory record in IndexedDB' },
@@ -137,10 +166,18 @@ export class OffscreenHippocampusUca extends Uca<HippocampusBody> {
 
   protected override catalog(): Cooky {
     return [
+      this.addToCatalog(OffscreenStreamPipeline, { source: `${this.id}:${OffscreenStreamPipeline.__ID__}` }),
       this.addToCatalog(OffscreenEmbeddings, { source: `${this.id}:${OffscreenEmbeddings.__ID__}` }),
       this.addToCatalog(OffscreenEmbeddingSearch, { source: `${this.id}:${OffscreenEmbeddingSearch.__ID__}` }),
       this.addToCatalog(OffscreenLlmUca, { source: `${this.id}:${OffscreenLlmUca.__ID__}` }),
     ];
+  }
+
+  public override denervate(): void {
+    super.denervate();
+    for (const child of this.registry.values()) {
+      child.denervate();
+    }
   }
 
   private handleHydrate(signal: Signal): void {
@@ -150,81 +187,164 @@ export class OffscreenHippocampusUca extends Uca<HippocampusBody> {
     const sessionId = data.sessionId ?? current.sessionId;
     const language = data.language ?? current.language;
     const now = Date.now();
-    const requestId = `hippo_hydrate_${now}`;
-    const recallMeta: PendingRecallMetadata = { requestId, purpose: 'hydrate' };
-    this.updateDisposition({
-      ...current,
-      sessionId,
-      language,
-      pendingPreparePayload: { timestamp: now },
-      pendingLlmCreateSessionPayload: {
-        policy: LlmRoutingPolicy.LOCAL_ONLY,
-        systemInstruction: HIPPOCAMPUS_SYNTHESIZER_SYSTEM_PROMPT,
-        language,
-        isolatedBridge: true,
-      },
-      pendingRecallRequests: [...current.pendingRecallRequests, recallMeta],
-      pendingRecallDispatchPayload: {
+    const requestId = nextHippocampusRequestId('hippo_hydrate');
+    const cleared = this.buildClearedPendingSlotsPatch();
+    const queuedOp: HippocampusQueuedOp = {
+      kind: 'recall',
+      requestId,
+      purpose: 'hydrate',
+      skipEmbed: true,
+      recall: {
         requestId,
         query: data.query ?? HIPPOCAMPUS_DEFAULT_PERSONALITY_QUERY,
         sessionId: sessionId || undefined,
         maxTokens: HIPPOCAMPUS_RECALL_MAX_TOKENS,
         tier1Only: false,
       },
+    };
+    this.updateDisposition({
+      ...current,
+      ...cleared,
+      sessionId,
+      language,
+      pendingPreparePayload: { timestamp: now },
+      pendingPipelineConfigurePayload: {
+        initialPaused: false,
+        maxBuffered: HIPPOCAMPUS_STREAM_MAX_BUFFERED,
+        transformTimeoutMs: HIPPOCAMPUS_TRANSFORM_TIMEOUT_MS,
+        writeTimeoutMs: HIPPOCAMPUS_WRITE_TIMEOUT_MS,
+      },
+      pendingLlmCreateSessionPayload: {
+        policy: LlmRoutingPolicy.LOCAL_ONLY,
+        systemInstruction: HIPPOCAMPUS_SYNTHESIZER_SYSTEM_PROMPT,
+        language,
+        isolatedBridge: true,
+      },
+      pendingPipelineEnqueuePayload: { item: queuedOp },
     });
   }
 
   private handleRemember(signal: Signal): void {
     const parsed = hippocampusRememberPayloadSchema.safeParse(signal?.value ?? {});
-    const current = this.readBody();
-    let patch: Partial<HippocampusBody>;
+    let outSignal: string = SignalType.ERROR;
+    let outPayload: unknown;
     if (parsed.success) {
       const item = parsed.data;
-      const requestId = item.requestId ?? `hippo_mem_${Date.now()}_${++hippocampusRequestSequence}`;
-      const tier1Set: readonly string[] = HIPPOCAMPUS_TIER1_DOMAINS;
-      const pendingReq: PendingEmbedRequest = { requestId, kind: 'upsert', remember: { ...item, requestId } };
-      patch = {
-        pendingTier1Refresh: current.pendingTier1Refresh || tier1Set.includes(item.topic),
-        pendingEmbedRequests: [...current.pendingEmbedRequests, pendingReq],
-        pendingEmbedPayload: { requestId, text: item.content, role: 'document' },
+      const requestId = item.requestId ?? nextHippocampusRequestId('hippo_mem');
+      const queuedOp: HippocampusQueuedOp = {
+        kind: 'remember',
+        requestId,
+        remember: { ...item, requestId },
       };
+      outSignal = StreamPipelineSignalType.ENQUEUE;
+      outPayload = { item: queuedOp };
     } else {
-      patch = { lastError: this.buildError('remember', parsed.error.message) };
+      outPayload = buildHippocampusError('remember', parsed.error.message);
     }
-    this.updateDisposition(patch);
+    this.pulse(outSignal, outPayload);
   }
 
   private handleConsolidate(signal: Signal): void {
     const parsed = hippocampusConsolidatePayloadSchema.safeParse(signal?.value ?? {});
-    const current = this.readBody();
-    const patch = parsed.success
-      ? this.buildConsolidationDispatchPatch(current, parsed.data)
-      : { lastError: this.buildError('consolidate', parsed.error.message) };
-    this.updateDisposition(patch);
+    let outSignal: string = SignalType.ERROR;
+    let outPayload: unknown;
+    if (parsed.success) {
+      const payload = parsed.data;
+      const requestId = payload.requestId ?? nextHippocampusRequestId('hippo_batch');
+      const queuedOp: HippocampusQueuedOp = {
+        kind: 'consolidate',
+        requestId,
+        consolidate: { ...payload, requestId },
+      };
+      outSignal = StreamPipelineSignalType.ENQUEUE;
+      outPayload = { item: queuedOp };
+    } else {
+      outPayload = buildHippocampusError('consolidate', parsed.error.message);
+    }
+    this.pulse(outSignal, outPayload);
   }
 
   private handleRecall(signal: Signal): void {
     const parsed = hippocampusRecallPayloadSchema.safeParse(signal?.value ?? {});
-    const current = this.readBody();
-    let patch: Partial<HippocampusBody>;
+    let outSignal: string = SignalType.ERROR;
+    let outPayload: unknown;
     if (parsed.success) {
       const payload = parsed.data;
-      const requestId = payload.requestId ?? `hippo_recall_${Date.now()}_${++hippocampusRequestSequence}`;
-      const pendingEmbed: PendingEmbedRequest = { requestId, kind: 'recall', recall: { ...payload, requestId } };
-      patch = {
-        pendingEmbedRequests: [...current.pendingEmbedRequests, pendingEmbed],
-        pendingEmbedPayload: { requestId, text: payload.query, role: 'query' },
+      const requestId = payload.requestId ?? nextHippocampusRequestId('hippo_recall');
+      const queuedOp: HippocampusQueuedOp = {
+        kind: 'recall',
+        requestId,
+        purpose: payload.tier1Only ? 'personality' : 'turn',
+        recall: { ...payload, requestId },
+        skipEmbed: payload.tier1Only,
       };
+      outSignal = StreamPipelineSignalType.ENQUEUE;
+      outPayload = { item: queuedOp };
     } else {
-      patch = { lastError: this.buildError('recall', parsed.error.message) };
+      outPayload = buildHippocampusError('recall', parsed.error.message);
     }
-    this.updateDisposition(patch);
+    this.pulse(outSignal, outPayload);
+  }
+
+  private handlePipelineProcess(signal: Signal): void {
+    const event = this.extractPayload<StreamPipelineProcessEvent>(signal?.value);
+    const isOwn = isOwnPipelineSignal(this.id, signal);
+    if (event && isOwn) {
+      const parsed = hippocampusQueuedOpSchema.safeParse(event.item);
+      const cleared = this.buildClearedPendingSlotsPatch();
+      const patch = parsed.success
+        ? buildPipelineProcessPatch(event.id, parsed.data)
+        : {
+            activePipelineOp: null,
+            pendingPipelineFailPayload: { id: event.id, stage: 'transform' as const, reason: parsed.error.message },
+          };
+      this.updateDisposition({ ...cleared, ...patch });
+    }
+  }
+
+  private handlePipelineWrite(signal: Signal): void {
+    const event = this.extractPayload<StreamPipelineWriteEvent>(signal?.value);
+    const isOwn = isOwnPipelineSignal(this.id, signal);
+    const current = this.readBody();
+    const outputOp = (event?.output as { op?: HippocampusActivePipelineOp } | undefined)?.op;
+    const activeOp = current.activePipelineOp;
+    const op = outputOp ?? activeOp;
+    const matchesActive = Boolean(event && op && activeOp && activeOp.pipelineId === event.id);
+    if (isOwn && matchesActive && op) {
+      const cleared = this.buildClearedPendingSlotsPatch();
+      const patch = buildPipelineWritePatch(current, op);
+      this.updateDisposition({ ...cleared, ...patch });
+    }
+  }
+
+  private handlePipelineDrained(signal: Signal): void {
+    const event = this.extractPayload<StreamPipelineDrainedEvent>(signal?.value);
+    const isOwn = isOwnPipelineSignal(this.id, signal);
+    const current = this.readBody();
+    const clearsStaleActive = Boolean(event && current.activePipelineOp?.pipelineId === event.id);
+    if (isOwn && (clearsStaleActive || this.hasPendingTransientSlots(current))) {
+      const cleared = this.buildClearedPendingSlotsPatch();
+      const activePatch = clearsStaleActive ? { activePipelineOp: null } : {};
+      this.updateDisposition({ ...cleared, ...activePatch });
+    }
+  }
+
+  private handlePipelineError(signal: Signal): void {
+    const payload = this.extractPayload<StreamPipelineErrorEvent>(signal?.value);
+    const isOwn = isOwnPipelineSignal(this.id, signal);
+    if (payload && isOwn) {
+      const current = this.readBody();
+      const cleared = this.buildClearedPendingSlotsPatch();
+      const patch = buildPipelineErrorPatch(current, payload);
+      this.updateDisposition({ ...cleared, ...patch });
+    }
   }
 
   private handleEmbeddingsReady(signal: Signal): void {
     const result = this.extractPayload<EmbeddingsReadyResult>(signal?.value);
     const current = this.readBody();
     if (result) {
+      const cleared = this.buildClearedPendingSlotsPatch();
       const readyPayload: HippocampusReadyResult = {
         embeddingsReady: true,
         llmAvailable: current.llmAvailable,
@@ -232,6 +352,7 @@ export class OffscreenHippocampusUca extends Uca<HippocampusBody> {
         timestamp: Date.now(),
       };
       this.updateDisposition({
+        ...cleared,
         embeddingsReady: true,
         embeddingsBackend: result.backend,
         lastReady: readyPayload,
@@ -242,94 +363,83 @@ export class OffscreenHippocampusUca extends Uca<HippocampusBody> {
   private handleEmbeddingsEmbedded(signal: Signal): void {
     const result = this.extractPayload<EmbeddingsEmbeddedResult>(signal?.value);
     const current = this.readBody();
-    const requestId = result?.requestId ?? '';
-    const match = current.pendingEmbedRequests.find((req) => req.requestId === requestId);
-    if (result && match) {
-      const remaining = current.pendingEmbedRequests.filter((req) => req.requestId !== requestId);
-      let patch: Partial<HippocampusBody> = { pendingEmbedRequests: remaining };
-      switch (match.kind) {
-        case 'upsert':
-          patch = this.buildEmbeddedUpsertPatch(current, remaining, match, result);
-          break;
-        case 'recall':
-          patch = this.buildEmbeddedRecallPatch(current, remaining, match, result);
-          break;
-        case 'consolidate':
-          patch = this.buildEmbeddedConsolidatePatch(current, remaining, match, result);
-          break;
-        default:
-          break;
-      }
-      this.updateDisposition(patch);
+    const activeOp = current.activePipelineOp;
+    const matchesActive = Boolean(
+      result && activeOp && result.requestId && result.requestId === activeOp.activeEmbedRequestId,
+    );
+    if (matchesActive && result && activeOp) {
+      const cleared = this.buildClearedPendingSlotsPatch();
+      const patch = buildEmbeddedMatchPatch(activeOp, result);
+      this.updateDisposition({ ...cleared, ...patch });
+    } else if (this.hasPendingTransientSlots(current)) {
+      const cleared = this.buildClearedPendingSlotsPatch();
+      this.updateDisposition({ ...cleared });
     }
   }
 
   private handleEmbeddingsError(signal: Signal): void {
     const err = this.extractPayload<EmbeddingsError>(signal?.value);
+    const current = this.readBody();
+    const activeOp = current.activePipelineOp;
     if (err) {
-      const errorPayload = this.buildError(`embeddings.${err.operation}`, err.message, err.requestId);
-      this.updateDisposition({ lastError: errorPayload });
+      const cleared = this.buildClearedPendingSlotsPatch();
+      const matchesActiveEmbed = Boolean(
+        activeOp && err.requestId && err.requestId === activeOp.activeEmbedRequestId,
+      );
+      const fallbackErr = buildHippocampusError(`embeddings.${err.operation}`, err.message, err.requestId);
+      const patch: Partial<HippocampusBody> =
+        matchesActiveEmbed && activeOp
+          ? { pendingPipelineFailPayload: { id: activeOp.pipelineId, stage: 'transform', reason: err.message } }
+          : { lastError: fallbackErr };
+      this.updateDisposition({ ...cleared, ...patch });
     }
   }
 
   private handleMemoryStored(signal: Signal): void {
     const stored = this.extractPayload<MemoryStoredResult>(signal?.value);
     const current = this.readBody();
-    const tier1Set: readonly string[] = HIPPOCAMPUS_TIER1_DOMAINS;
-    const touchesTier1 =
-      Boolean(stored && tier1Set.includes(stored.record.topic)) || current.pendingTier1Refresh;
-    if (touchesTier1) {
-      const refreshPatch = this.buildTier1RefreshPatch(current);
-      this.updateDisposition(refreshPatch);
+    const patch = this.buildMemoryStoredPatch(current, stored);
+    if (patch) {
+      const cleared = this.buildClearedPendingSlotsPatch();
+      this.updateDisposition({ ...cleared, ...patch });
     }
   }
 
   private handleMemoryConsolidated(signal: Signal): void {
     const result = this.extractPayload<MemoryConsolidatedResult>(signal?.value);
     const current = this.readBody();
-    if (result) {
-      const consolidatedPayload: HippocampusConsolidatedResult = {
-        requestId: result.requestId,
-        appliedCount: result.appliedCount,
-        createdIds: result.createdIds,
-        updatedIds: result.updatedIds,
-        forgottenIds: result.forgottenIds,
-        totalMemories: result.totalMemories,
-        timestamp: result.timestamp,
-      };
-      const refreshPatch = current.pendingTier1Refresh ? this.buildTier1RefreshPatch(current) : {};
-      this.updateDisposition({ lastConsolidated: consolidatedPayload, ...refreshPatch });
+    const patch = result ? this.buildMemoryConsolidatedPatch(current, result) : null;
+    if (patch) {
+      const cleared = this.buildClearedPendingSlotsPatch();
+      this.updateDisposition({ ...cleared, ...patch });
     }
   }
 
   private handleMemoryRecalled(signal: Signal): void {
     const result = this.extractPayload<MemoryRecalledResult>(signal?.value);
     const current = this.readBody();
-    if (result) {
-      const meta = result.requestId
-        ? current.pendingRecallRequests.find((entry) => entry.requestId === result.requestId)
-        : undefined;
-      const remainingMeta = result.requestId
-        ? current.pendingRecallRequests.filter((entry) => entry.requestId !== result.requestId)
-        : current.pendingRecallRequests;
-      const tier1Patch = this.buildTier1SynthesisPatch(current, result.tier1);
-      const isTurnPurpose = meta?.purpose !== 'personality';
-      const recalledPayload = isTurnPurpose
-        ? this.buildRecalledOutputPayload(result, meta)
-        : current.lastRecalled;
-      this.updateDisposition({
-        pendingRecallRequests: remainingMeta,
-        ...tier1Patch,
-        ...(isTurnPurpose && recalledPayload ? { lastRecalled: recalledPayload } : {}),
-      });
+    const patch = result ? this.buildMemoryRecalledPatch(current, result) : null;
+    if (patch) {
+      const cleared = this.buildClearedPendingSlotsPatch();
+      this.updateDisposition({ ...cleared, ...patch });
     }
   }
 
   private handleEmbeddingSearchError(signal: Signal): void {
     const err = this.extractPayload<EmbeddingSearchError>(signal?.value);
+    const current = this.readBody();
+    const activeOp = current.activePipelineOp;
     if (err) {
-      const errorPayload = this.buildError(`memory.${err.operation}`, err.message, err.requestId);
-      this.updateDisposition({ lastError: errorPayload });
+      const cleared = this.buildClearedPendingSlotsPatch();
+      const matchesActiveOp = Boolean(
+        activeOp && (!err.requestId || err.requestId === activeOp.requestId),
+      );
+      const fallbackErr = buildHippocampusError(`memory.${err.operation}`, err.message, err.requestId);
+      const patch: Partial<HippocampusBody> =
+        matchesActiveOp && activeOp
+          ? { pendingPipelineFailPayload: { id: activeOp.pipelineId, stage: 'write', reason: err.message } }
+          : { lastError: fallbackErr };
+      this.updateDisposition({ ...cleared, ...patch });
     }
   }
 
@@ -340,17 +450,21 @@ export class OffscreenHippocampusUca extends Uca<HippocampusBody> {
       ? statusPayload.status === 'ready' ||
         statusPayload.suitability?.promptApiStatus === 'readily'
       : current.llmAvailable;
-    const patch = statusPayload ? this.buildLlmAvailabilityPatch(current, isUsable) : {};
-    if (Object.keys(patch).length > 0) {
-      this.updateDisposition(patch);
+    const patch = statusPayload ? buildLlmAvailabilityPatch(current, isUsable) : {};
+    const shouldFlush = Object.keys(patch).length > 0 || this.hasPendingTransientSlots(current);
+    if (shouldFlush) {
+      const cleared = this.buildClearedPendingSlotsPatch();
+      this.updateDisposition({ ...cleared, ...patch });
     }
   }
 
   private handleLlmSessionCreated(_signal: Signal): void {
     const current = this.readBody();
-    const patch = this.buildLlmAvailabilityPatch(current, true);
-    if (Object.keys(patch).length > 0) {
-      this.updateDisposition(patch);
+    const patch = buildLlmAvailabilityPatch(current, true);
+    const shouldFlush = Object.keys(patch).length > 0 || this.hasPendingTransientSlots(current);
+    if (shouldFlush) {
+      const cleared = this.buildClearedPendingSlotsPatch();
+      this.updateDisposition({ ...cleared, ...patch });
     }
   }
 
@@ -358,7 +472,8 @@ export class OffscreenHippocampusUca extends Uca<HippocampusBody> {
     const response = this.extractPayload<LlmResponseResult>(signal?.value);
     const current = this.readBody();
     if (response && current.isSynthesizing) {
-      const profile = this.parseSynthesizedProfile(response.text, current.lastTier1Hits);
+      const cleared = this.buildClearedPendingSlotsPatch();
+      const profile = parseSynthesizedProfile(response.text, current.lastTier1Hits);
       const updateEvent: HippocampusPersonalityUpdated = {
         profile,
         directivesCount: profile.activeDirectives.length,
@@ -366,10 +481,13 @@ export class OffscreenHippocampusUca extends Uca<HippocampusBody> {
         timestamp: profile.updatedAt,
       };
       this.updateDisposition({
+        ...cleared,
         isSynthesizing: false,
-        pendingSynthInferPayload: null,
         lastPersonalityUpdate: updateEvent,
       });
+    } else if (this.hasPendingTransientSlots(current)) {
+      const cleared = this.buildClearedPendingSlotsPatch();
+      this.updateDisposition({ ...cleared });
     }
   }
 
@@ -377,7 +495,8 @@ export class OffscreenHippocampusUca extends Uca<HippocampusBody> {
     const err = this.extractPayload<LlmErrorDetail>(signal?.value);
     const current = this.readBody();
     if (err && current.isSynthesizing) {
-      const profile = this.buildDeterministicProfile(current.lastTier1Hits);
+      const cleared = this.buildClearedPendingSlotsPatch();
+      const profile = buildDeterministicProfile(current.lastTier1Hits);
       const updateEvent: HippocampusPersonalityUpdated = {
         profile,
         directivesCount: profile.activeDirectives.length,
@@ -385,10 +504,13 @@ export class OffscreenHippocampusUca extends Uca<HippocampusBody> {
         timestamp: profile.updatedAt,
       };
       this.updateDisposition({
+        ...cleared,
         isSynthesizing: false,
-        pendingSynthInferPayload: null,
         lastPersonalityUpdate: updateEvent,
       });
+    } else if (this.hasPendingTransientSlots(current)) {
+      const cleared = this.buildClearedPendingSlotsPatch();
+      this.updateDisposition({ ...cleared });
     }
   }
 
@@ -396,325 +518,141 @@ export class OffscreenHippocampusUca extends Uca<HippocampusBody> {
     return { ...DEFAULT_HIPPOCAMPUS_BODY, ...(this.body ?? {}) };
   }
 
-  private buildLlmAvailabilityPatch(current: HippocampusBody, isUsable: boolean): Partial<HippocampusBody> {
-    let patch: Partial<HippocampusBody> = {};
-    if (isUsable !== current.llmAvailable) {
-      const readyPayload: HippocampusReadyResult = {
-        embeddingsReady: current.embeddingsReady,
-        llmAvailable: isUsable,
-        embeddingsBackend: current.embeddingsBackend,
-        timestamp: Date.now(),
-      };
-      patch = { llmAvailable: isUsable, lastReady: readyPayload };
-    }
-    return patch;
+  private buildClearedPendingSlotsPatch(): Partial<HippocampusBody> {
+    return {
+      pendingPreparePayload: null,
+      pendingPipelineConfigurePayload: null,
+      pendingPipelineEnqueuePayload: null,
+      pendingPipelineTransformedPayload: null,
+      pendingPipelineWrittenPayload: null,
+      pendingPipelineFailPayload: null,
+      pendingLlmCreateSessionPayload: null,
+      pendingEmbedPayload: null,
+      pendingUpsertPayload: null,
+      pendingFeedbackPayload: null,
+      pendingRecallDispatchPayload: null,
+      pendingSynthInferPayload: null,
+      lastReady: null,
+      lastRecalled: null,
+      lastPersonalityUpdate: null,
+      lastConsolidated: null,
+      lastError: null,
+    };
   }
 
-  private buildConsolidationDispatchPatch(
-    current: HippocampusBody,
-    payload: HippocampusConsolidatePayload,
-  ): Partial<HippocampusBody> {
-    const tier1Set: readonly string[] = HIPPOCAMPUS_TIER1_DOMAINS;
-    const tier1Impacted = payload.items.some(
-      (item) => (item.topic && tier1Set.includes(item.topic)) || item.action === 'FORGET' || item.action === 'WEAKEN',
+  private hasPendingTransientSlots(current: HippocampusBody): boolean {
+    return Boolean(
+      current.pendingPreparePayload ||
+        current.pendingPipelineConfigurePayload ||
+        current.pendingPipelineEnqueuePayload ||
+        current.pendingPipelineTransformedPayload ||
+        current.pendingPipelineWrittenPayload ||
+        current.pendingPipelineFailPayload ||
+        current.pendingLlmCreateSessionPayload ||
+        current.pendingEmbedPayload ||
+        current.pendingUpsertPayload ||
+        current.pendingFeedbackPayload ||
+        current.pendingRecallDispatchPayload ||
+        current.pendingSynthInferPayload ||
+        current.lastReady ||
+        current.lastRecalled ||
+        current.lastPersonalityUpdate ||
+        current.lastConsolidated ||
+        current.lastError,
     );
-    const indicesNeedingVectors: number[] = [];
-    payload.items.forEach((item, index) => {
-      const needsVector =
-        Boolean(item.content && item.content.trim().length > 0) &&
-        (item.action === 'CREATE_MEMORY' || item.action === 'UPDATE_MEMORY' || item.action === 'MERGE');
-      if (needsVector) {
-        indicesNeedingVectors.push(index);
-      }
-    });
-    const batchReqId = payload.requestId ?? `hippo_batch_${Date.now()}_${++hippocampusRequestSequence}`;
-    let patch: Partial<HippocampusBody>;
-    if (indicesNeedingVectors.length === 0) {
-      patch = {
-        pendingTier1Refresh: current.pendingTier1Refresh || tier1Impacted,
-        pendingFeedbackPayload: {
-          requestId: batchReqId,
-          sessionId: payload.sessionId ?? (current.sessionId || undefined),
-          items: payload.items,
-        },
-      };
-    } else {
-      const firstIndex = indicesNeedingVectors[0] as number;
-      const batch: PendingConsolidationBatch = {
-        requestId: batchReqId,
-        sessionId: payload.sessionId ?? (current.sessionId || undefined),
-        items: payload.items,
-        remainingIndices: indicesNeedingVectors,
-      };
-      const reqId = `hippo_consolidate_${Date.now()}_${firstIndex}`;
-      const pendingReq: PendingEmbedRequest = { requestId: reqId, kind: 'consolidate', itemIndex: firstIndex };
-      const targetItem = payload.items[firstIndex] as MemoryFeedbackItem;
-      patch = {
-        pendingTier1Refresh: current.pendingTier1Refresh || tier1Impacted,
-        pendingConsolidationQueue: [...current.pendingConsolidationQueue, batch],
-        pendingEmbedRequests: [...current.pendingEmbedRequests, pendingReq],
-        pendingEmbedPayload: { requestId: reqId, text: targetItem.content ?? '', role: 'document' },
-      };
-    }
-    return patch;
   }
 
-  private buildEmbeddedUpsertPatch(
+  private buildMemoryStoredPatch(
     current: HippocampusBody,
-    remaining: PendingEmbedRequest[],
-    match: PendingEmbedRequest,
-    embedded: EmbeddingsEmbeddedResult,
-  ): Partial<HippocampusBody> {
-    const remember = match.remember;
-    const patch: Partial<HippocampusBody> = remember
-      ? {
-          pendingEmbedRequests: remaining,
-          pendingUpsertPayload: {
-            requestId: remember.requestId ?? match.requestId,
-            id: remember.id,
-            content: remember.content,
-            topic: remember.topic,
-            importance: remember.importance,
-            confidence: remember.confidence,
-            vector: embedded.vector,
-            strategy: embedded.strategy,
-            tags: remember.tags,
-            isNorm: remember.isNorm,
-            canonicalName: remember.canonicalName,
-            sessionId: remember.sessionId ?? (current.sessionId || undefined),
-          },
-        }
-      : { pendingEmbedRequests: remaining };
+    stored?: MemoryStoredResult,
+  ): Partial<HippocampusBody> | null {
+    const activeOp = current.activePipelineOp;
+    const matchesRemember = Boolean(
+      stored &&
+        activeOp &&
+        activeOp.kind === 'remember' &&
+        (!stored.requestId || stored.requestId === activeOp.requestId),
+    );
+    const tier1Set: readonly string[] = HIPPOCAMPUS_TIER1_DOMAINS;
+    const touchesTier1 =
+      Boolean(stored && tier1Set.includes(stored.record.topic)) ||
+      (matchesRemember && Boolean(activeOp?.tier1Impacted));
+    let patch: Partial<HippocampusBody> | null = null;
+    if (matchesRemember || touchesTier1 || this.hasPendingTransientSlots(current)) {
+      const tier1Enqueue = touchesTier1 ? buildTier1RefreshEnqueuePayload(current) : undefined;
+      patch = {
+        ...(matchesRemember && activeOp
+          ? { activePipelineOp: null, pendingPipelineWrittenPayload: { id: activeOp.pipelineId } }
+          : {}),
+        ...(tier1Enqueue ? { pendingPipelineEnqueuePayload: tier1Enqueue } : {}),
+      };
+    }
     return patch;
   }
 
-  private buildEmbeddedRecallPatch(
+  private buildMemoryConsolidatedPatch(
     current: HippocampusBody,
-    remaining: PendingEmbedRequest[],
-    match: PendingEmbedRequest,
-    embedded: EmbeddingsEmbeddedResult,
-  ): Partial<HippocampusBody> {
-    const recall = match.recall;
-    let patch: Partial<HippocampusBody> = { pendingEmbedRequests: remaining };
-    if (recall) {
-      const requestId = recall.requestId ?? match.requestId;
-      const meta: PendingRecallMetadata = {
-        requestId,
-        purpose: recall.tier1Only ? 'personality' : 'turn',
-        queryVector: embedded.vector,
-        strategy: embedded.strategy,
+    result: MemoryConsolidatedResult,
+  ): Partial<HippocampusBody> | null {
+    const activeOp = current.activePipelineOp;
+    const matchesConsolidate = Boolean(
+      activeOp && activeOp.kind === 'consolidate' && (!result.requestId || result.requestId === activeOp.requestId),
+    );
+    const isStaleOtherOp = Boolean(activeOp && !matchesConsolidate && result.requestId);
+    let patch: Partial<HippocampusBody> | null = null;
+    if (!isStaleOtherOp) {
+      const consolidatedPayload: HippocampusConsolidatedResult = {
+        requestId: result.requestId,
+        appliedCount: result.appliedCount,
+        createdIds: result.createdIds,
+        updatedIds: result.updatedIds,
+        forgottenIds: result.forgottenIds,
+        totalMemories: result.totalMemories,
+        timestamp: result.timestamp,
       };
+      const tier1Impacted = matchesConsolidate && Boolean(activeOp?.tier1Impacted);
+      const tier1Enqueue = tier1Impacted ? buildTier1RefreshEnqueuePayload(current) : undefined;
       patch = {
-        pendingEmbedRequests: remaining,
-        pendingRecallRequests: [...current.pendingRecallRequests, meta],
-        pendingRecallDispatchPayload: {
-          requestId,
-          query: recall.query,
-          queryVector: embedded.vector,
-          strategy: embedded.strategy,
-          sessionId: recall.sessionId ?? (current.sessionId || undefined),
-          maxTokens: recall.maxTokens,
-          tier1Only: recall.tier1Only,
-        },
+        ...(matchesConsolidate && activeOp
+          ? { activePipelineOp: null, pendingPipelineWrittenPayload: { id: activeOp.pipelineId } }
+          : {}),
+        ...(tier1Enqueue ? { pendingPipelineEnqueuePayload: tier1Enqueue } : {}),
+        lastConsolidated: consolidatedPayload,
       };
+    } else if (this.hasPendingTransientSlots(current)) {
+      patch = {};
     }
     return patch;
   }
 
-  private advanceConsolidationQueue(
-    remaining: PendingEmbedRequest[],
-    queue: PendingConsolidationBatch[],
-    head: PendingConsolidationBatch,
-    itemIndex: number,
-    embedded: EmbeddingsEmbeddedResult,
-  ): Partial<HippocampusBody> {
-    const updatedItems = [...head.items];
-    const item = updatedItems[itemIndex];
-    if (item) {
-      updatedItems[itemIndex] = { ...item, vector: embedded.vector, strategy: embedded.strategy };
-    }
-    const nextIndices = head.remainingIndices.slice(1);
-    let patch: Partial<HippocampusBody>;
-    if (nextIndices.length === 0) {
-      queue.shift();
-      patch = {
-        pendingEmbedRequests: remaining,
-        pendingConsolidationQueue: queue,
-        pendingFeedbackPayload: { requestId: head.requestId, sessionId: head.sessionId, items: updatedItems },
-      };
-    } else {
-      const nextIndex = nextIndices[0] as number;
-      queue[0] = { ...head, items: updatedItems, remainingIndices: nextIndices };
-      const nextItem = updatedItems[nextIndex] as MemoryFeedbackItem;
-      const reqId = `hippo_consolidate_${Date.now()}_${nextIndex}`;
-      const nextReq: PendingEmbedRequest = { requestId: reqId, kind: 'consolidate', itemIndex: nextIndex };
-      patch = {
-        pendingEmbedRequests: [...remaining, nextReq],
-        pendingConsolidationQueue: queue,
-        pendingEmbedPayload: { requestId: reqId, text: nextItem.content ?? '', role: 'document' },
-      };
-    }
-    return patch;
-  }
-
-  private buildEmbeddedConsolidatePatch(
+  private buildMemoryRecalledPatch(
     current: HippocampusBody,
-    remaining: PendingEmbedRequest[],
-    match: PendingEmbedRequest,
-    embedded: EmbeddingsEmbeddedResult,
-  ): Partial<HippocampusBody> {
-    const queue = [...current.pendingConsolidationQueue];
-    const head = queue[0];
-    const patch =
-      head && typeof match.itemIndex === 'number'
-        ? this.advanceConsolidationQueue(remaining, queue, head, match.itemIndex, embedded)
-        : { pendingEmbedRequests: remaining };
-    return patch;
-  }
-
-  private buildTier1RefreshPatch(current: HippocampusBody): Partial<HippocampusBody> {
-    const requestId = `hippo_tier1_${Date.now()}`;
-    const meta: PendingRecallMetadata = { requestId, purpose: 'personality' };
-    return {
-      pendingTier1Refresh: false,
-      pendingRecallRequests: [...current.pendingRecallRequests, meta],
-      pendingRecallDispatchPayload: {
-        requestId,
-        query: HIPPOCAMPUS_DEFAULT_PERSONALITY_QUERY,
-        sessionId: current.sessionId || undefined,
-        maxTokens: HIPPOCAMPUS_RECALL_MAX_TOKENS,
-        tier1Only: true,
-      },
-    };
-  }
-
-  private buildDeterministicProfile(tier1Hits: ScoredMemoryHit[]): PersonalityProfile {
-    const identityHit = tier1Hits.find((item) => item.topic === 'identity' || item.topic === 'self');
-    const prefHit = tier1Hits.find((item) => item.topic === 'preferences');
-    const directives = tier1Hits
-      .filter((item) => item.isNorm || item.topic === 'constraint')
-      .map((item) => item.content.trim())
-      .filter((text) => text.length > 0)
-      .slice(0, HIPPOCAMPUS_MAX_DIRECTIVES);
-    return {
-      overridePersonality: identityHit ? identityHit.content : null,
-      overrideTone: prefHit ? prefHit.content : null,
-      overrideBehavior: directives[0] ?? null,
-      activeDirectives: directives,
-      source: 'deterministic',
-      updatedAt: Date.now(),
-    };
-  }
-
-  private createSynthesisTransitionPatch(
-    current: HippocampusBody,
-    tier1Hits: ScoredMemoryHit[],
-    fingerprint: string,
-  ): Partial<HippocampusBody> {
-    let patch: Partial<HippocampusBody>;
-    if (tier1Hits.length === 0) {
-      const emptyProfile: PersonalityProfile = {
-        overridePersonality: null,
-        overrideTone: null,
-        overrideBehavior: null,
-        activeDirectives: [],
-        source: 'deterministic',
-        updatedAt: Date.now(),
-      };
-      patch = {
-        lastTier1Hits: tier1Hits,
-        lastTier1Fingerprint: fingerprint,
-        lastPersonalityUpdate: { profile: emptyProfile, directivesCount: 0, source: 'deterministic', timestamp: emptyProfile.updatedAt },
-      };
-    } else if (current.llmAvailable && !current.isSynthesizing) {
-      const promptLines = tier1Hits
-        .map((hit) => `- [${hit.topic}${hit.isNorm ? '|norm' : ''}] ${hit.content}`)
-        .join('\n')
-        .slice(0, HIPPOCAMPUS_MAX_NANO_INPUT_CHARS);
-      patch = {
-        lastTier1Hits: tier1Hits,
-        lastTier1Fingerprint: fingerprint,
-        isSynthesizing: true,
-        pendingSynthInferPayload: {
-          prompt: `SessionLanguage: ${current.language}\nTier1Memories:\n${promptLines}`,
-          intent: LlmIntent.FAST,
-          language: current.language,
-          responseConstraint: HIPPOCAMPUS_SYNTHESIZER_JSON_SCHEMA,
-          useFreshClone: true,
-          isolatedBridge: true,
-        },
-      };
-    } else {
-      const detProfile = this.buildDeterministicProfile(tier1Hits);
-      patch = {
-        lastTier1Hits: tier1Hits,
-        lastTier1Fingerprint: fingerprint,
-        lastPersonalityUpdate: {
-          profile: detProfile,
-          directivesCount: detProfile.activeDirectives.length,
-          source: 'deterministic',
-          timestamp: detProfile.updatedAt,
-        },
-      };
-    }
-    return patch;
-  }
-
-  private buildTier1SynthesisPatch(current: HippocampusBody, tier1Hits: ScoredMemoryHit[]): Partial<HippocampusBody> {
-    const fingerprint = tier1Hits.map((hit) => `${hit.id}:${hit.updatedAt}`).join('|');
-    const patch =
-      fingerprint !== current.lastTier1Fingerprint
-        ? this.createSynthesisTransitionPatch(current, tier1Hits, fingerprint)
-        : { lastTier1Hits: tier1Hits };
-    return patch;
-  }
-
-  private parseSynthesizedProfile(rawText: string, fallbackHits: ScoredMemoryHit[]): PersonalityProfile {
-    let profile: PersonalityProfile | null = null;
-    try {
-      const jsonMatch = rawText.match(/\{[\s\S]*\}/);
-      const parsedJson: unknown = jsonMatch ? JSON.parse(jsonMatch[0]) : null;
-      const validated = parsedJson ? hippocampusSynthesizerOutputSchema.safeParse(parsedJson) : null;
-      if (validated?.success) {
-        profile = {
-          overridePersonality: validated.data.overridePersonality,
-          overrideTone: validated.data.overrideTone,
-          overrideBehavior: validated.data.overrideBehavior,
-          activeDirectives: validated.data.activeDirectives.slice(0, HIPPOCAMPUS_MAX_DIRECTIVES),
-          source: 'nano',
-          updatedAt: Date.now(),
-        };
-      }
-    } catch {
-      profile = null;
-    }
-    return profile ?? this.buildDeterministicProfile(fallbackHits);
-  }
-
-  private buildRecalledOutputPayload(
     result: MemoryRecalledResult,
-    meta?: PendingRecallMetadata,
-  ): HippocampusRecalledResult {
-    const tier2Formatted = result.tier2.map((hit) => `- [${hit.topic}] ${hit.content}`).join('\n');
-    const tier3Formatted = result.tier3.map((hit) => `- [${hit.topic}] ${hit.content}`).join('\n');
-    return {
-      requestId: result.requestId,
-      purpose: meta?.purpose ?? 'turn',
-      query: result.query,
-      tier1: result.tier1,
-      tier2: result.tier2,
-      tier3: result.tier3,
-      tier2Formatted,
-      tier3Formatted,
-      ...(meta?.queryVector ? { queryVector: meta.queryVector } : {}),
-      ...(meta?.strategy ? { strategy: meta.strategy } : {}),
-      estimatedTokens: result.estimatedTokens,
-      timestamp: result.timestamp,
-    };
-  }
-
-  private buildError(operation: string, message: string, requestId?: string): HippocampusError {
-    return { ...(requestId ? { requestId } : {}), operation, message, timestamp: Date.now() };
+  ): Partial<HippocampusBody> | null {
+    const activeOp = current.activePipelineOp;
+    const matchesActive = Boolean(
+      activeOp && activeOp.kind === 'recall' && (!result.requestId || result.requestId === activeOp.requestId),
+    );
+    const isStaleOtherOp = Boolean(activeOp && !matchesActive && result.requestId);
+    let patch: Partial<HippocampusBody> | null = null;
+    if (!isStaleOtherOp) {
+      const purpose = resolveRecallPurpose(result, activeOp, matchesActive);
+      const tier1Patch = buildTier1SynthesisPatch(current, result.tier1);
+      const isTurnPurpose = purpose !== 'personality';
+      const recalledPayload = isTurnPurpose
+        ? buildRecalledOutputPayload(result, purpose, activeOp, matchesActive)
+        : undefined;
+      patch = {
+        ...(matchesActive && activeOp
+          ? { activePipelineOp: null, pendingPipelineWrittenPayload: { id: activeOp.pipelineId } }
+          : {}),
+        ...tier1Patch,
+        ...(recalledPayload ? { lastRecalled: recalledPayload } : {}),
+      };
+    } else if (this.hasPendingTransientSlots(current)) {
+      patch = {};
+    }
+    return patch;
   }
 
   @onDispositionPresent<{ timestamp: number }>('pendingPreparePayload')
@@ -722,8 +660,43 @@ export class OffscreenHippocampusUca extends Uca<HippocampusBody> {
     this.pulse(EmbeddingsSignalType.PREPARE, {});
   }
 
+  @onDispositionPresent<HippocampusBody['pendingPipelineConfigurePayload']>('pendingPipelineConfigurePayload')
+  private onPipelineConfigurePresent(
+    payload: NonNullable<HippocampusBody['pendingPipelineConfigurePayload']>,
+  ): void {
+    this.pulse(StreamPipelineSignalType.CONFIGURE, payload);
+  }
+
+  @onDispositionPresent<HippocampusBody['pendingPipelineEnqueuePayload']>('pendingPipelineEnqueuePayload')
+  private onPipelineEnqueuePresent(
+    payload: NonNullable<HippocampusBody['pendingPipelineEnqueuePayload']>,
+  ): void {
+    this.pulse(StreamPipelineSignalType.ENQUEUE, payload);
+  }
+
+  @onDispositionPresent<HippocampusBody['pendingPipelineTransformedPayload']>('pendingPipelineTransformedPayload')
+  private onPipelineTransformedPresent(
+    payload: NonNullable<HippocampusBody['pendingPipelineTransformedPayload']>,
+  ): void {
+    this.pulse(StreamPipelineSignalType.TRANSFORMED, payload);
+  }
+
+  @onDispositionPresent<HippocampusBody['pendingPipelineWrittenPayload']>('pendingPipelineWrittenPayload')
+  private onPipelineWrittenPresent(
+    payload: NonNullable<HippocampusBody['pendingPipelineWrittenPayload']>,
+  ): void {
+    this.pulse(StreamPipelineSignalType.WRITTEN, payload);
+  }
+
+  @onDispositionPresent<HippocampusBody['pendingPipelineFailPayload']>('pendingPipelineFailPayload')
+  private onPipelineFailPresent(payload: NonNullable<HippocampusBody['pendingPipelineFailPayload']>): void {
+    this.pulse(StreamPipelineSignalType.FAIL, payload);
+  }
+
   @onDispositionPresent<HippocampusBody['pendingLlmCreateSessionPayload']>('pendingLlmCreateSessionPayload')
-  private onCreateSessionLlmPresent(payload: NonNullable<HippocampusBody['pendingLlmCreateSessionPayload']>): void {
+  private onCreateSessionLlmPresent(
+    payload: NonNullable<HippocampusBody['pendingLlmCreateSessionPayload']>,
+  ): void {
     this.pulse(LlmSignalType.CREATE_SESSION, payload);
   }
 

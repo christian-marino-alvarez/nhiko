@@ -56,6 +56,7 @@ export function createDefaultEnginesStatus(): WorkspaceEnginesStatus {
     cacheModelNames: [],
     sessionKeysCount: 0,
     sessionBytes: 0,
+    logsCount: 0,
     inspectedAt: 0,
   };
   return status;

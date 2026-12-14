@@ -65,6 +65,30 @@ export const INTERACTION_PAGE_VIEWPORT_EVENT_TYPES = [
   'focus',
 ] as const;
 
+export const INTERACTION_PAGE_CONTROL_CATEGORIES = [
+  'filter',
+  'form_fill',
+  'form_submit',
+  'navigation',
+] as const;
+export const INTERACTION_PAGE_PAGE_CONTROLS_MAX = 45;
+export const INTERACTION_PAGE_PAGE_CONTROLS_MAX_OPTIONS = 10;
+export const INTERACTION_PAGE_PAGE_CONTROLS_MAX_OPTION_CHARS = 40;
+export const INTERACTION_PAGE_PAGE_CONTROLS_MAX_LABEL_CHARS = 60;
+export const INTERACTION_PAGE_PAGE_CONTROLS_MAX_GROUP_CHARS = 40;
+export const INTERACTION_PAGE_PAGE_CONTROLS_EVENT_TYPES = [
+  'DOMContentLoaded',
+  'load',
+  'focus',
+] as const;
+export const INTERACTION_PAGE_PAGE_CONTROLS_SELECTOR =
+  'input,select,textarea,button,a[href],[role="checkbox"],[role="radio"],[role="switch"],[role="option"],[role="combobox"],[role="slider"],[role="button"],[role="link"],[role="tab"],[role="menuitem"]';
+export const INTERACTION_PAGE_PAGE_CONTROLS_FILTER_REGION_SELECTOR =
+  'aside,form,fieldset,[role="search"],[role="region"],[role="group"],[role="radiogroup"]';
+export const INTERACTION_PAGE_POST_ACTION_NAV_PROBE_MS = 140;
+export const INTERACTION_PAGE_POST_ACTION_NAV_TIMEOUT_MS = 2500;
+export const INTERACTION_PAGE_POST_ACTION_NAV_POLL_MS = 120;
+
 export const SignalType = {
   CLICK_AT: 'interaction.page.click-at',
   DRAG_DROP: 'interaction.page.drag-drop',

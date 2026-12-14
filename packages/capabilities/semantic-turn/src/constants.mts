@@ -39,6 +39,8 @@ export const STT_WATCHDOG_SPEECH_MS = 3200;
 export const STT_WATCHDOG_MIN_UTTERANCE_MS = 750;
 export const STT_WATCHDOG_POST_END_GRACE_MS = 600;
 export const STT_WATCHDOG_COOLDOWN_MS = 4000;
+export const POST_WATCHDOG_SETTLE_MS = 2500;
+export const POST_WATCHDOG_SINGLE_WORD_HOLD_MS = 1200;
 export const HESITATION_FILLER_HOLD_MS = 1400;
 export const PURE_HESITATION_FILLER_PATTERN =
   /^(?:(?:eh+|em+|ah+|oh+|uh+|um+|hm+|mm+|m+|eee+)(?:\s+|$))+$/i;

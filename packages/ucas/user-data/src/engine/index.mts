@@ -29,6 +29,7 @@ import {
   USER_DATA_PROFILE_NAME_ALIAS_KEYS,
   USER_DATA_READ_ONLY_TOOLS,
   USER_DATA_REQUIREMENTS_COLLECTION,
+  USER_DATA_SAVE_CONTROL_KEYS,
   USER_DATA_SELF_WRITE_ECHO_TTL_MS,
   USER_DATA_SIGNAL_TO_TOOL,
   USER_DATA_STORAGE_EVENTS,
@@ -275,19 +276,7 @@ export class EngineUserDataUca extends Uca<UserDataBody> {
         pendingEvent: null,
       };
     } else if (!this.body?.pendingStorageWrite && collection) {
-      patch = {
-        pendingStorageRead: null,
-        pendingStorageWrite: null,
-        lastSelfWrite: null,
-        pendingEvent: {
-          eventId: `ud_evt_${now}_${++userDataTokenSequence}`,
-          collection,
-          action: 'changed',
-          origin: 'user',
-          summary: `User updated ${collection} data`,
-          timestamp: now,
-        },
-      };
+      patch = this.buildExternalChangedPatch(collection, now);
     }
     if (patch) {
       this.updateDisposition(patch);
@@ -412,33 +401,80 @@ export class EngineUserDataUca extends Uca<UserDataBody> {
     return patch;
   }
 
-  private tryParseJsonRecord(rawJson?: string): Record<string, unknown> {
-    let parsed: unknown = null;
+  private parseDataJsonStrict(rawJson?: string): {
+    valid: boolean;
+    record: Record<string, unknown>;
+  } {
+    let result: { valid: boolean; record: Record<string, unknown> } = {
+      valid: true,
+      record: {},
+    };
     if (rawJson && rawJson.trim()) {
+      let parsed: unknown = null;
       try {
         parsed = JSON.parse(rawJson);
       } catch {
         parsed = null;
       }
+      result = this.isPlainRecord(parsed)
+        ? { valid: true, record: parsed }
+        : { valid: false, record: {} };
     }
-    return this.isPlainRecord(parsed) ? parsed : {};
+    return result;
   }
 
-  private resolveSavePayloadData(
+  private extractTopLevelSaveFields(rawArgs: Record<string, unknown>): Record<string, unknown> {
+    const controlKeys = new Set<string>(USER_DATA_SAVE_CONTROL_KEYS);
+    const extracted: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(rawArgs)) {
+      if (!controlKeys.has(key) && value !== undefined) {
+        extracted[key] = value;
+      }
+    }
+    return extracted;
+  }
+
+  private resolveSaveDataOutcome(
+    rawArgs: Record<string, unknown>,
     data?: Record<string, unknown>,
     dataJson?: string,
-  ): Record<string, unknown> {
-    const parsedJson = this.tryParseJsonRecord(dataJson);
-    const directData = this.isPlainRecord(data) ? data : {};
-    return { ...parsedJson, ...directData };
+  ): { ok: true; data: Record<string, unknown> } | { ok: false; error: string } {
+    const jsonResult = this.parseDataJsonStrict(dataJson);
+    let outcome: { ok: true; data: Record<string, unknown> } | { ok: false; error: string };
+    if (!jsonResult.valid) {
+      outcome = { ok: false, error: 'Invalid dataJson: expected a valid JSON object string.' };
+    } else {
+      const directData = this.isPlainRecord(data) ? data : {};
+      const merged = { ...jsonResult.record, ...directData };
+      const finalRecord =
+        Object.keys(merged).length > 0 ? merged : this.extractTopLevelSaveFields(rawArgs);
+      outcome =
+        Object.keys(finalRecord).length > 0
+          ? { ok: true, data: finalRecord }
+          : {
+              ok: false,
+              error: 'save_user_data requires at least one field to persist in data or dataJson.',
+            };
+    }
+    return outcome;
   }
 
   private buildSavePatch(rawValue: unknown): Partial<UserDataBody> {
     const { callId, args } = this.parsePayloadWithCallId(rawValue);
     const parsed = userDataSaveInputSchema.safeParse(args);
+    const outcome = parsed.success
+      ? this.resolveSaveDataOutcome(args, parsed.data.data, parsed.data.dataJson)
+      : null;
+    let errorMessage = '';
+    if (!parsed.success) {
+      errorMessage = parsed.error.message;
+    } else if (outcome && !outcome.ok) {
+      errorMessage = outcome.error;
+    }
     let patch: Partial<UserDataBody>;
-    if (parsed.success) {
-      const resolvedData = this.resolveSavePayloadData(parsed.data.data, parsed.data.dataJson);
+    if (!parsed.success || !outcome || !outcome.ok) {
+      patch = this.buildValidationErrorPatch('save_user_data', errorMessage, callId);
+    } else {
       const storageKey = this.resolveStorageKey(parsed.data.collection);
       const effectiveId = this.resolveEffectiveRecordId(parsed.data.collection, parsed.data.id);
       patch = this.buildEnqueuePatch({
@@ -447,12 +483,10 @@ export class EngineUserDataUca extends Uca<UserDataBody> {
         collection: parsed.data.collection,
         storageKey,
         ...(effectiveId ? { id: effectiveId } : {}),
-        data: resolvedData,
+        data: outcome.data,
         merge: parsed.data.merge,
         phase: 'read',
       });
-    } else {
-      patch = this.buildValidationErrorPatch('save_user_data', parsed.error.message, callId);
     }
     return patch;
   }
@@ -553,6 +587,49 @@ export class EngineUserDataUca extends Uca<UserDataBody> {
       pendingOperations: nextQueue,
       ...(queue.length === 0 ? { pendingStorageRead: this.createStorageRead(op) } : {}),
     };
+  }
+
+  private buildExternalChangedPatch(
+    collection: UserDataEvent['collection'],
+    now: number,
+  ): Partial<UserDataBody> {
+    const event: UserDataEvent = {
+      eventId: `ud_evt_${now}_${++userDataTokenSequence}`,
+      collection,
+      action: 'changed',
+      origin: 'user',
+      summary: `User updated ${collection} data`,
+      timestamp: now,
+    };
+    const shouldRefreshSnapshot =
+      collection === USER_DATA_REQUIREMENTS_COLLECTION ||
+      collection === USER_DATA_PROFILE_COLLECTION;
+    let patch: Partial<UserDataBody>;
+    if (shouldRefreshSnapshot) {
+      const reqStorageKey = this.resolveStorageKey(USER_DATA_REQUIREMENTS_COLLECTION);
+      const hydrateOp: UserDataPendingOperation = {
+        tool: 'get_user_data',
+        collection: USER_DATA_REQUIREMENTS_COLLECTION,
+        storageKey: reqStorageKey,
+        phase: 'read',
+        isInitialHydrate: true,
+      };
+      const enqueuePatch = this.buildEnqueuePatch(hydrateOp);
+      patch = {
+        ...enqueuePatch,
+        pendingStorageWrite: null,
+        lastSelfWrite: null,
+        pendingEvent: event,
+      };
+    } else {
+      patch = {
+        pendingStorageRead: null,
+        pendingStorageWrite: null,
+        lastSelfWrite: null,
+        pendingEvent: event,
+      };
+    }
+    return patch;
   }
 
   private buildValidationErrorPatch(
@@ -776,7 +853,9 @@ export class EngineUserDataUca extends Uca<UserDataBody> {
     if (head.isInitialHydrate) {
       const remaining = queue.slice(1);
       const profileKey = this.resolveStorageKey(USER_DATA_PROFILE_COLLECTION);
-      const profileStored = entries[profileKey];
+      const profileStored = Object.prototype.hasOwnProperty.call(entries, profileKey)
+        ? entries[profileKey]
+        : null;
       patch = {
         pendingEvent: null,
         pendingOperations: remaining,

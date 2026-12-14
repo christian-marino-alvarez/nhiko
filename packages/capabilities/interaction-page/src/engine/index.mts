@@ -21,6 +21,9 @@ import {
   INTERACTION_PAGE_CONFIRMATION_ARG_BY_TOOL,
   INTERACTION_PAGE_DEFAULT_SCROLL_AMOUNT,
   INTERACTION_PAGE_INTERNAL_SCHEMA_FIELDS,
+  INTERACTION_PAGE_POST_ACTION_NAV_POLL_MS,
+  INTERACTION_PAGE_POST_ACTION_NAV_PROBE_MS,
+  INTERACTION_PAGE_POST_ACTION_NAV_TIMEOUT_MS,
   INTERACTION_PAGE_RUNTIME_EVENT_CHANNEL,
   INTERACTION_PAGE_SCROLL_RECENTER_THRESHOLD_PX,
   INTERACTION_PAGE_SCROLL_SETTLE_MS,
@@ -94,7 +97,7 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
         type: DataType.CLICK_AT_PAYLOAD,
         schema: clickAtPayloadSchema,
         description:
-          'Click the interactive element at normalized viewport coordinates (x, y in 0..1000)',
+          'Click the interactive element by eid, visible label (auto-scrolling into view with optional group fallback), or at normalized viewport coordinates (x, y in 0..1000)',
         handler: EngineInteractionPage.prototype.handleClickAt,
       },
       {
@@ -110,7 +113,7 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
         type: DataType.FILL_AT_PAYLOAD,
         schema: fillAtPayloadSchema,
         description:
-          'Fill an input, editable field, or select dropdown at normalized viewport coordinates (x, y in 0..1000) with optional form submit',
+          'Fill an input, editable field, or select dropdown by eid, visible label (auto-scrolling into view with optional group fallback), or at normalized viewport coordinates (x, y in 0..1000) with optional form submit',
         handler: EngineInteractionPage.prototype.handleFillAt,
       },
       {
@@ -181,12 +184,25 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
   }
 
   private handleClickAt(signal: Signal): void {
-    const parsed = clickAtPayloadSchema.safeParse(signal?.value ?? {});
-    if (parsed.success) {
+    const sanitized = this.stripNullEntries(signal?.value);
+    const parsed = clickAtPayloadSchema.safeParse(sanitized);
+    const trimmedEid = parsed.success ? (parsed.data.eid?.trim() ?? '') : '';
+    const trimmedLabel = parsed.success ? (parsed.data.label?.trim() ?? '') : '';
+    const hasPoint = Boolean(
+      parsed.success && typeof parsed.data.x === 'number' && typeof parsed.data.y === 'number',
+    );
+    const hasTarget = Boolean(
+      parsed.success && (trimmedEid.length > 0 || hasPoint || trimmedLabel.length > 0),
+    );
+    if (parsed.success && hasTarget) {
       const args = {
-        x: parsed.data.x,
-        y: parsed.data.y,
-        ...(parsed.data.label ? { label: parsed.data.label } : {}),
+        ...(typeof parsed.data.x === 'number' ? { x: parsed.data.x } : {}),
+        ...(typeof parsed.data.y === 'number' ? { y: parsed.data.y } : {}),
+        ...(trimmedEid ? { eid: trimmedEid } : {}),
+        ...(trimmedLabel ? { label: trimmedLabel } : {}),
+        ...(parsed.data.group ? { group: parsed.data.group } : {}),
+        ...(parsed.data.actionCategory ? { actionCategory: parsed.data.actionCategory } : {}),
+        ...(parsed.data.confirmed ? { confirmed: true } : {}),
         snapRadiusPx: INTERACTION_PAGE_CLICK_SNAP_RADIUS_PX,
         ...(parsed.data.actionHash ? { actionHash: parsed.data.actionHash } : {}),
         assistedTtlMs: INTERACTION_PAGE_ASSISTED_ACTION_TTL_MS,
@@ -199,17 +215,21 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
         args,
       );
     } else {
+      const errorMessage = !parsed.success
+        ? parsed.error.message
+        : 'eid, label, or both normalized (x, y) coordinates are required.';
       const patch = this.buildValidationErrorPatch(
         InteractionPageTool.CLICK_AT,
         signal?.value,
-        parsed.error.message,
+        errorMessage,
       );
       this.updateDisposition(patch);
     }
   }
 
   private handleDragDrop(signal: Signal): void {
-    const parsed = dragDropPayloadSchema.safeParse(signal?.value ?? {});
+    const sanitized = this.stripNullEntries(signal?.value);
+    const parsed = dragDropPayloadSchema.safeParse(sanitized);
     if (parsed.success) {
       const args = {
         fromX: parsed.data.fromX,
@@ -240,12 +260,23 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
   }
 
   private handleFillAt(signal: Signal): void {
-    const parsed = fillAtPayloadSchema.safeParse(signal?.value ?? {});
+    const sanitized = this.stripNullEntries(signal?.value);
+    const parsed = fillAtPayloadSchema.safeParse(sanitized);
+    const trimmedEid = parsed.success ? (parsed.data.eid?.trim() ?? '') : '';
+    const trimmedLabel = parsed.success ? (parsed.data.label?.trim() ?? '') : '';
+    const hasPoint = Boolean(
+      parsed.success && typeof parsed.data.x === 'number' && typeof parsed.data.y === 'number',
+    );
+    const hasTarget = Boolean(
+      parsed.success && (trimmedEid.length > 0 || hasPoint || trimmedLabel.length > 0),
+    );
     const validationError = !parsed.success
       ? parsed.error.message
-      : parsed.data.submit && !parsed.data.confirmed
-        ? 'Form submission requires explicit user confirmation (confirmed: true).'
-        : '';
+      : !hasTarget
+        ? 'eid, label, or both normalized (x, y) coordinates are required.'
+        : parsed.data.submit && !parsed.data.confirmed
+          ? 'Form submission requires explicit user confirmation (confirmed: true).'
+          : '';
     if (validationError || !parsed.success) {
       const patch = this.buildValidationErrorPatch(
         InteractionPageTool.FILL_AT,
@@ -255,8 +286,12 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
       this.updateDisposition(patch);
     } else {
       const args = {
-        x: parsed.data.x,
-        y: parsed.data.y,
+        ...(typeof parsed.data.x === 'number' ? { x: parsed.data.x } : {}),
+        ...(typeof parsed.data.y === 'number' ? { y: parsed.data.y } : {}),
+        ...(trimmedEid ? { eid: trimmedEid } : {}),
+        ...(trimmedLabel ? { label: trimmedLabel } : {}),
+        ...(parsed.data.group ? { group: parsed.data.group } : {}),
+        ...(parsed.data.actionCategory ? { actionCategory: parsed.data.actionCategory } : {}),
         value: parsed.data.value,
         clearFirst: parsed.data.clearFirst,
         submit: parsed.data.submit,
@@ -275,7 +310,8 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
   }
 
   private handleScroll(signal: Signal): void {
-    const parsed = scrollPayloadSchema.safeParse(signal?.value ?? {});
+    const sanitized = this.stripNullEntries(signal?.value);
+    const parsed = scrollPayloadSchema.safeParse(sanitized);
     const trimmedEid = parsed.success ? (parsed.data.eid?.trim() ?? '') : '';
     const hasPointTarget = Boolean(
       parsed.success && typeof parsed.data.x === 'number' && typeof parsed.data.y === 'number',
@@ -324,7 +360,8 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
   }
 
   private handlePressKey(signal: Signal): void {
-    const parsed = pressKeyPayloadSchema.safeParse(signal?.value ?? {});
+    const sanitized = this.stripNullEntries(signal?.value);
+    const parsed = pressKeyPayloadSchema.safeParse(sanitized);
     if (parsed.success) {
       const args = {
         key: parsed.data.key,
@@ -460,6 +497,43 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
     }
   }
 
+  private async waitMs(ms: number): Promise<void> {
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, ms);
+    });
+  }
+
+  private async readTabRawSafe(tabId: number): Promise<chrome.tabs.Tab | undefined> {
+    let tab: chrome.tabs.Tab | undefined;
+    if (typeof chrome !== 'undefined' && typeof chrome.tabs?.get === 'function') {
+      try {
+        tab = await chrome.tabs.get(tabId);
+      } catch {
+        tab = undefined;
+      }
+    }
+    return tab;
+  }
+
+  private async settlePostActionNavigation(
+    tabId: number,
+    preActionUrl: string,
+  ): Promise<chrome.tabs.Tab | undefined> {
+    await this.waitMs(INTERACTION_PAGE_POST_ACTION_NAV_PROBE_MS);
+    let currentTab = await this.readTabRawSafe(tabId);
+    const urlChanged = Boolean(preActionUrl && currentTab?.url && currentTab.url !== preActionUrl);
+    const isLoading = currentTab?.status === 'loading';
+    if (isLoading || urlChanged) {
+      const deadline = Date.now() + INTERACTION_PAGE_POST_ACTION_NAV_TIMEOUT_MS;
+      while (currentTab && currentTab.status === 'loading' && Date.now() < deadline) {
+        await this.waitMs(INTERACTION_PAGE_POST_ACTION_NAV_POLL_MS);
+        currentTab = await this.readTabRawSafe(tabId);
+      }
+      await this.ensureTabObserver(tabId);
+    }
+    return isLoading || urlChanged ? currentTab : undefined;
+  }
+
   private async executePageTool<TArgs>(
     action: InteractionPageToolName,
     callId: string | undefined,
@@ -478,7 +552,23 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
         args: [scriptArgs],
       });
       const data = (injections[0]?.result ?? {}) as Record<string, unknown>;
-      patch = this.buildResultPatch(action, callId, targetTab.id, targetTab.url, targetTab.title, data);
+      const actionOk = this.resolveActionOk(action, data);
+      const isClickOrFill =
+        action === InteractionPageTool.CLICK_AT || action === InteractionPageTool.FILL_AT;
+      const settledTab =
+        actionOk && isClickOrFill
+          ? await this.settlePostActionNavigation(targetTab.id, targetTab.url ?? '')
+          : undefined;
+      const finalData = settledTab
+        ? {
+            ...data,
+            ...(settledTab.url ? { url: settledTab.url } : {}),
+            ...(settledTab.title ? { title: settledTab.title } : {}),
+          }
+        : data;
+      const finalUrl = settledTab?.url ?? targetTab.url;
+      const finalTitle = settledTab?.title ?? targetTab.title;
+      patch = this.buildResultPatch(action, callId, targetTab.id, finalUrl, finalTitle, finalData);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       patch = this.buildExecutionErrorPatch(action, callId, requestedTabId, message);
@@ -554,11 +644,14 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
   ): string {
     const title = typeof data.title === 'string' ? data.title : '';
     const url = typeof data.url === 'string' ? data.url : '';
-    let summary = `${action} executed`;
+    const ok = this.resolveActionOk(action, data);
+    const reason = typeof data.reason === 'string' ? data.reason.trim() : '';
+    const reasonSuffix = !ok && reason ? ` (${reason})` : '';
+    let baseSummary = `${action} executed`;
     if (title || url) {
-      summary = `${action} on ${title || url}`;
+      baseSummary = `${action} on ${title || url}`;
     }
-    return summary;
+    return `${baseSummary}${reasonSuffix}`;
   }
 
   private buildResultPatch(
@@ -659,6 +752,14 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
       );
     }
     return patch;
+  }
+
+  private stripNullEntries(raw: unknown): Record<string, unknown> {
+    const isPlainObject = Boolean(raw && typeof raw === 'object' && !Array.isArray(raw));
+    const rawEntries = isPlainObject ? Object.entries(raw as Record<string, unknown>) : [];
+    const nonNullEntries = rawEntries.filter(([, value]) => value !== null && value !== undefined);
+    const cleaned = Object.fromEntries(nonNullEntries);
+    return cleaned;
   }
 
   private filterPublicSchemaProperties(

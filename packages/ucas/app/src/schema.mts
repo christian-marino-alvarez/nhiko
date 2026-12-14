@@ -31,6 +31,7 @@ export const engineBodySchema = z.object({
   browser: browserContextSchema.optional(),
   language: supportedLanguageSchema.optional(),
   setupCompleted: z.boolean().optional(),
+  lastWorkspaceOpenTimestamp: z.number().optional(),
   pendingLifecycleSync: z
     .object({
       trigger: lifecycleTriggerSchema,
@@ -154,6 +155,7 @@ export const pageBodySchema = z.object({
       taskId: z.string(),
       confirmationId: z.string(),
       approved: z.boolean(),
+      rememberForSite: z.boolean().optional(),
       source: z.enum(['voice', 'pip']),
       timestamp: z.number(),
     })
@@ -294,6 +296,12 @@ export const workspacePendingBrowserDownloadFileSchema = z.object({
   timestamp: z.number(),
 });
 
+export const workspacePendingLogsDownloadRequestSchema = z.object({
+  filename: z.string(),
+  toastMessage: z.string().nullable().optional(),
+  timestamp: z.number(),
+});
+
 export const workspacePendingToastShowSchema = z.object({
   message: z.string(),
   timestamp: z.number(),
@@ -320,6 +328,7 @@ export const workspaceEnginesStatusSchema = z.object({
   cacheModelNames: z.array(z.string()),
   sessionKeysCount: z.number(),
   sessionBytes: z.number(),
+  logsCount: z.number(),
   inspectedAt: z.number(),
 });
 
@@ -343,6 +352,7 @@ export const workspaceAppBodySchema = z.object({
   initialPropertyId: z.string().nullable().optional(),
   pendingCopyToastMessage: z.string().nullable().optional(),
   pendingDownloadToastMessage: z.string().nullable().optional(),
+  pendingLogsDownloadRequest: workspacePendingLogsDownloadRequestSchema.nullable().optional(),
   pendingStorageGet: workspacePendingStorageGetSchema.nullable().optional(),
   pendingSessionStorageGet: workspacePendingSessionStorageGetSchema.nullable().optional(),
   pendingStorageSet: workspacePendingStorageSetSchema.nullable().optional(),
@@ -397,6 +407,9 @@ export type WorkspacePendingBrowserCopyText = z.infer<
 >;
 export type WorkspacePendingBrowserDownloadFile = z.infer<
   typeof workspacePendingBrowserDownloadFileSchema
+>;
+export type WorkspacePendingLogsDownloadRequest = z.infer<
+  typeof workspacePendingLogsDownloadRequestSchema
 >;
 export type WorkspacePendingToastShow = z.infer<typeof workspacePendingToastShowSchema>;
 export type WorkspacePendingHashChanged = z.infer<typeof workspacePendingHashChangedSchema>;

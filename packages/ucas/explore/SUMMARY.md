@@ -24,7 +24,7 @@
 
 ## Disposition Inputs (`inputs`)
 - `SignalType.RENDER`: Renderizar la página de exploración en el contenedor especificado
-- `SignalType.UPDATE`: Actualizar estado de exploración (incluido `isModelActive` de forma no excluyente con actualizaciones PiP) o transmitir transcripciones de habla (`assistantText`, `statusText`, `transcriptChunk`, `pendingConfirmation: { taskId, confirmationId, title, summary, voiceCommand, expiresAt? } | null`, `compactPrompt`) hacia Document PiP de forma atómica respetando 1 handler = 1 pulso y preservando todos los campos de confirmación o su limpieza (`null`)
+- `SignalType.UPDATE`: Actualizar estado de exploración (incluido `isModelActive` de forma no excluyente con actualizaciones PiP) o transmitir transcripciones de habla (`assistantText`, `statusText`, `transcriptChunk`, `pendingConfirmation: { taskId, confirmationId, title, summary, summaries?, category?, origin?, rememberable?, rememberVoiceCommand?, voiceCommand, expiresAt? } | null`, `compactPrompt`) hacia Document PiP de forma atómica respetando 1 handler = 1 pulso y preservando todos los campos de confirmación o su limpieza (`null`)
 - `card.created`: Tarjeta creada en el DOM, continuar con renderizado de logo
 - `picture.created`: Logotipo de Nhiko creado en el DOM, continuar con encabezado
 - `heading.created`: Encabezado creado en el DOM, continuar con párrafo de la aplicación
@@ -34,7 +34,7 @@
 - `action.event`: Interacción con el botón de acción "Explorar" (reapertura de Document PiP)
 - `document-pip.opened`: Ventana flotante abierta; emite de forma unificada `pendingPipOpenedEvent` (`explore.pip-opened`) y si está montado transiciona a `pip-opened-action` para deshabilitar el botón como "Ventana flotante activa" (`surface: 'muted'`)
 - `document-pip.closed`: Ventana flotante cerrada; emite `pendingPipClosedEvent` (`explore.pip-closed`) y transiciona a `pip-closed-action` para habilitar el botón como "Explorar" (`surface: 'brand'`)
-- `document-pip.event`: Evento de interacción del PiP (`{ type: 'toggle-mute', muted }`) reenviado hacia `App` vía `explore.event`
+- `document-pip.event`: Evento de interacción del PiP (`{ type: 'toggle-mute', muted }`, `open-side-panel`, `open-workspace`, o `confirm-action` con `taskId`/`confirmationId`/`approved`/`rememberForSite?`) reenviado hacia `App` vía `explore.event`
 - `document-pip.error`: Error al abrir ventana flotante; restaura el botón a estado "Explorar" (o mantiene "Preparando..." si `isModelActive === false`)
 
 ## Disposition Outputs (`outputs`)

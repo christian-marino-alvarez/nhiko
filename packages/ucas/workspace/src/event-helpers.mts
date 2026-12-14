@@ -503,6 +503,27 @@ function resolveUtilityClick(
         pendingUtilityAction: { type: 'inspect-engines', timestamp: ts },
       };
       break;
+    case 'download-logs':
+      resolution = {
+        handled: true,
+        pendingUtilityAction: {
+          type: 'download-logs',
+          filename: 'logs.txt',
+          toastMessage: labels.personalData.logsDownloadedToast,
+          timestamp: ts,
+        },
+      };
+      break;
+    case 'clear-logs':
+      resolution = {
+        handled: true,
+        pendingUtilityAction: {
+          type: 'clear-logs',
+          toastMessage: labels.personalData.logsClearedToast,
+          timestamp: ts,
+        },
+      };
+      break;
     default:
       break;
   }

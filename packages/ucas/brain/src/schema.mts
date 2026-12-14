@@ -1,6 +1,10 @@
 import { z } from 'zod';
 import { frameWindowFrameReadySchema } from '@nhiko/capability-frame-window/schema';
-import { pageOutlineSchema, pageViewportMapSchema } from '@nhiko/capability-interaction-page/schema';
+import {
+  pageControlsSchema,
+  pageOutlineSchema,
+  pageViewportMapSchema,
+} from '@nhiko/capability-interaction-page/schema';
 import {
   navigationCancelledResultSchema,
   navigationPageChangedResultSchema,
@@ -39,6 +43,7 @@ export const brainTurnPayloadSchema = z.object({
   previousAssistantQuestion: z.string().optional(),
   activePageTitle: z.string().optional(),
   requirements: z.record(z.string(), z.unknown()).optional(),
+  userProfile: z.record(z.string(), z.unknown()).optional(),
   reasoning: z.boolean().optional(),
   aim: brainTaskAimSchema.optional(),
   limits: brainTaskLimitsSchema.optional(),
@@ -229,7 +234,14 @@ export const brainConfirmationRequiredSchema = z.object({
   confirmationId: z.string().min(1),
   title: z.string().min(1),
   summary: z.string(),
+  summaries: z.array(z.string()).optional(),
+  category: z
+    .enum(['site_access', 'page_interaction', 'filters', 'form_fill', 'form_submit'])
+    .optional(),
+  origin: z.string().optional(),
+  rememberable: z.boolean().optional(),
   voiceCommand: z.string().min(1),
+  rememberVoiceCommand: z.string().optional(),
   expiresAt: z.number(),
   timestamp: z.number(),
 });
@@ -246,6 +258,7 @@ export const brainConfirmationResponseSchema = z.object({
   taskId: z.string().min(1),
   confirmationId: z.string().min(1),
   approved: z.boolean(),
+  rememberForSite: z.boolean().optional(),
   source: z.enum(['pip', 'voice']).optional(),
   reason: z.string().optional(),
   timestamp: z.number().optional(),
@@ -277,41 +290,46 @@ export const brainVisualNextActionSchema = z.object({
 export const brainVisualEventResponseSchema = z.object({
   targetDescription: z
     .string()
-    .describe('Concise description of the triggered target element in sessionLanguage.'),
+    .describe('Concise description of triggered target in sessionLanguage.'),
   visualContext: z
     .string()
     .describe(
-      'Concrete visible facts, text, and visual summary answering activeAim when present (or concise screen summary otherwise) in sessionLanguage.',
+      'Concrete visible facts answering activeAim (or screen summary) in sessionLanguage.',
     ),
   goalStatus: z
     .enum(['none', 'achieved', 'in_progress', 'blocked'])
     .default('none')
-    .describe('Validation outcome for activeGoal: achieved, in_progress, blocked, or none when passive.'),
+    .describe('Goal status: achieved, in_progress, blocked, or none when passive.'),
   nextActions: z
     .array(brainVisualNextActionSchema)
-    .max(3)
+    .max(BRAIN_MAX_FLOW_STEPS)
     .default([])
-    .describe('Corrective next actions from AuthorizedTOOLS ONLY when goalStatus is "in_progress".'),
+    .describe('Corrective actions from AuthorizedTOOLS only when goalStatus is "in_progress".'),
   elements: z
     .array(brainVisualElementSchema)
     .max(24)
     .default([])
-    .describe('Key remaining visible interactive and structural elements with coordinates in 0..1000.'),
+    .describe('Actionable unmapped visible elements with 0..1000 coords.'),
   observedControls: z
     .array(z.string().min(1))
     .max(16)
     .optional()
-    .describe('Distinct visible controls, filters, tabs, or section headings on this viewport in sessionLanguage.'),
+    .describe('Distinct visible controls or headings in sessionLanguage.'),
   verifiedAbsent: z
     .array(z.string().min(1))
     .max(8)
     .optional()
-    .describe('Explicitly verified missing controls, filters, or facts confirmed NOT present in the inspected area of this page in sessionLanguage.'),
+    .describe('Controls, filters, or facts verified absent in sessionLanguage.'),
   appliedFilters: z
     .array(z.string().min(1))
     .max(12)
     .optional()
-    .describe('Active filters, selected criteria, or sort order visibly applied on this page in sessionLanguage.'),
+    .describe('Active filters or sort order visible on page in sessionLanguage.'),
+});
+
+export const brainDomEventResponseSchema = brainVisualEventResponseSchema.omit({
+  elements: true,
+  observedControls: true,
 });
 
 export const brainPageMemoryBandSchema = z.object({
@@ -332,6 +350,7 @@ export const brainPageMemoryEntrySchema = z.object({
   lastKnowledgeFingerprint: z.string().optional(),
   outline: pageOutlineSchema.optional(),
   viewportMap: pageViewportMapSchema.optional(),
+  pageControls: pageControlsSchema.optional(),
   reachedTop: z.boolean(),
   reachedBottom: z.boolean(),
   updatedAt: z.number(),

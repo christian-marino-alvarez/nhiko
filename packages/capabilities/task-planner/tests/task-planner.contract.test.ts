@@ -16,6 +16,7 @@ function createTestPlanner(): {
   let state: TaskPlannerBody = {
     ...DEFAULT_TASK_PLANNER_BODY,
     streamOpen: false,
+    approvedConfirmationGroups: [],
     activeConfirmation: null,
     inFlightSteps: [],
     pendingSteps: [],
@@ -245,12 +246,26 @@ function emitPlannerSignal(bus: EventTarget, signal: string, value: unknown): vo
 
 function collectPlannerEvents(bus: EventTarget): {
   nextBatches: Array<{ taskId: string; goal: string; steps: Array<{ id: string; args: Record<string, unknown> }> }>;
-  confirmations: Array<{ taskId: string; confirmationId: string; title: string }>;
+  confirmations: Array<{
+    taskId: string;
+    confirmationId: string;
+    title: string;
+    summary: string;
+    summaries?: string[];
+    confirmationGroup?: string;
+  }>;
   completions: Array<{ taskId: string; status: string; results: Array<{ stepId: string; ok: boolean }> }>;
   cancellations: Array<{ taskId: string; reason?: string }>;
 } {
   const nextBatches: Array<{ taskId: string; goal: string; steps: Array<{ id: string; args: Record<string, unknown> }> }> = [];
-  const confirmations: Array<{ taskId: string; confirmationId: string; title: string }> = [];
+  const confirmations: Array<{
+    taskId: string;
+    confirmationId: string;
+    title: string;
+    summary: string;
+    summaries?: string[];
+    confirmationGroup?: string;
+  }> = [];
   const completions: Array<{ taskId: string; status: string; results: Array<{ stepId: string; ok: boolean }> }> = [];
   const cancellations: Array<{ taskId: string; reason?: string }> = [];
 
@@ -442,14 +457,29 @@ test('OffscreenTaskPlanner preserves activeConfirmation across enqueue and seal 
   emitPlannerSignal(bus, SignalType.ENQUEUE, {
     taskId: 'stream-confirm-1',
     goal: 'Submit and log',
+    step: { id: 's0', action: 'page.read', args: {}, mutex: 'dom' },
+  });
+  emitPlannerSignal(bus, SignalType.ENQUEUE, {
+    taskId: 'stream-confirm-1',
+    goal: 'Submit and log',
     step: {
       id: 's1',
       action: 'page.fill_at',
       args: { value: 'Ana', submit: true },
+      mutex: 'dom',
       requiresConfirmation: true,
       confirmationTitle: 'Submit contact form',
       confirmationSummary: 'Submit contact form',
     },
+  });
+  assert.equal(events.confirmations.length, 0);
+
+  emitPlannerSignal(bus, SignalType.RECORD_RESULT, {
+    taskId: 'stream-confirm-1',
+    stepId: 's0',
+    action: 'page.read',
+    ok: true,
+    summary: 'read',
   });
 
   assert.equal(events.confirmations.length, 1);
@@ -489,8 +519,8 @@ test('OffscreenTaskPlanner preserves activeConfirmation across enqueue and seal 
 
   assert.equal(planner.body?.phase, 'executing');
   assert.equal(planner.body?.activeConfirmation, null);
-  assert.equal(events.nextBatches.length, 1);
-  assert.equal(events.nextBatches[0]?.steps[0]?.args.confirmed, true);
+  assert.equal(events.nextBatches.length, 2);
+  assert.equal(events.nextBatches[1]?.steps[0]?.args.confirmed, true);
 
   emitPlannerSignal(bus, SignalType.RECORD_RESULT, {
     taskId: 'stream-confirm-1',
@@ -499,8 +529,8 @@ test('OffscreenTaskPlanner preserves activeConfirmation across enqueue and seal 
     ok: true,
     summary: 'submitted',
   });
-  assert.equal(events.nextBatches.length, 2);
-  assert.equal(events.nextBatches[1]?.steps[0]?.id, 's2');
+  assert.equal(events.nextBatches.length, 3);
+  assert.equal(events.nextBatches[2]?.steps[0]?.id, 's2');
 
   emitPlannerSignal(bus, SignalType.RECORD_RESULT, {
     taskId: 'stream-confirm-1',
@@ -511,8 +541,13 @@ test('OffscreenTaskPlanner preserves activeConfirmation across enqueue and seal 
   });
   assert.equal(events.completions.length, 1);
   assert.equal(events.completions[0]?.status, 'completed');
-  assert.equal(events.completions[0]?.results.length, 2);
+  assert.equal(events.completions[0]?.results.length, 3);
 
+  emitPlannerSignal(bus, SignalType.ENQUEUE, {
+    taskId: 'stream-reject-2',
+    goal: 'Delete item',
+    step: { id: 'r0', action: 'page.read', args: {}, mutex: 'dom' },
+  });
   emitPlannerSignal(bus, SignalType.ENQUEUE, {
     taskId: 'stream-reject-2',
     goal: 'Delete item',
@@ -520,9 +555,17 @@ test('OffscreenTaskPlanner preserves activeConfirmation across enqueue and seal 
       id: 'r1',
       action: 'delete_user_data',
       args: { collection: 'properties' },
+      mutex: 'dom',
       requiresConfirmation: true,
       confirmationTitle: 'Delete property',
     },
+  });
+  emitPlannerSignal(bus, SignalType.RECORD_RESULT, {
+    taskId: 'stream-reject-2',
+    stepId: 'r0',
+    action: 'page.read',
+    ok: true,
+    summary: 'read',
   });
   const rejectConfirmationId = events.confirmations[1].confirmationId;
 
@@ -749,13 +792,30 @@ test('OffscreenTaskPlanner enforces confirmation expiry via activeConfirmation a
     value: {
       taskId: 'stream-exp-1',
       goal: 'Confirm then expire',
+      step: { id: 'e0', action: 'page.read', args: {}, mutex: 'dom' },
+    },
+  });
+  (planner as unknown as { handleEnqueue: (sig: { value: unknown }) => void }).handleEnqueue({
+    value: {
+      taskId: 'stream-exp-1',
+      goal: 'Confirm then expire',
       step: {
         id: 'e1',
         action: 'delete_user_data',
         args: { collection: 'requirements' },
+        mutex: 'dom',
         requiresConfirmation: true,
         confirmationTitle: 'Delete requirements',
       },
+    },
+  });
+  (planner as unknown as { handleRecordResult: (sig: { value: unknown }) => void }).handleRecordResult({
+    value: {
+      taskId: 'stream-exp-1',
+      stepId: 'e0',
+      action: 'page.read',
+      ok: true,
+      summary: 'read',
     },
   });
 
@@ -799,7 +859,9 @@ test('OffscreenTaskPlanner enforces confirmation expiry via activeConfirmation a
       },
     },
   });
-  assert.equal(getBody().streamOpen, true);
+  (planner as unknown as { handleSeal: (sig: { value: unknown }) => void }).handleSeal({
+    value: { taskId: 'stream-override-1' },
+  });
   assert.ok(getBody().activeConfirmation);
 
   (planner as unknown as { handleCommit: (sig: { value: unknown }) => void }).handleCommit({
@@ -813,6 +875,7 @@ test('OffscreenTaskPlanner enforces confirmation expiry via activeConfirmation a
   assert.equal(getBody().taskId, 'finite-commit-2');
   assert.equal(getBody().streamOpen, false);
   assert.equal(getBody().activeConfirmation, null);
+  assert.deepEqual(getBody().approvedConfirmationGroups, []);
 
   (planner as unknown as { handleEnqueue: (sig: { value: unknown }) => void }).handleEnqueue({
     value: {
@@ -912,9 +975,19 @@ test('OffscreenTaskPlanner queues delayed enqueues when busy and handles confirm
     },
   });
 
-  assert.equal(planner.body?.phase, 'awaiting_confirmation');
+  assert.equal(planner.body?.phase, 'executing');
   assert.equal(planner.body?.streamOpen, true);
   assert.equal(planner.body?.collectedResults.length, 2);
+  assert.equal(events.confirmations.length, 0);
+  assert.deepEqual(
+    planner.body?.pendingSteps.map((s) => s.id),
+    ['i3'],
+  );
+
+  emitPlannerSignal(bus, SignalType.SEAL, { taskId: 'stream-idle-confirm' });
+
+  assert.equal(planner.body?.phase, 'awaiting_confirmation');
+  assert.equal(planner.body?.streamOpen, false);
   assert.equal(events.confirmations.length, 1);
 
   const confId = events.confirmations[0].confirmationId;
@@ -926,11 +999,503 @@ test('OffscreenTaskPlanner queues delayed enqueues when busy and handles confirm
     ok: true,
     summary: 'deleted',
   });
-  emitPlannerSignal(bus, SignalType.SEAL, { taskId: 'stream-idle-confirm' });
 
   assert.equal(events.completions.length, 1);
   assert.equal(events.completions[0]?.status, 'completed');
   assert.equal(events.completions[0]?.results.length, 3);
+
+  planner.denervate();
+});
+
+test('OffscreenTaskPlanner batches confirmationGroup steps until seal, prevents all-confirming deadlock, and auto-approves same-group steps', () => {
+  const bus = new EventTarget();
+  const planner = new OffscreenTaskPlanner();
+  const events = collectPlannerEvents(bus);
+  planner.innervate(bus);
+
+  emitPlannerSignal(bus, SignalType.ENQUEUE, {
+    taskId: 'stream-group-all-confirm',
+    goal: 'Submit contact form',
+    step: {
+      id: 'g1',
+      action: 'page.fill_at',
+      args: { field: 'name' },
+      mutex: 'dom',
+      requiresConfirmation: true,
+      confirmationGroup: 'form_submit',
+      confirmationTitle: 'Submit form',
+      confirmationSummary: 'Fill name',
+    },
+  });
+  emitPlannerSignal(bus, SignalType.ENQUEUE, {
+    taskId: 'stream-group-all-confirm',
+    goal: 'Submit contact form',
+    step: {
+      id: 'g2',
+      action: 'page.fill_at',
+      args: { field: 'email' },
+      mutex: 'dom',
+      requiresConfirmation: true,
+      confirmationGroup: 'form_submit',
+      confirmationSummary: 'Fill name',
+    },
+  });
+  emitPlannerSignal(bus, SignalType.ENQUEUE, {
+    taskId: 'stream-group-all-confirm',
+    goal: 'Submit contact form',
+    step: {
+      id: 'g3',
+      action: 'page.click_at',
+      args: { button: 'send' },
+      mutex: 'dom',
+      requiresConfirmation: true,
+      confirmationGroup: 'form_submit',
+      confirmationSummary: 'Send form',
+    },
+  });
+
+  assert.equal(events.confirmations.length, 0);
+  assert.equal(events.nextBatches.length, 0);
+  assert.equal(planner.body?.phase, 'executing');
+  assert.equal(planner.body?.streamOpen, true);
+  assert.equal(planner.body?.inFlightSteps.length, 0);
+  assert.deepEqual(
+    planner.body?.pendingSteps.map((s) => s.id),
+    ['g1', 'g2', 'g3'],
+  );
+
+  emitPlannerSignal(bus, SignalType.SEAL, { taskId: 'stream-group-all-confirm' });
+
+  assert.equal(planner.body?.streamOpen, false);
+  assert.equal(planner.body?.phase, 'awaiting_confirmation');
+  assert.equal(events.confirmations.length, 1);
+  assert.equal(events.confirmations[0]?.confirmationGroup, 'form_submit');
+  assert.deepEqual(events.confirmations[0]?.summaries, ['Fill name', 'Send form']);
+  assert.equal(events.confirmations[0]?.summary, 'Fill name, Send form');
+  assert.equal(events.confirmations[0]?.title, 'Submit form');
+
+  const groupConfId = events.confirmations[0].confirmationId;
+  emitPlannerSignal(bus, SignalType.CONFIRM, {
+    taskId: 'stream-group-all-confirm',
+    confirmationId: groupConfId,
+  });
+
+  assert.deepEqual(planner.body?.approvedConfirmationGroups, ['form_submit']);
+  assert.equal(events.nextBatches.length, 1);
+  assert.equal(events.nextBatches[0]?.steps[0]?.id, 'g1');
+  assert.equal(events.nextBatches[0]?.steps[0]?.args.confirmed, true);
+  assert.deepEqual(
+    planner.body?.pendingSteps.map((s) => ({
+      id: s.id,
+      confirmed: s.args.confirmed,
+      req: s.requiresConfirmation,
+    })),
+    [
+      { id: 'g2', confirmed: true, req: false },
+      { id: 'g3', confirmed: true, req: false },
+    ],
+  );
+
+  emitPlannerSignal(bus, SignalType.RECORD_RESULT, {
+    taskId: 'stream-group-all-confirm',
+    stepId: 'g1',
+    action: 'page.fill_at',
+    ok: true,
+    summary: 'filled 1',
+  });
+  assert.equal(events.confirmations.length, 1);
+  assert.equal(events.nextBatches.length, 2);
+  assert.equal(events.nextBatches[1]?.steps[0]?.id, 'g2');
+  assert.equal(events.nextBatches[1]?.steps[0]?.args.confirmed, true);
+
+  emitPlannerSignal(bus, SignalType.RECORD_RESULT, {
+    taskId: 'stream-group-all-confirm',
+    stepId: 'g2',
+    action: 'page.fill_at',
+    ok: true,
+    summary: 'filled 2',
+  });
+  assert.equal(events.confirmations.length, 1);
+  assert.equal(events.nextBatches.length, 3);
+  assert.equal(events.nextBatches[2]?.steps[0]?.id, 'g3');
+  assert.equal(events.nextBatches[2]?.steps[0]?.args.confirmed, true);
+
+  emitPlannerSignal(bus, SignalType.RECORD_RESULT, {
+    taskId: 'stream-group-all-confirm',
+    stepId: 'g3',
+    action: 'page.click_at',
+    ok: true,
+    summary: 'sent',
+  });
+  assert.equal(events.completions.length, 1);
+  assert.equal(events.completions[0]?.status, 'completed');
+  assert.deepEqual(planner.body?.approvedConfirmationGroups, []);
+
+  planner.denervate();
+
+  const { planner: latePlanner, getBody: getLateBody } = createTestPlanner();
+  (latePlanner as unknown as { handleEnqueue: (sig: { value: unknown }) => void }).handleEnqueue({
+    value: {
+      taskId: 'stream-late-group-auto',
+      goal: 'Auto-approve late steps in same group after initial approval',
+      step: {
+        id: 'l1',
+        action: 'page.fill_at',
+        args: { field: 'phone' },
+        resource: 'tab:1',
+        mutates: true,
+        requiresConfirmation: true,
+        confirmationGroup: 'form_submit',
+        confirmationSummary: 'Fill phone',
+      },
+    },
+  });
+  (latePlanner as unknown as { handleSeal: (sig: { value: unknown }) => void }).handleSeal({
+    value: { taskId: 'stream-late-group-auto' },
+  });
+  const initialConfId = getLateBody().activeConfirmation?.confirmationId ?? '';
+  assert.ok(initialConfId);
+  (latePlanner as unknown as { handleConfirm: (sig: { value: unknown }) => void }).handleConfirm({
+    value: { taskId: 'stream-late-group-auto', confirmationId: initialConfId },
+  });
+  assert.deepEqual(getLateBody().approvedConfirmationGroups, ['form_submit']);
+
+  (latePlanner as unknown as { updateDisposition: (patch: Partial<TaskPlannerBody>) => void }).updateDisposition({
+    streamOpen: true,
+  });
+
+  (latePlanner as unknown as { handleEnqueue: (sig: { value: unknown }) => void }).handleEnqueue({
+    value: {
+      taskId: 'stream-late-group-auto',
+      goal: 'Auto-approve late steps in same group after initial approval',
+      step: {
+        id: 'l2',
+        action: 'page.click_at',
+        args: { button: 'confirm' },
+        resource: 'tab:2',
+        mutates: true,
+        requiresConfirmation: true,
+        confirmationGroup: 'form_submit',
+        confirmationSummary: 'Click confirm',
+      },
+    },
+  });
+  assert.equal(getLateBody().phase, 'executing');
+  assert.equal(getLateBody().pendingConfirmation, null);
+  assert.equal(getLateBody().pendingNextBatch?.steps[0]?.id, 'l2');
+  assert.equal(getLateBody().pendingNextBatch?.steps[0]?.args.confirmed, true);
+  assert.equal(getLateBody().pendingNextBatch?.steps[0]?.requiresConfirmation, false);
+
+  (latePlanner as unknown as { handleRecordResult: (sig: { value: unknown }) => void }).handleRecordResult({
+    value: {
+      taskId: 'stream-late-group-auto',
+      stepId: 'l1',
+      action: 'page.fill_at',
+      ok: true,
+      summary: 'filled phone',
+    },
+  });
+  (latePlanner as unknown as { handleRecordResult: (sig: { value: unknown }) => void }).handleRecordResult({
+    value: {
+      taskId: 'stream-late-group-auto',
+      stepId: 'l2',
+      action: 'page.click_at',
+      ok: true,
+      summary: 'clicked',
+    },
+  });
+  assert.equal(getLateBody().inFlightSteps.length, 0);
+  assert.equal(getLateBody().streamOpen, true);
+
+  (latePlanner as unknown as { handleEnqueue: (sig: { value: unknown }) => void }).handleEnqueue({
+    value: {
+      taskId: 'stream-late-group-auto',
+      goal: 'Auto-approve late steps in same group after initial approval',
+      step: {
+        id: 'l3',
+        action: 'page.click_at',
+        args: { button: 'done' },
+        requiresConfirmation: true,
+        confirmationGroup: 'form_submit',
+        confirmationSummary: 'Click done',
+      },
+    },
+  });
+  assert.equal(getLateBody().phase, 'executing');
+  assert.equal(getLateBody().pendingConfirmation, null);
+  assert.equal(getLateBody().pendingNextBatch?.steps[0]?.id, 'l3');
+  assert.equal(getLateBody().pendingNextBatch?.steps[0]?.args.confirmed, true);
+
+  (latePlanner as unknown as { handleRecordResult: (sig: { value: unknown }) => void }).handleRecordResult({
+    value: {
+      taskId: 'stream-late-group-auto',
+      stepId: 'l3',
+      action: 'page.click_at',
+      ok: true,
+      summary: 'done',
+    },
+  });
+
+  (latePlanner as unknown as { handleEnqueue: (sig: { value: unknown }) => void }).handleEnqueue({
+    value: {
+      taskId: 'stream-late-group-auto',
+      goal: 'Auto-approve late steps in same group after initial approval',
+      step: {
+        id: 'l4',
+        action: 'delete_user_data',
+        args: { collection: 'properties' },
+        requiresConfirmation: true,
+        confirmationGroup: 'other_group',
+        confirmationSummary: 'Delete other',
+      },
+    },
+  });
+  assert.equal(getLateBody().pendingConfirmation, null);
+  assert.equal(getLateBody().pendingSteps[0]?.id, 'l4');
+
+  (latePlanner as unknown as { handleSeal: (sig: { value: unknown }) => void }).handleSeal({
+    value: { taskId: 'stream-late-group-auto' },
+  });
+  assert.equal(getLateBody().phase, 'awaiting_confirmation');
+  assert.equal(getLateBody().activeConfirmation?.confirmationGroup, 'other_group');
+
+  latePlanner.denervate();
+});
+
+test('OffscreenTaskPlanner holds grouped confirmation in buildNextBatchPatch when fast non-confirming step finishes before seal', () => {
+  const bus = new EventTarget();
+  const planner = new OffscreenTaskPlanner();
+  const events = collectPlannerEvents(bus);
+  planner.innervate(bus);
+
+  emitPlannerSignal(bus, SignalType.ENQUEUE, {
+    taskId: 'stream-fast-step-before-seal',
+    goal: 'Save criteria then apply two filters',
+    step: {
+      id: 'save-1',
+      action: 'save_user_data',
+      args: { collection: 'requirements' },
+      resource: 'storage',
+      mutates: true,
+    },
+  });
+  assert.equal(events.nextBatches.length, 1);
+
+  emitPlannerSignal(bus, SignalType.ENQUEUE, {
+    taskId: 'stream-fast-step-before-seal',
+    goal: 'Save criteria then apply two filters',
+    step: {
+      id: 'filter-1',
+      action: 'page.fill_at',
+      args: { field: 'price' },
+      mutex: 'dom',
+      requiresConfirmation: true,
+      confirmationGroup: 'form_submit',
+      confirmationTitle: 'Apply search filters',
+      confirmationSummary: 'Set price filter',
+    },
+  });
+  assert.equal(events.confirmations.length, 0);
+
+  emitPlannerSignal(bus, SignalType.RECORD_RESULT, {
+    taskId: 'stream-fast-step-before-seal',
+    stepId: 'save-1',
+    action: 'save_user_data',
+    ok: true,
+    summary: 'saved requirements',
+  });
+
+  assert.equal(events.confirmations.length, 0);
+  assert.equal(planner.body?.phase, 'executing');
+  assert.equal(planner.body?.streamOpen, true);
+  assert.equal(planner.body?.inFlightSteps.length, 0);
+  assert.deepEqual(
+    planner.body?.pendingSteps.map((s) => s.id),
+    ['filter-1'],
+  );
+  assert.equal(planner.body?.collectedResults.length, 1);
+
+  emitPlannerSignal(bus, SignalType.ENQUEUE, {
+    taskId: 'stream-fast-step-before-seal',
+    goal: 'Save criteria then apply two filters',
+    step: {
+      id: 'filter-2',
+      action: 'page.click_at',
+      args: { button: 'apply' },
+      mutex: 'dom',
+      requiresConfirmation: true,
+      confirmationGroup: 'form_submit',
+      confirmationSummary: 'Click apply filters',
+    },
+  });
+  assert.equal(events.confirmations.length, 0);
+  assert.deepEqual(
+    planner.body?.pendingSteps.map((s) => s.id),
+    ['filter-1', 'filter-2'],
+  );
+
+  emitPlannerSignal(bus, SignalType.SEAL, { taskId: 'stream-fast-step-before-seal' });
+
+  assert.equal(events.confirmations.length, 1);
+  assert.equal(events.confirmations[0]?.confirmationGroup, 'form_submit');
+  assert.deepEqual(events.confirmations[0]?.summaries, ['Set price filter', 'Click apply filters']);
+  assert.equal(events.confirmations[0]?.summary, 'Set price filter, Click apply filters');
+  assert.equal(events.confirmations[0]?.title, 'Apply search filters');
+
+  emitPlannerSignal(bus, SignalType.CONFIRM, {
+    taskId: 'stream-fast-step-before-seal',
+    confirmationId: events.confirmations[0].confirmationId,
+  });
+  emitPlannerSignal(bus, SignalType.RECORD_RESULT, {
+    taskId: 'stream-fast-step-before-seal',
+    stepId: 'filter-1',
+    action: 'page.fill_at',
+    ok: true,
+    summary: 'set price',
+  });
+  emitPlannerSignal(bus, SignalType.RECORD_RESULT, {
+    taskId: 'stream-fast-step-before-seal',
+    stepId: 'filter-2',
+    action: 'page.click_at',
+    ok: true,
+    summary: 'applied filters',
+  });
+
+  assert.equal(events.confirmations.length, 1);
+  assert.equal(events.completions.length, 1);
+  assert.equal(events.completions[0]?.status, 'completed');
+  assert.equal(events.completions[0]?.results.length, 3);
+  assert.deepEqual(planner.body?.approvedConfirmationGroups, []);
+
+  planner.denervate();
+});
+
+test('OffscreenTaskPlanner keeps ungrouped confirmation steps confirming individually and resets approvedConfirmationGroups across boundaries', () => {
+  const bus = new EventTarget();
+  const planner = new OffscreenTaskPlanner();
+  const events = collectPlannerEvents(bus);
+  planner.innervate(bus);
+
+  emitPlannerSignal(bus, SignalType.ENQUEUE, {
+    taskId: 'stream-ungrouped-1',
+    goal: 'Two ungrouped steps',
+    step: {
+      id: 'u1',
+      action: 'delete_user_data',
+      args: { collection: 'properties' },
+      mutex: 'storage',
+      requiresConfirmation: true,
+      confirmationSummary: 'Delete properties',
+    },
+  });
+  emitPlannerSignal(bus, SignalType.ENQUEUE, {
+    taskId: 'stream-ungrouped-1',
+    goal: 'Two ungrouped steps',
+    step: {
+      id: 'u2',
+      action: 'delete_user_data',
+      args: { collection: 'requirements' },
+      mutex: 'storage',
+      requiresConfirmation: true,
+      confirmationSummary: 'Delete requirements',
+    },
+  });
+  emitPlannerSignal(bus, SignalType.SEAL, { taskId: 'stream-ungrouped-1' });
+
+  assert.equal(events.confirmations.length, 1);
+  assert.equal(events.confirmations[0]?.confirmationGroup, undefined);
+  assert.equal(events.confirmations[0]?.summaries, undefined);
+  assert.equal(events.confirmations[0]?.summary, 'Delete properties');
+
+  emitPlannerSignal(bus, SignalType.CONFIRM, {
+    taskId: 'stream-ungrouped-1',
+    confirmationId: events.confirmations[0].confirmationId,
+  });
+  assert.deepEqual(planner.body?.approvedConfirmationGroups, []);
+  assert.equal(planner.body?.pendingSteps[0]?.requiresConfirmation, true);
+  assert.equal(planner.body?.pendingSteps[0]?.args.confirmed, undefined);
+
+  emitPlannerSignal(bus, SignalType.RECORD_RESULT, {
+    taskId: 'stream-ungrouped-1',
+    stepId: 'u1',
+    action: 'delete_user_data',
+    ok: true,
+    summary: 'deleted 1',
+  });
+
+  assert.equal(events.confirmations.length, 2);
+  assert.equal(events.confirmations[1]?.summary, 'Delete requirements');
+  assert.equal(events.confirmations[1]?.confirmationGroup, undefined);
+
+  emitPlannerSignal(bus, SignalType.CONFIRM, {
+    taskId: 'stream-ungrouped-1',
+    confirmationId: events.confirmations[1].confirmationId,
+  });
+  emitPlannerSignal(bus, SignalType.RECORD_RESULT, {
+    taskId: 'stream-ungrouped-1',
+    stepId: 'u2',
+    action: 'delete_user_data',
+    ok: true,
+    summary: 'deleted 2',
+  });
+  assert.equal(events.completions.length, 1);
+
+  emitPlannerSignal(bus, SignalType.COMMIT, {
+    taskId: 'commit-group-reset',
+    goal: 'Group reset checks',
+    steps: [
+      {
+        id: 'cg1',
+        action: 'page.fill_at',
+        args: {},
+        mutex: 'dom',
+        requiresConfirmation: true,
+        confirmationGroup: 'form_a',
+        confirmationSummary: 'A1',
+      },
+      {
+        id: 'cg2',
+        action: 'page.click_at',
+        args: {},
+        mutex: 'dom',
+        requiresConfirmation: true,
+        confirmationSummary: 'Ungrouped tail',
+      },
+    ],
+  });
+  emitPlannerSignal(bus, SignalType.CONFIRM, {
+    taskId: 'commit-group-reset',
+    confirmationId: events.confirmations[2].confirmationId,
+  });
+  assert.deepEqual(planner.body?.approvedConfirmationGroups, ['form_a']);
+
+  emitPlannerSignal(bus, SignalType.ENQUEUE, {
+    taskId: 'new-stream-resets-groups',
+    goal: 'Fresh stream clears groups',
+    step: {
+      id: 'ns1',
+      action: 'page.fill_at',
+      args: {},
+      requiresConfirmation: true,
+      confirmationGroup: 'form_a',
+      confirmationSummary: 'Must confirm again on new task',
+    },
+  });
+  assert.deepEqual(planner.body?.approvedConfirmationGroups, []);
+  emitPlannerSignal(bus, SignalType.SEAL, { taskId: 'new-stream-resets-groups' });
+  assert.equal(events.confirmations.length, 4);
+
+  emitPlannerSignal(bus, SignalType.CANCEL, { taskId: 'new-stream-resets-groups' });
+  assert.deepEqual(planner.body?.approvedConfirmationGroups, []);
+
+  emitPlannerSignal(bus, SignalType.COMMIT, {
+    taskId: 'empty-reset-check',
+    goal: 'Empty',
+    steps: [],
+  });
+  assert.equal(events.completions.length, 2);
+  assert.equal(events.completions[1]?.status, 'empty');
+  assert.deepEqual(planner.body?.approvedConfirmationGroups, []);
 
   planner.denervate();
 });

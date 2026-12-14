@@ -137,6 +137,20 @@ export const inferredResultSchema = z.object({
   inferenceSource: z.nativeEnum(FirebaseAiInferenceSource).optional(),
   model: z.string(),
   mode: z.nativeEnum(FirebaseAiInferenceMode),
+  durationMs: z.number().nonnegative().optional(),
+  vision: z.boolean().optional(),
+  usageMetadata: z.record(z.string(), z.unknown()).optional(),
+  requestId: z.string().optional(),
+  timestamp: z.number(),
+});
+
+export const firebaseAiUsageResultSchema = z.object({
+  model: z.string(),
+  mode: z.nativeEnum(FirebaseAiInferenceMode),
+  operation: z.enum(['infer', 'stream']),
+  inferenceSource: z.nativeEnum(FirebaseAiInferenceSource).optional(),
+  durationMs: z.number().nonnegative(),
+  vision: z.boolean().optional(),
   usageMetadata: z.record(z.string(), z.unknown()).optional(),
   requestId: z.string().optional(),
   timestamp: z.number(),
@@ -184,6 +198,7 @@ export const firebaseAiBodySchema = z.object({
   pendingReady: readyResultSchema.nullable(),
   pendingInferred: inferredResultSchema.nullable(),
   pendingStreamed: streamedMetadataSchema.nullable(),
+  pendingUsage: firebaseAiUsageResultSchema.nullable().default(null),
   pendingAborted: abortedResultSchema.nullable(),
   pendingError: errorResultSchema.nullable(),
 });

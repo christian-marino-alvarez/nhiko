@@ -1272,3 +1272,273 @@ test('OffscreenLlmUca semantic pending* slots fire repeatably in the same millis
 
   llm.denervate();
 });
+
+test('OffscreenLlmUca routes LlmIntent.TOOLING to fastModel (gemini-3.5-flash-lite) with thinkingLevel LOW while LlmIntent.REASONING uses defaultModel', () => {
+  const globalRecord = globalThis as Record<string, unknown>;
+  const previousBuildConfig = globalRecord.__NHIKO_FIREBASE_BUILD_CONFIG__;
+  globalRecord.__NHIKO_FIREBASE_BUILD_CONFIG__ = {
+    firebaseConfig: {
+      apiKey: 'test-key',
+      projectId: 'test-project',
+      appId: 'test-app',
+    },
+    backend: 'google-ai',
+    appName: 'test-model-routing',
+    defaultModel: 'gemini-3.5-flash',
+    fastModel: 'gemini-3.5-flash-lite',
+  };
+
+  const llm = new OffscreenLlmUca('model-routing-llm');
+  try {
+    llm.innervate();
+
+    const streamPayloads: Array<{
+      requestId?: string;
+      model?: string;
+      thinkingLevel?: string;
+      temperature?: number;
+      topK?: number;
+      maxOutputTokens?: number;
+    }> = [];
+    const inferPayloads: Array<{
+      requestId?: string;
+      model?: string;
+      thinkingLevel?: string;
+      temperature?: number;
+      topK?: number;
+      maxOutputTokens?: number;
+    }> = [];
+
+    listenSignal<(typeof streamPayloads)[number]>(llm, FirebaseAiSignalType.STREAM, (val) =>
+      streamPayloads.push(val),
+    );
+    listenSignal<(typeof inferPayloads)[number]>(llm, FirebaseAiSignalType.INFER, (val) =>
+      inferPayloads.push(val),
+    );
+
+    emitSignal(llm, LlmSignalType.CONFIGURE, {
+      policy: LlmRoutingPolicy.REMOTE_ONLY,
+      language: 'es',
+    });
+    emitSignal(
+      llm,
+      FirebaseAiSignalType.READY,
+      {
+        configured: true,
+        backend: 'google-ai',
+        appName: 'test-model-routing',
+        uid: 'uid-routing',
+        appCheckMode: 'none',
+        defaultModel: 'gemini-3.5-flash',
+        defaultMode: 'prefer_in_cloud',
+        timestamp: Date.now(),
+      },
+      'model-routing-llm:offscreen-firebase-ai',
+    );
+
+    emitSignal(llm, LlmSignalType.STREAM, {
+      prompt: 'Plan action sequence',
+      intent: LlmIntent.TOOLING,
+      useFreshClone: true,
+    });
+    assert.equal(streamPayloads.length, 1);
+    assert.equal(streamPayloads[0].model, 'gemini-3.5-flash-lite');
+    assert.equal(streamPayloads[0].thinkingLevel, 'LOW');
+    assert.equal(streamPayloads[0].temperature, 0);
+    assert.equal(streamPayloads[0].topK, 1);
+    assert.equal(streamPayloads[0].maxOutputTokens, 1024);
+
+    emitSignal(llm, LlmSignalType.STREAM, {
+      prompt: 'Reason deeply over complex state',
+      intent: LlmIntent.REASONING,
+      useFreshClone: true,
+    });
+    assert.equal(streamPayloads.length, 2);
+    assert.equal(streamPayloads[1].model, undefined);
+    assert.equal(streamPayloads[1].thinkingLevel, 'LOW');
+
+    emitSignal(llm, LlmSignalType.INFER, {
+      prompt: 'Tooling infer',
+      intent: LlmIntent.TOOLING,
+      useFreshClone: true,
+    });
+    assert.equal(inferPayloads.length, 1);
+    assert.equal(inferPayloads[0].model, 'gemini-3.5-flash-lite');
+    assert.equal(inferPayloads[0].thinkingLevel, 'LOW');
+
+    emitSignal(llm, LlmSignalType.INFER, {
+      prompt: 'Reasoning infer',
+      intent: LlmIntent.REASONING,
+      useFreshClone: true,
+    });
+    assert.equal(inferPayloads.length, 2);
+    assert.equal(inferPayloads[1].model, undefined);
+    assert.equal(inferPayloads[1].thinkingLevel, 'LOW');
+  } finally {
+    llm.denervate();
+    if (previousBuildConfig === undefined) {
+      delete globalRecord.__NHIKO_FIREBASE_BUILD_CONFIG__;
+    } else {
+      globalRecord.__NHIKO_FIREBASE_BUILD_CONFIG__ = previousBuildConfig;
+    }
+  }
+});
+
+test('OffscreenLlmUca commits historyContent into cloudHistory instead of bloated prompt across direct llm.stream and ReadableStream final chunk', async () => {
+  const bus = new EventTarget();
+  const firebasePrompts: Array<{ requestId?: string; prompt?: string }> = [];
+  bus.addEventListener(FirebaseAiSignalType.CONFIGURE, (event) => {
+    event.stopImmediatePropagation();
+  });
+  bus.addEventListener(FirebaseAiSignalType.STREAM, (event) => {
+    const detail = (event as CustomEvent<{ value?: { requestId?: string; prompt?: string } }>).detail;
+    if (detail?.value) {
+      firebasePrompts.push(detail.value);
+    }
+    event.stopImmediatePropagation();
+  });
+
+  const llm = new OffscreenLlmUca('history-content-llm');
+  llm.innervate(bus);
+
+  const streamedReaders: Array<Promise<void>> = [];
+  listenSignal<{ stream?: ReadableStream<unknown> }>(llm, LlmSignalType.STREAMED, (val) => {
+    if (val?.stream) {
+      const reader = val.stream.getReader();
+      streamedReaders.push(
+        (async () => {
+          while (true) {
+            const { done } = await reader.read();
+            if (done) {
+              break;
+            }
+          }
+        })(),
+      );
+    }
+  });
+
+  emitSignal(llm, LlmSignalType.CONFIGURE, {
+    policy: LlmRoutingPolicy.REMOTE_ONLY,
+    language: 'es',
+  });
+  emitSignal(
+    llm,
+    FirebaseAiSignalType.READY,
+    {
+      configured: true,
+      backend: 'google-ai',
+      appName: 'test-history-content',
+      uid: 'uid-history',
+      appCheckMode: 'none',
+      defaultModel: 'gemini-3.5-flash',
+      defaultMode: 'prefer_in_cloud',
+      timestamp: Date.now(),
+    },
+    'history-content-llm:offscreen-firebase-ai',
+  );
+
+  // 1) Direct llm.stream with prompt + historyContent
+  const directBloatedPrompt = '[STATE_CONTEXT]\nLong volatile snapshot\n[USER_TURN]\nHola';
+  const directCompactHistory = 'Hola';
+  emitSignal(llm, LlmSignalType.STREAM, {
+    prompt: directBloatedPrompt,
+    historyContent: directCompactHistory,
+    intent: LlmIntent.CONVERSATIONAL,
+  });
+  assert.equal(firebasePrompts.length, 1);
+  assert.equal(firebasePrompts[0].prompt, directBloatedPrompt);
+
+  const sseStream1 = new ReadableStream<string>({
+    start(controller) {
+      controller.enqueue('{"speech":"¡Hola! ¿En qué te ayudo?"}');
+      controller.close();
+    },
+  });
+  emitSignal(
+    llm,
+    FirebaseAiSignalType.STREAMED,
+    {
+      requestId: 'fb_stream_1',
+      stream: sseStream1,
+      model: 'gemini-3.5-flash-lite',
+      mode: 'prefer_in_cloud',
+      timestamp: Date.now(),
+    },
+    'history-content-llm:offscreen-firebase-ai',
+  );
+
+  await Promise.all(streamedReaders);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
+  const historyAfterDirect = (
+    llm.disposition.aim.body as { cloudHistory?: Array<{ role: string; content: string }> }
+  ).cloudHistory;
+  assert.equal(historyAfterDirect?.length, 2);
+  assert.equal(historyAfterDirect?.[0].role, 'user');
+  assert.equal(historyAfterDirect?.[0].content, directCompactHistory);
+  assert.equal(historyAfterDirect?.[1].role, 'assistant');
+
+  // 2) ReadableStream final chunk carrying prompt + historyContent
+  const chunkBloatedPrompt = '[STATE_CONTEXT]\nAnother snapshot\n[USER_TURN]\nBusca pisos en Madrid';
+  const chunkCompactHistory = 'Busca pisos en Madrid';
+  const inputStream = new ReadableStream<{
+    isFinal: boolean;
+    delta: string;
+    accumulated: string;
+    prompt?: string;
+    historyContent?: string;
+  }>({
+    start(controller) {
+      controller.enqueue({
+        isFinal: true,
+        delta: '',
+        accumulated: chunkCompactHistory,
+        prompt: chunkBloatedPrompt,
+        historyContent: chunkCompactHistory,
+      });
+      controller.close();
+    },
+  });
+
+  emitSignal(llm, LlmSignalType.STREAM, {
+    stream: inputStream,
+    intent: LlmIntent.CONVERSATIONAL,
+  });
+
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(firebasePrompts.length, 2);
+  assert.equal(firebasePrompts[1].prompt, chunkBloatedPrompt);
+
+  const sseStream2 = new ReadableStream<string>({
+    start(controller) {
+      controller.enqueue('{"speech":"Buscando pisos en Madrid."}');
+      controller.close();
+    },
+  });
+  emitSignal(
+    llm,
+    FirebaseAiSignalType.STREAMED,
+    {
+      requestId: 'fb_stream_2',
+      stream: sseStream2,
+      model: 'gemini-3.5-flash-lite',
+      mode: 'prefer_in_cloud',
+      timestamp: Date.now(),
+    },
+    'history-content-llm:offscreen-firebase-ai',
+  );
+
+  await Promise.all(streamedReaders);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
+  const historyAfterChunk = (
+    llm.disposition.aim.body as { cloudHistory?: Array<{ role: string; content: string }> }
+  ).cloudHistory;
+  assert.equal(historyAfterChunk?.length, 4);
+  assert.equal(historyAfterChunk?.[2].role, 'user');
+  assert.equal(historyAfterChunk?.[2].content, chunkCompactHistory);
+  assert.equal(historyAfterChunk?.[3].role, 'assistant');
+
+  llm.denervate();
+});

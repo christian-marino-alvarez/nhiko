@@ -67,6 +67,11 @@ test('ExploreUca schema and handleUpdate forward full pendingConfirmation fields
     confirmationId: 'conf_1',
     title: 'Eliminar piso guardado',
     summary: 'Se eliminará el piso de Chamberí.',
+    summaries: ['Eliminar piso de Chamberí'],
+    category: 'filters' as const,
+    origin: 'https://www.idealista.com',
+    rememberable: true,
+    rememberVoiceCommand: 'Confirmo eliminar y recordar en este sitio',
     voiceCommand: 'Confirmo eliminar piso',
     expiresAt: 1_900_000_000_000,
   };
@@ -86,8 +91,12 @@ test('ExploreUca schema and handleUpdate forward full pendingConfirmation fields
   const bus = new EventTarget();
   const explore = new ExploreUca();
   const pipUpdates: Array<Record<string, unknown>> = [];
+  const exploreEvents: Array<Record<string, unknown>> = [];
   listenBusSignal<Record<string, unknown>>(bus, DocumentPipSignalType.UPDATE, (val) => {
     pipUpdates.push(val);
+  });
+  listenBusSignal<Record<string, unknown>>(bus, ExploreSignalType.EVENT, (val) => {
+    exploreEvents.push(val);
   });
 
   explore.innervate(bus);
@@ -102,6 +111,22 @@ test('ExploreUca schema and handleUpdate forward full pendingConfirmation fields
   });
   assert.equal(pipUpdates.length, 1);
   assert.deepEqual(pipUpdates[0]?.pendingConfirmation, activeConfirmation);
+
+  emitBusSignal(
+    bus,
+    DocumentPipSignalType.EVENT,
+    {
+      type: 'confirm-action',
+      taskId: 'task_1',
+      confirmationId: 'conf_1',
+      approved: true,
+      rememberForSite: true,
+      timestamp: 123,
+    },
+    'explore:document-pip',
+  );
+  assert.equal(exploreEvents.length, 1);
+  assert.equal(exploreEvents[0]?.rememberForSite, true);
 
   emitBusSignal(bus, ExploreSignalType.UPDATE, {
     pendingConfirmation: null,
@@ -119,6 +144,7 @@ test('PageAppUca forwards brain.confirmation-required with title/voiceCommand/ex
       taskId: 'task_2',
       confirmationId: 'conf_2',
       approved: true,
+      rememberForSite: true,
       source: 'pip',
       timestamp: 100,
     },
@@ -176,6 +202,11 @@ test('PageAppUca forwards brain.confirmation-required with title/voiceCommand/ex
         confirmationId: 'conf_2',
         title: 'Enviar formulario',
         summary: '',
+        summaries: ['Aplicar filtros de precio'],
+        category: 'filters',
+        origin: 'https://www.idealista.com',
+        rememberable: true,
+        rememberVoiceCommand: 'Confirmo y recordar en este sitio',
         voiceCommand: 'Confirmo enviar formulario',
         expiresAt,
       },
@@ -187,6 +218,11 @@ test('PageAppUca forwards brain.confirmation-required with title/voiceCommand/ex
       confirmationId: 'conf_2',
       title: 'Enviar formulario',
       summary: '',
+      summaries: ['Aplicar filtros de precio'],
+      category: 'filters',
+      origin: 'https://www.idealista.com',
+      rememberable: true,
+      rememberVoiceCommand: 'Confirmo y recordar en este sitio',
       voiceCommand: 'Confirmo enviar formulario',
       expiresAt,
     },
@@ -206,22 +242,24 @@ test('PageAppUca forwards brain.confirmation-required with title/voiceCommand/ex
   });
   assert.deepEqual(state.pendingExploreUpdate, { pendingConfirmation: null });
 
-  // Explore confirm-action sets source: 'pip' + clears pendingConfirmation: null
+  // Explore confirm-action sets source: 'pip' + rememberForSite + clears pendingConfirmation: null
   (app as unknown as { handleExploreEvent: (sig: { value: unknown }) => void }).handleExploreEvent({
     value: {
       type: 'confirm-action',
       taskId: 'task_2',
       confirmationId: 'conf_2',
       approved: true,
+      rememberForSite: true,
     },
   });
   assert.equal(state.pendingConfirmationResponse?.taskId, 'task_2');
   assert.equal(state.pendingConfirmationResponse?.confirmationId, 'conf_2');
   assert.equal(state.pendingConfirmationResponse?.approved, true);
+  assert.equal(state.pendingConfirmationResponse?.rememberForSite, true);
   assert.equal(state.pendingConfirmationResponse?.source, 'pip');
   assert.deepEqual(state.pendingExploreUpdate, { pendingConfirmation: null });
 
-  // Verify decorator publishes exact brain.confirmation-response envelope with source: 'pip'
+  // Verify decorator publishes exact brain.confirmation-response envelope with source: 'pip' and rememberForSite
   (
     app as unknown as {
       onPendingConfirmationResponse: (p: NonNullable<PageBody['pendingConfirmationResponse']>) => void;
@@ -231,9 +269,16 @@ test('PageAppUca forwards brain.confirmation-required with title/voiceCommand/ex
   assert.equal(pulsed[0]?.signal, CommunicationSignalType.SET);
   const commPayload = pulsed[0]?.value as {
     event: string;
-    value: { taskId: string; confirmationId: string; approved: boolean; source: string };
+    value: {
+      taskId: string;
+      confirmationId: string;
+      approved: boolean;
+      rememberForSite?: boolean;
+      source: string;
+    };
   };
   assert.equal(commPayload.event, 'brain.confirmation-response');
   assert.equal(commPayload.value.source, 'pip');
   assert.equal(commPayload.value.approved, true);
+  assert.equal(commPayload.value.rememberForSite, true);
 });

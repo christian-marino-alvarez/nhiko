@@ -11,6 +11,13 @@ import {
   memoryUpsertPayloadSchema,
   scoredMemoryHitSchema,
 } from '@nhiko/capability-embedding-search/schema';
+import {
+  streamPipelineConfigurePayloadSchema,
+  streamPipelineEnqueuePayloadSchema,
+  streamPipelineFailPayloadSchema,
+  streamPipelineTransformedPayloadSchema,
+  streamPipelineWrittenPayloadSchema,
+} from '@nhiko/capability-stream-pipeline/schema';
 import { llmCreateSessionPayloadSchema, llmInferPayloadSchema } from '@nhiko/uca-llm/schema';
 import { HIPPOCAMPUS_RECALL_MAX_TOKENS } from './constants.mjs';
 
@@ -102,24 +109,33 @@ export const hippocampusErrorSchema = z.object({
   timestamp: z.number(),
 });
 
-export const pendingEmbedRequestSchema = z.object({
+export const hippocampusPipelineOpKindSchema = z.enum(['remember', 'consolidate', 'recall']);
+export const hippocampusRecallPurposeSchema = z.enum(['hydrate', 'turn', 'personality']);
+
+export const hippocampusQueuedOpSchema = z.object({
+  kind: hippocampusPipelineOpKindSchema,
   requestId: z.string(),
-  kind: z.enum(['upsert', 'recall', 'consolidate']),
+  purpose: hippocampusRecallPurposeSchema.optional(),
   remember: hippocampusRememberPayloadSchema.optional(),
+  consolidate: hippocampusConsolidatePayloadSchema.optional(),
   recall: hippocampusRecallPayloadSchema.optional(),
-  itemIndex: z.number().int().nonnegative().optional(),
+  skipEmbed: z.boolean().optional(),
 });
 
-export const pendingConsolidationBatchSchema = z.object({
-  requestId: z.string().optional(),
-  sessionId: z.string().optional(),
-  items: z.array(memoryFeedbackItemSchema),
-  remainingIndices: z.array(z.number().int().nonnegative()),
-});
-
-export const pendingRecallMetadataSchema = z.object({
+export const hippocampusActivePipelineOpSchema = z.object({
+  pipelineId: z.string(),
+  kind: hippocampusPipelineOpKindSchema,
   requestId: z.string(),
-  purpose: z.enum(['hydrate', 'turn', 'personality']),
+  purpose: hippocampusRecallPurposeSchema.optional(),
+  remember: hippocampusRememberPayloadSchema.optional(),
+  consolidate: hippocampusConsolidatePayloadSchema.optional(),
+  recall: hippocampusRecallPayloadSchema.optional(),
+  remainingIndices: z.array(z.number().int().nonnegative()).optional(),
+  activeEmbedRequestId: z.string().optional(),
+  tier1Impacted: z.boolean().optional(),
+  skipEmbed: z.boolean().optional(),
+  rememberVector: z.array(z.number()).nullable().optional(),
+  rememberStrategy: embeddingsStrategySchema.optional(),
   queryVector: z.array(z.number()).nullable().optional(),
   strategy: embeddingsStrategySchema.optional(),
 });
@@ -138,18 +154,20 @@ export const hippocampusBodySchema = z.object({
   embeddingsBackend: z.string(),
   llmAvailable: z.boolean(),
   isSynthesizing: z.boolean(),
-  pendingTier1Refresh: z.boolean(),
   lastTier1Fingerprint: z.string(),
+  activePipelineOp: hippocampusActivePipelineOpSchema.nullable(),
   pendingPreparePayload: z.object({ timestamp: z.number() }).nullable(),
-  pendingEmbedRequests: z.array(pendingEmbedRequestSchema),
-  pendingRecallRequests: z.array(pendingRecallMetadataSchema),
+  pendingPipelineConfigurePayload: streamPipelineConfigurePayloadSchema.nullable(),
+  pendingPipelineEnqueuePayload: streamPipelineEnqueuePayloadSchema.nullable(),
+  pendingPipelineTransformedPayload: streamPipelineTransformedPayloadSchema.nullable(),
+  pendingPipelineWrittenPayload: streamPipelineWrittenPayloadSchema.nullable(),
+  pendingPipelineFailPayload: streamPipelineFailPayloadSchema.nullable(),
   pendingUpsertPayload: memoryUpsertPayloadSchema.nullable(),
   pendingFeedbackPayload: memoryFeedbackPayloadSchema.nullable(),
   pendingRecallDispatchPayload: memoryRecallPayloadSchema.nullable(),
   pendingEmbedPayload: embeddingsEmbedPayloadSchema.nullable(),
   pendingLlmCreateSessionPayload: llmCreateSessionPayloadSchema.nullable(),
   pendingSynthInferPayload: llmInferPayloadSchema.nullable(),
-  pendingConsolidationQueue: z.array(pendingConsolidationBatchSchema),
   lastTier1Hits: z.array(scoredMemoryHitSchema),
   lastReady: hippocampusReadyResultSchema.nullable(),
   lastRecalled: hippocampusRecalledResultSchema.nullable(),

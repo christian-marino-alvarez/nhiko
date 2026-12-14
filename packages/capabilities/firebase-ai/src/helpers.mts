@@ -29,6 +29,7 @@ import {
   DEFAULT_FIREBASE_STREAM_CHUNK_TIMEOUT_MS,
   DEFAULT_FIREBASE_STREAM_START_TIMEOUT_MS,
   FIREBASE_AI_CALLER_ABORT_REASON,
+  FIREBASE_RESPONSE_SCHEMA_STRIPPED_KEYS,
   FirebaseAiAppCheckMode,
   FirebaseAiBackendKind,
   FirebaseAiFunctionCallingMode,
@@ -52,6 +53,83 @@ const SCHEMA_TYPE_MAP: Record<string, SchemaType> = {
   array: SchemaType.ARRAY,
   object: SchemaType.OBJECT,
 };
+
+const STRIPPED_RESPONSE_SCHEMA_KEY_SET: ReadonlySet<string> = new Set(
+  FIREBASE_RESPONSE_SCHEMA_STRIPPED_KEYS,
+);
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  const isObject = typeof value === 'object' && value !== null && !Array.isArray(value);
+  return isObject;
+}
+
+function sanitizeSchemaArrayItem(item: unknown): unknown {
+  let result = item;
+
+  if (isPlainRecord(item)) {
+    result = sanitizeResponseJsonSchemaForLlm(item);
+  } else if (Array.isArray(item)) {
+    result = sanitizeSchemaArray(item);
+  }
+
+  return result;
+}
+
+function sanitizeSchemaArray(items: readonly unknown[]): unknown[] {
+  const sanitizedItems = items.map((item) => sanitizeSchemaArrayItem(item));
+  return sanitizedItems;
+}
+
+function sanitizeSchemaPropertiesMap(
+  rawProperties: Record<string, unknown>,
+): Record<string, unknown> {
+  const sanitizedProps: Record<string, unknown> = {};
+  const entries = Object.entries(rawProperties);
+
+  for (const [propName, propSchema] of entries) {
+    const cleanedProp = sanitizeSchemaArrayItem(propSchema);
+    sanitizedProps[propName] = cleanedProp;
+  }
+
+  return sanitizedProps;
+}
+
+function sanitizeSchemaValue(key: string, value: unknown): unknown {
+  let sanitized: unknown = value;
+
+  if (key === 'properties' && isPlainRecord(value)) {
+    sanitized = sanitizeSchemaPropertiesMap(value);
+  } else if (Array.isArray(value)) {
+    sanitized = sanitizeSchemaArray(value);
+  }
+
+  if (sanitized === value && isPlainRecord(value)) {
+    sanitized = sanitizeResponseJsonSchemaForLlm(value);
+  }
+
+  return sanitized;
+}
+
+/**
+ * Recursively clones a JSON Schema for LLM structured outputs, stripping cardinality and range
+ * keywords that cause Vertex AI / Gemini serving FSM explosion (`too many states for serving`)
+ * while preserving structural fields (`type`, `properties`, `items`, `required`, `enum`, `anyOf`, etc.).
+ */
+export function sanitizeResponseJsonSchemaForLlm(
+  rawSchema: Record<string, unknown>,
+): Record<string, unknown> {
+  const sanitized: Record<string, unknown> = {};
+  const keptEntries = Object.entries(rawSchema).filter(
+    ([key]) => !STRIPPED_RESPONSE_SCHEMA_KEY_SET.has(key),
+  );
+
+  for (const [key, value] of keptEntries) {
+    const sanitizedValue = sanitizeSchemaValue(key, value);
+    sanitized[key] = sanitizedValue;
+  }
+
+  return sanitized;
+}
 
 /**
  * Normalizes a browser locale or language tag to a supported Firebase/Chrome AI primary code.
@@ -383,9 +461,13 @@ export function buildGenerativeModelParams(options: {
       thinkingLevel: resolvedThinkingLevel,
     };
   }
-  if (!hasTools && payload.responseJsonSchema) {
+  const sanitizedResponseSchema =
+    !hasTools && payload.responseJsonSchema
+      ? sanitizeResponseJsonSchemaForLlm(payload.responseJsonSchema)
+      : undefined;
+  if (sanitizedResponseSchema) {
     generationConfig.responseMimeType = 'application/json';
-    generationConfig.responseJsonSchema = payload.responseJsonSchema;
+    generationConfig.responseJsonSchema = sanitizedResponseSchema;
   }
 
   const declarations = hasTools && payload.tools ? toGeminiFunctionDeclarations(payload.tools) : [];
@@ -429,8 +511,8 @@ export function buildGenerativeModelParams(options: {
 
   const onDeviceParams: OnDeviceParams = {
     createOptions,
-    ...(!hasTools && payload.responseJsonSchema
-      ? { promptOptions: { responseConstraint: payload.responseJsonSchema } }
+    ...(sanitizedResponseSchema
+      ? { promptOptions: { responseConstraint: sanitizedResponseSchema } }
       : {}),
   };
 
@@ -627,6 +709,8 @@ export function createFirebaseTextReadableStream(
 ): ReadableStream<string> {
   const chunkTimeoutMs = options?.chunkTimeoutMs ?? DEFAULT_FIREBASE_STREAM_CHUNK_TIMEOUT_MS;
   let accumulated = '';
+  let lastUsageMetadata: Record<string, unknown> | undefined;
+  let lastInferenceSource: string | undefined;
   void responsePromise.catch(() => undefined);
   let closed = false;
   let timedOut = false;
@@ -657,6 +741,12 @@ export function createFirebaseTextReadableStream(
     chunk: import('firebase/ai').EnhancedGenerateContentResponse,
     controller: ReadableStreamDefaultController<string>,
   ): void => {
+    if (chunk.usageMetadata) {
+      lastUsageMetadata = chunk.usageMetadata as unknown as Record<string, unknown>;
+    }
+    if (chunk.inferenceSource) {
+      lastInferenceSource = chunk.inferenceSource;
+    }
     const chunkText = chunk.text();
     if (chunkText.length > 0) {
       const delta = extractIncrementalText(chunkText, accumulated);
@@ -697,10 +787,13 @@ export function createFirebaseTextReadableStream(
             }
             closed = true;
             controller.close();
+            const finalUsage = finalResponse.usageMetadata as unknown as
+              | Record<string, unknown>
+              | undefined;
             onComplete?.({
               text: finalText,
-              inferenceSource: finalResponse.inferenceSource,
-              usageMetadata: finalResponse.usageMetadata as unknown as Record<string, unknown> | undefined,
+              inferenceSource: finalResponse.inferenceSource ?? lastInferenceSource,
+              usageMetadata: finalUsage ?? lastUsageMetadata,
             });
           } else if (!closed) {
             closed = true;

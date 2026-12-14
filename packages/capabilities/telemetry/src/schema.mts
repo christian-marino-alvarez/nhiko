@@ -27,7 +27,22 @@ export const bodySchema = z.object({
   filter: z.array(z.string()).readonly().optional(),
 });
 
+export const telemetryLogEntrySchema = z.object({
+  ts: z.number(),
+  seq: z.number(),
+  scope: z.string(),
+  line: z.string(),
+});
+
+export const telemetryLogBucketSchema = z.object({
+  scope: z.string(),
+  entries: z.array(telemetryLogEntrySchema),
+  updatedAt: z.number(),
+});
+
 export type SignalPayload = z.infer<typeof signalSchema>;
 export type TelemetryEvent = z.infer<typeof telemetryEventSchema>;
 export type Body = z.infer<typeof bodySchema>;
+export type TelemetryLogEntry = z.infer<typeof telemetryLogEntrySchema>;
+export type TelemetryLogBucket = z.infer<typeof telemetryLogBucketSchema>;
 

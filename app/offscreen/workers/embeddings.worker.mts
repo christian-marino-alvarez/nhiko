@@ -46,20 +46,33 @@ type WorkerInputMessage =
   | { type: 'search'; payload: EmbeddingsSearchPayload }
   | { type: 'clear' };
 
+export interface OnnxWasmEnv {
+  numThreads?: number;
+  proxy?: boolean;
+  wasmPaths?: string | { mjs?: string; wasm?: string };
+  wasmBinary?: Uint8Array;
+}
+
+export interface BackendLoadResult {
+  loaded: boolean;
+  error?: string;
+}
+
+export const LEXICAL_RETRY_COOLDOWN_MS = 30_000;
+const FALLBACK_REASON_MAX_LENGTH = 240;
+const HUGGINGFACE_REMOTE_HOST = 'https://huggingface.co/';
+
 let activeBackend: EmbeddingsBackend = 'lexical';
 let activeModelId: string = EMBEDDINGS_LEXICAL_MODEL;
 let activeDim = 0;
 let extractor: FeatureExtractorFn | null = null;
 let initPromise: Promise<void> | null = null;
+let lastFailureAt = 0;
+let lastFallbackReason: string | undefined;
 
 const MODELS_CACHE_NAME = 'nhiko-models-v1';
 
-async function fetchCachedBinary(url: string): Promise<ArrayBuffer> {
-  const cache = typeof caches !== 'undefined' ? await caches.open(MODELS_CACHE_NAME) : null;
-  const cached = cache ? await cache.match(url) : undefined;
-  if (cached && cached.ok) {
-    return await cached.arrayBuffer();
-  }
+async function fetchUncachedBinary(url: string, cache: Cache | null): Promise<ArrayBuffer> {
   const resp = await fetch(url);
   if (!resp.ok) {
     throw new Error(`Model runtime fetch failed (${resp.status}): ${url}`);
@@ -70,27 +83,43 @@ async function fetchCachedBinary(url: string): Promise<ArrayBuffer> {
   return await resp.arrayBuffer();
 }
 
+async function fetchCachedBinary(url: string): Promise<ArrayBuffer> {
+  const cache = typeof caches !== 'undefined' ? await caches.open(MODELS_CACHE_NAME) : null;
+  const cached = cache ? await cache.match(url) : undefined;
+  let buffer: ArrayBuffer;
+  if (cached && cached.ok) {
+    buffer = await cached.arrayBuffer();
+  } else {
+    buffer = await fetchUncachedBinary(url, cache);
+  }
+  return buffer;
+}
+
+async function tryFetchWasmBuffer(url: string, useCache: boolean): Promise<ArrayBuffer | null> {
+  let buffer: ArrayBuffer | null = null;
+  try {
+    if (useCache) {
+      buffer = await fetchCachedBinary(url);
+    } else {
+      const resp = await fetch(url);
+      buffer = resp.ok ? await resp.arrayBuffer() : null;
+    }
+  } catch {
+    buffer = null;
+  }
+  return buffer;
+}
+
 async function resolveJsepWasmBinary(customHost: string, localWasmUrl: string): Promise<Uint8Array | null> {
   const remoteWasmUrl = customHost
     ? `${customHost}/runtime/ort-transformers/ort-wasm-simd-threaded.jsep.wasm`
     : '';
   let buffer: ArrayBuffer | null = null;
   if (remoteWasmUrl) {
-    try {
-      buffer = await fetchCachedBinary(remoteWasmUrl);
-    } catch {
-      buffer = null;
-    }
+    buffer = await tryFetchWasmBuffer(remoteWasmUrl, true);
   }
   if (!buffer && localWasmUrl) {
-    try {
-      const resp = await fetch(localWasmUrl);
-      if (resp.ok) {
-        buffer = await resp.arrayBuffer();
-      }
-    } catch {
-      buffer = null;
-    }
+    buffer = await tryFetchWasmBuffer(localWasmUrl, false);
   }
   return buffer ? new Uint8Array(buffer) : null;
 }
@@ -107,48 +136,47 @@ function resolveExtensionAssetUrl(relativePath: string): string {
   return resolved;
 }
 
-async function configureOnnxWasmEnv(
-  wasmEnv: {
-    numThreads?: number;
-    wasmPaths?: string | { mjs?: string; wasm?: string };
-    wasmBinary?: Uint8Array;
-  },
+export async function configureOnnxWasmEnv(
+  wasmEnv: OnnxWasmEnv,
   customHost: string,
 ): Promise<void> {
   wasmEnv.numThreads = 1;
+  wasmEnv.proxy = false;
   const localMjsUrl = resolveExtensionAssetUrl('vendor/ort-transformers/ort-wasm-simd-threaded.jsep.mjs');
   const localWasmUrl = resolveExtensionAssetUrl('vendor/ort-transformers/ort-wasm-simd-threaded.jsep.wasm');
-  if (localMjsUrl) {
-    wasmEnv.wasmPaths = localWasmUrl
-      ? { mjs: localMjsUrl, wasm: localWasmUrl }
-      : { mjs: localMjsUrl };
+  const remoteWasmUrl = customHost
+    ? `${customHost}/runtime/ort-transformers/ort-wasm-simd-threaded.jsep.wasm`
+    : '';
+  const wasmUrl = remoteWasmUrl || localWasmUrl;
+  if (localMjsUrl || remoteWasmUrl || localWasmUrl) {
+    wasmEnv.wasmPaths = { mjs: localMjsUrl, wasm: wasmUrl };
   }
-  const wasmBinary = await resolveJsepWasmBinary(customHost, localWasmUrl);
+  const wasmBinary = wasmEnv.wasmBinary ?? (await resolveJsepWasmBinary(customHost, localWasmUrl));
   if (wasmBinary) {
     wasmEnv.wasmBinary = wasmBinary;
   }
 }
 
-async function configureTransformersEnv(): Promise<void> {
+function resolveCustomModelsHost(): string {
+  const globalHost = (globalThis as { __NHIKO_MODELS_BASE_URL__?: unknown }).__NHIKO_MODELS_BASE_URL__;
+  const definedHost = typeof __NHIKO_MODELS_BASE_URL__ === 'string' ? __NHIKO_MODELS_BASE_URL__ : '';
+  const rawHost = (definedHost || (typeof globalHost === 'string' ? globalHost : '')).trim();
+  return rawHost.replace(/\/+$/, '');
+}
+
+async function configureTransformersEnv(): Promise<string> {
   env.allowLocalModels = false;
   env.useBrowserCache = true;
   env.useWasmCache = false;
-  const rawHost =
-    typeof __NHIKO_MODELS_BASE_URL__ === 'string' ? __NHIKO_MODELS_BASE_URL__.trim() : '';
-  const customHost = rawHost.replace(/\/+$/, '');
+  const customHost = resolveCustomModelsHost();
   if (customHost) {
     env.remoteHost = `${customHost}/`;
   }
-  const wasmEnv = env.backends?.onnx?.wasm as
-    | {
-        numThreads?: number;
-        wasmPaths?: string | { mjs?: string; wasm?: string };
-        wasmBinary?: Uint8Array;
-      }
-    | undefined;
+  const wasmEnv = env.backends?.onnx?.wasm as OnnxWasmEnv | undefined;
   if (wasmEnv) {
     await configureOnnxWasmEnv(wasmEnv, customHost);
   }
+  return customHost;
 }
 
 async function hasWebGpuAdapter(): Promise<boolean> {
@@ -163,10 +191,23 @@ async function hasWebGpuAdapter(): Promise<boolean> {
   return available;
 }
 
-async function tryLoadWebGpuModel(): Promise<boolean> {
-  let loaded = false;
+function formatErrorMessage(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  return raw.replace(/\s+/g, ' ').trim().slice(0, 120);
+}
+
+function buildFallbackReason(errors: string[]): string {
+  const combined = errors.join(' | ').trim();
+  const reason = combined || 'Neural embeddings unavailable';
+  return reason.slice(0, FALLBACK_REASON_MAX_LENGTH);
+}
+
+async function tryLoadWebGpuModel(
+  pipelineLoader: typeof pipeline = pipeline,
+): Promise<BackendLoadResult> {
+  let result: BackendLoadResult = { loaded: false };
   try {
-    const fn = (await pipeline('feature-extraction', EMBEDDINGS_WEBGPU_MODEL, {
+    const fn = (await pipelineLoader('feature-extraction', EMBEDDINGS_WEBGPU_MODEL, {
       device: 'webgpu',
       dtype: 'q4',
     })) as unknown as FeatureExtractorFn;
@@ -174,17 +215,19 @@ async function tryLoadWebGpuModel(): Promise<boolean> {
     activeBackend = 'webgpu';
     activeModelId = EMBEDDINGS_WEBGPU_MODEL;
     activeDim = EMBEDDINGS_WEBGPU_DIM;
-    loaded = true;
-  } catch {
-    loaded = false;
+    result = { loaded: true };
+  } catch (err) {
+    result = { loaded: false, error: formatErrorMessage(err) };
   }
-  return loaded;
+  return result;
 }
 
-async function tryLoadWasmModel(): Promise<boolean> {
-  let loaded = false;
+async function tryLoadWasmModel(
+  pipelineLoader: typeof pipeline = pipeline,
+): Promise<BackendLoadResult> {
+  let result: BackendLoadResult = { loaded: false };
   try {
-    const fn = (await pipeline('feature-extraction', EMBEDDINGS_WASM_MODEL, {
+    const fn = (await pipelineLoader('feature-extraction', EMBEDDINGS_WASM_MODEL, {
       device: 'wasm',
       dtype: 'q8',
     })) as unknown as FeatureExtractorFn;
@@ -192,40 +235,102 @@ async function tryLoadWasmModel(): Promise<boolean> {
     activeBackend = 'wasm';
     activeModelId = EMBEDDINGS_WASM_MODEL;
     activeDim = EMBEDDINGS_WASM_DIM;
-    loaded = true;
-  } catch {
-    loaded = false;
+    result = { loaded: true };
+  } catch (err) {
+    result = { loaded: false, error: formatErrorMessage(err) };
   }
-  return loaded;
+  return result;
 }
 
-async function ensureModelInitialized(): Promise<void> {
-  if (!initPromise) {
-    initPromise = (async () => {
-      await configureTransformersEnv();
-      const canUseWebGpu = await hasWebGpuAdapter();
-      let loaded = canUseWebGpu ? await tryLoadWebGpuModel() : false;
-      if (!loaded) {
-        loaded = await tryLoadWasmModel();
-      }
-      if (!loaded) {
-        extractor = null;
-        activeBackend = 'lexical';
-        activeModelId = EMBEDDINGS_LEXICAL_MODEL;
-        activeDim = 0;
-      }
-      self.postMessage({
-        type: 'ready',
-        payload: {
-          backend: activeBackend,
-          modelId: activeModelId,
-          dim: activeDim,
-          timestamp: Date.now(),
-        },
-      });
-    })();
+async function attemptModelLoad(
+  label: string,
+  loader: () => Promise<BackendLoadResult>,
+  errors: string[],
+): Promise<boolean> {
+  const result = await loader();
+  if (!result.loaded && result.error) {
+    errors.push(`${label}: ${result.error}`);
   }
-  await initPromise;
+  return result.loaded;
+}
+
+function finalizeInitialization(loaded: boolean, errors: string[]): void {
+  if (loaded) {
+    lastFailureAt = 0;
+    lastFallbackReason = undefined;
+  } else {
+    extractor = null;
+    activeBackend = 'lexical';
+    activeModelId = EMBEDDINGS_LEXICAL_MODEL;
+    activeDim = 0;
+    lastFailureAt = Date.now();
+    initPromise = null;
+    lastFallbackReason = buildFallbackReason(errors);
+  }
+}
+
+function postReadyMessage(): void {
+  const payload: Record<string, unknown> = {
+    backend: activeBackend,
+    modelId: activeModelId,
+    dim: activeDim,
+    timestamp: Date.now(),
+  };
+  if (activeBackend === 'lexical' && lastFallbackReason) {
+    payload.fallbackReason = lastFallbackReason;
+  }
+  if (typeof self !== 'undefined' && typeof self.postMessage === 'function') {
+    self.postMessage({ type: 'ready', payload });
+  }
+}
+
+async function runModelInitialization(pipelineLoader: typeof pipeline): Promise<void> {
+  const customHost = await configureTransformersEnv();
+  const canUseWebGpu = await hasWebGpuAdapter();
+  const errors: string[] = [];
+  let loaded = false;
+
+  if (canUseWebGpu) {
+    loaded = await attemptModelLoad('webgpu', () => tryLoadWebGpuModel(pipelineLoader), errors);
+  }
+  if (!loaded) {
+    loaded = await attemptModelLoad('wasm', () => tryLoadWasmModel(pipelineLoader), errors);
+  }
+  if (!loaded && customHost) {
+    env.remoteHost = HUGGINGFACE_REMOTE_HOST;
+    loaded = await attemptModelLoad('hf-wasm', () => tryLoadWasmModel(pipelineLoader), errors);
+  }
+
+  finalizeInitialization(loaded, errors);
+  postReadyMessage();
+}
+
+export async function ensureModelInitialized(
+  allowRetry = false,
+  pipelineLoader: typeof pipeline = pipeline,
+): Promise<void> {
+  const now = Date.now();
+  const canRetryLexical =
+    allowRetry && lastFailureAt > 0 && now - lastFailureAt >= LEXICAL_RETRY_COOLDOWN_MS;
+  const isInitialAttempt = !initPromise && lastFailureAt === 0;
+  if (isInitialAttempt || canRetryLexical) {
+    initPromise = runModelInitialization(pipelineLoader);
+  }
+  if (initPromise) {
+    await initPromise;
+  } else if (allowRetry) {
+    postReadyMessage();
+  }
+}
+
+export function resetEmbeddingsWorkerForTests(): void {
+  activeBackend = 'lexical';
+  activeModelId = EMBEDDINGS_LEXICAL_MODEL;
+  activeDim = 0;
+  extractor = null;
+  initPromise = null;
+  lastFailureAt = 0;
+  lastFallbackReason = undefined;
 }
 
 function normalizeVector(raw: Float32Array | number[], targetDim: number): number[] {
@@ -466,46 +571,48 @@ async function handleSearchMessage(payload: EmbeddingsSearchPayload): Promise<vo
   });
 }
 
-self.onmessage = async (event: MessageEvent<WorkerInputMessage>) => {
-  const msg = event.data;
-  try {
-    switch (msg?.type) {
-      case 'prepare':
-        await ensureModelInitialized();
-        break;
-      case 'embed':
-        void ensureModelInitialized();
-        await handleEmbedMessage(msg.payload);
-        break;
-      case 'index':
-        void ensureModelInitialized();
-        await handleIndexMessage(msg.payload);
-        break;
-      case 'search':
-        void ensureModelInitialized();
-        await handleSearchMessage(msg.payload);
-        break;
-      case 'clear':
-        await clearRecords();
-        self.postMessage({ type: 'cleared', payload: { cleared: true, timestamp: Date.now() } });
-        break;
-      default:
-        break;
+if (typeof self !== 'undefined') {
+  self.onmessage = async (event: MessageEvent<WorkerInputMessage>) => {
+    const msg = event.data;
+    try {
+      switch (msg?.type) {
+        case 'prepare':
+          await ensureModelInitialized(true);
+          break;
+        case 'embed':
+          void ensureModelInitialized(false);
+          await handleEmbedMessage(msg.payload);
+          break;
+        case 'index':
+          void ensureModelInitialized(false);
+          await handleIndexMessage(msg.payload);
+          break;
+        case 'search':
+          void ensureModelInitialized(false);
+          await handleSearchMessage(msg.payload);
+          break;
+        case 'clear':
+          await clearRecords();
+          self.postMessage({ type: 'cleared', payload: { cleared: true, timestamp: Date.now() } });
+          break;
+        default:
+          break;
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const requestId =
+        msg?.type === 'search' || msg?.type === 'embed' || msg?.type === 'index'
+          ? msg.payload?.requestId
+          : undefined;
+      self.postMessage({
+        type: 'error',
+        payload: {
+          ...(requestId ? { requestId } : {}),
+          operation: msg?.type ?? 'worker',
+          message,
+          timestamp: Date.now(),
+        },
+      });
     }
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    const requestId =
-      msg?.type === 'search' || msg?.type === 'embed' || msg?.type === 'index'
-        ? msg.payload?.requestId
-        : undefined;
-    self.postMessage({
-      type: 'error',
-      payload: {
-        ...(requestId ? { requestId } : {}),
-        operation: msg?.type ?? 'worker',
-        message,
-        timestamp: Date.now(),
-      },
-    });
-  }
-};
+  };
+}

@@ -303,24 +303,27 @@ export function mapSignalToGa4Event(
       break;
     }
     case 'llm.fields': {
-      const hasBrainBool = typeof val.brain === 'boolean';
-      if (hasBrainBool) {
+      const hasPrefrontalTurn =
+        'brainAim' in val || typeof val.speech === 'string' || typeof val.brain === 'boolean';
+      if (hasPrefrontalTurn) {
+        const hasNonEmptyAim = typeof val.brainAim === 'string' && val.brainAim.trim().length > 0;
+        const brainWoken = hasNonEmptyAim || val.brain === true;
         const reqId = activeRequestId ?? createId('req');
         const started = requestStartedAt || now;
         const reset = resetFunnelCursor();
-        const nextStep = val.brain ? stepIndex + 1 : reset.stepIndex;
+        const nextStep = brainWoken ? stepIndex + 1 : reset.stepIndex;
         const routedStep = Math.max(2, nextStep);
         const durationMs = now - started;
-        activeRequestId = val.brain ? reqId : reset.activeRequestId;
-        requestStartedAt = val.brain ? started : reset.requestStartedAt;
+        activeRequestId = brainWoken ? reqId : reset.activeRequestId;
+        requestStartedAt = brainWoken ? started : reset.requestStartedAt;
         stepIndex = nextStep;
-        plannedTaskId = val.brain ? plannedTaskId : (reset.plannedTaskId ?? '');
+        plannedTaskId = brainWoken ? plannedTaskId : (reset.plannedTaskId ?? '');
         const baseParams = buildBaseParams(reqId, routedStep, durationMs, debugMode);
         event = {
           kind: 'event',
           name: TELEMETRY_GA4_EVENTS.REQ_ROUTED,
           timestampMicros: tsMicros,
-          params: { ...baseParams, brain_woken: Boolean(val.brain) },
+          params: { ...baseParams, brain_woken: brainWoken },
         };
       }
       break;

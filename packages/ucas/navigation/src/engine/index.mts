@@ -703,7 +703,18 @@ export class EngineNavigationUca extends Uca<EngineNavigationBody> {
       windowId === null ||
       this.body?.currentWindowId === null ||
       windowId === this.body?.currentWindowId;
-    if (raw.changeInfo?.status === 'complete' && tabId !== null && this.isNavigableHttpUrl(url) && matchesTrackedTarget) {
+    const isComplete = raw.changeInfo?.status === 'complete';
+    const isSpaUrlTransition =
+      raw.changeInfo?.status !== 'loading' &&
+      Boolean(raw.changeInfo?.url) &&
+      tab?.status === 'complete' &&
+      url !== this.body?.currentUrl;
+    const shouldEmit =
+      (isComplete || isSpaUrlTransition) &&
+      tabId !== null &&
+      this.isNavigableHttpUrl(url) &&
+      matchesTrackedTarget;
+    if (shouldEmit) {
       const patch = this.buildPageChangedEventPatch(tabId, windowId, url, tab?.title);
       this.updateDisposition(patch);
     }

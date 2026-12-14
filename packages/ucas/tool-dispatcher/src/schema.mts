@@ -8,6 +8,7 @@ import {
   navigationSessionDataSchema,
   navigationSessionUpdatedResultSchema,
 } from '@nhiko/uca-navigation/schema';
+import { TOOL_DISPATCHER_PERMISSION_CATEGORIES } from './constants.mjs';
 
 export const publishedToolDescriptorSchema = z.object({
   name: z.string().min(1),
@@ -66,6 +67,7 @@ export const toolDispatcherConfirmationDecisionPayloadSchema = z.object({
   taskId: z.string().min(1),
   confirmationId: z.string().min(1),
   approved: z.boolean(),
+  rememberForSite: z.boolean().optional(),
   source: z.enum(['pip', 'voice']).optional(),
   reason: z.string().optional(),
   timestamp: z.number().optional(),
@@ -94,12 +96,48 @@ export const toolDispatcherToolsUpdatedSchema = z.object({
   timestamp: z.number(),
 });
 
+export const toolDispatcherPermissionCategorySchema = z.enum(
+  TOOL_DISPATCHER_PERMISSION_CATEGORIES,
+);
+
+export const toolDispatcherSitePermissionGrantSchema = z.object({
+  granted: z.boolean(),
+  grantedAt: z.number(),
+});
+
+export const toolDispatcherSitePermissionsMapSchema = z.record(
+  z.string(),
+  z.record(z.string(), toolDispatcherSitePermissionGrantSchema),
+);
+
+export const toolDispatcherStepConfirmMetaSchema = z.object({
+  category: toolDispatcherPermissionCategorySchema,
+  origin: z.string().optional(),
+  rememberable: z.boolean(),
+});
+
+export const toolDispatcherStorageReadSchema = z.object({
+  key: z.string().min(1),
+  timestamp: z.number(),
+});
+
+export const toolDispatcherStorageWriteSchema = z.object({
+  key: z.string().min(1),
+  value: toolDispatcherSitePermissionsMapSchema,
+  timestamp: z.number(),
+});
+
 export const toolDispatcherConfirmationRequiredSchema = z.object({
   taskId: z.string().min(1),
   confirmationId: z.string().min(1),
   title: z.string().min(1),
   summary: z.string(),
+  summaries: z.array(z.string()).optional(),
   voiceCommand: z.string().min(1),
+  category: toolDispatcherPermissionCategorySchema.optional(),
+  origin: z.string().optional(),
+  rememberable: z.boolean().optional(),
+  rememberVoiceCommand: z.string().optional(),
   expiresAt: z.number(),
   timestamp: z.number(),
 });
@@ -162,6 +200,7 @@ export const toolDispatcherConfirmationResponseSchema = z.object({
   taskId: z.string().min(1),
   confirmationId: z.string().min(1),
   approved: z.boolean(),
+  rememberForSite: z.boolean().optional(),
   reason: z.string().optional(),
 });
 
@@ -217,6 +256,8 @@ export const toolDispatcherBodySchema = z.object({
   navigationSession: navigationSessionDataSchema.nullable().default(null),
   awaitingSearchOriginCapture: z.boolean().optional(),
   knownSearchEngineOrigins: z.array(z.string()).optional(),
+  sitePermissions: toolDispatcherSitePermissionsMapSchema.default({}),
+  pendingStepConfirmMeta: z.record(z.string(), toolDispatcherStepConfirmMetaSchema).default({}),
   activeTaskId: z.string().nullable().default(null),
   activeLanguage: z.string().default('es'),
   activeActionHash: z.string().nullable().default(null),
@@ -246,6 +287,8 @@ export const toolDispatcherBodySchema = z.object({
     })
     .nullable()
     .default(null),
+  pendingSitePermissionsRead: toolDispatcherStorageReadSchema.nullable().default(null),
+  pendingSitePermissionsWrite: toolDispatcherStorageWriteSchema.nullable().default(null),
   pendingStorageDispatch: z
     .object({
       event: z.string(),

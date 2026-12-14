@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import {
+  INTERACTION_PAGE_CONTROL_CATEGORIES,
   INTERACTION_PAGE_DRAG_DEFAULT_STEPS,
   INTERACTION_PAGE_EVENT_ORIGINS,
   INTERACTION_PAGE_EVENT_TYPES,
@@ -10,6 +11,7 @@ import {
 } from './constants.mjs';
 
 export const interactionPageToolNameSchema = z.enum(INTERACTION_PAGE_TOOL_NAMES);
+export const pageControlCategorySchema = z.enum(INTERACTION_PAGE_CONTROL_CATEGORIES);
 
 const baseRequestFields = {
   callId: z.string().optional(),
@@ -19,17 +21,37 @@ const baseRequestFields = {
 
 export const clickAtPayloadSchema = z.object({
   ...baseRequestFields,
+  eid: z
+    .string()
+    .min(1)
+    .max(64)
+    .optional()
+    .describe('Target element eid from pageControls or outline.'),
   x: z
     .number()
     .min(0)
     .max(1000)
-    .describe('Normalized horizontal coordinate (0..1000) of the visual element center.'),
+    .optional()
+    .describe('Normalized viewport X (0..1000) of target center.'),
   y: z
     .number()
     .min(0)
     .max(1000)
-    .describe('Normalized vertical coordinate (0..1000) of the visual element center.'),
-  label: z.string().optional().describe('Optional visual label of the target element for logs.'),
+    .optional()
+    .describe('Normalized viewport Y (0..1000) of target center.'),
+  label: z
+    .string()
+    .optional()
+    .describe('Visible label to verify eid or match control.'),
+  group: z
+    .string()
+    .max(64)
+    .optional()
+    .describe('Section or fieldset label to disambiguate controls.'),
+  actionCategory: pageControlCategorySchema
+    .optional()
+    .describe('Semantic category of target control.'),
+  confirmed: z.boolean().optional().default(false),
 });
 
 export const dragDropPayloadSchema = z.object({
@@ -38,23 +60,23 @@ export const dragDropPayloadSchema = z.object({
     .number()
     .min(0)
     .max(1000)
-    .describe('Normalized horizontal coordinate (0..1000) where drag starts.'),
+    .describe('Normalized drag start X (0..1000).'),
   fromY: z
     .number()
     .min(0)
     .max(1000)
-    .describe('Normalized vertical coordinate (0..1000) where drag starts.'),
+    .describe('Normalized drag start Y (0..1000).'),
   toX: z
     .number()
     .min(0)
     .max(1000)
-    .describe('Normalized horizontal coordinate (0..1000) where drop ends.'),
+    .describe('Normalized drop end X (0..1000).'),
   toY: z
     .number()
     .min(0)
     .max(1000)
-    .describe('Normalized vertical coordinate (0..1000) where drop ends.'),
-  label: z.string().optional().describe('Optional visual label of the dragged element for logs.'),
+    .describe('Normalized drop end Y (0..1000).'),
+  label: z.string().optional().describe('Visual label of dragged element.'),
   steps: z
     .number()
     .int()
@@ -62,24 +84,45 @@ export const dragDropPayloadSchema = z.object({
     .max(20)
     .optional()
     .default(INTERACTION_PAGE_DRAG_DEFAULT_STEPS)
-    .describe('Number of intermediate pointer move steps between source and destination.'),
+    .describe('Intermediate pointer move steps.'),
 });
 
 export const fillAtPayloadSchema = z.object({
   ...baseRequestFields,
+  eid: z
+    .string()
+    .min(1)
+    .max(64)
+    .optional()
+    .describe('Target field eid from pageControls.'),
   x: z
     .number()
     .min(0)
     .max(1000)
-    .describe('Normalized horizontal coordinate (0..1000) of the input or field center.'),
+    .optional()
+    .describe('Normalized viewport X (0..1000) of field center.'),
   y: z
     .number()
     .min(0)
     .max(1000)
-    .describe('Normalized vertical coordinate (0..1000) of the input or field center.'),
-  value: z.string().describe('Text value to enter into the input or field.'),
-  clearFirst: z.boolean().optional().default(true).describe('Clear existing field value before typing.'),
-  submit: z.boolean().optional().default(false).describe('Submit the containing form after filling.'),
+    .optional()
+    .describe('Normalized viewport Y (0..1000) of field center.'),
+  label: z
+    .string()
+    .max(120)
+    .optional()
+    .describe('Visible label to verify eid or match field.'),
+  group: z
+    .string()
+    .max(64)
+    .optional()
+    .describe('Section or fieldset label to disambiguate fields.'),
+  actionCategory: pageControlCategorySchema
+    .optional()
+    .describe('Semantic category of target field.'),
+  value: z.string().describe('Text value to enter into field.'),
+  clearFirst: z.boolean().optional().default(true).describe('Clear existing value before typing.'),
+  submit: z.boolean().optional().default(false).describe('Submit containing form after filling.'),
   confirmed: z.boolean().optional().default(false),
 });
 
@@ -89,9 +132,7 @@ export const scrollPayloadSchema = z.object({
     .enum(INTERACTION_PAGE_SCROLL_DIRECTIONS)
     .optional()
     .default('down')
-    .describe(
-      'Scroll direction: down, up, top, bottom, or to (jumps directly to targetY, centers eid, or centers the visible element, listing card, or image at normalized viewport coordinates (x, y)).',
-    ),
+    .describe('Scroll direction; "to" jumps to targetY, centers eid, or centers target at (x, y).'),
   targetY: z
     .number()
     .int()
@@ -99,33 +140,33 @@ export const scrollPayloadSchema = z.object({
     .max(500000)
     .optional()
     .describe(
-      'Target vertical document offset in pixels when direction is "to". Serves as a fallback when eid is provided, and MUST be omitted when using normalized (x, y) to center a visible element, listing card, or image (passing targetY together with (x, y) jumps the scrollable container at (x, y) to targetY instead of centering).',
+      'Document Y offset in px for direction "to" (omit when centering via (x, y); with (x, y) scrolls container at point).',
     ),
   eid: z
     .string()
     .min(1)
     .max(64)
     .optional()
-    .describe('Optional section/element eid from pageMemory.outline to center in the viewport when direction is "to" (resilient to lazy layout shifts).'),
+    .describe('Target section or element eid from outline to center when direction is "to".'),
   amount: z
     .number()
     .int()
     .min(50)
     .max(5000)
     .optional()
-    .describe('Optional vertical scroll distance in pixels (defaults to 85% of viewport height).'),
+    .describe('Vertical scroll distance in px (defaults to 85% of viewport height).'),
   behavior: z
     .enum(INTERACTION_PAGE_SCROLL_BEHAVIORS)
     .optional()
     .default('smooth')
-    .describe('Optional scroll animation behavior.'),
+    .describe('Scroll animation behavior.'),
   x: z
     .number()
     .min(0)
     .max(1000)
     .optional()
     .describe(
-      'Optional normalized horizontal coordinate (0..1000) to resolve a scrollable panel, modal, or drawer, or when direction is "to" (with y and targetY omitted) to center the visible element, listing card, or image at that point in the viewport.',
+      'Normalized viewport X (0..1000) for scrollable container or point centering when direction is "to".',
     ),
   y: z
     .number()
@@ -133,7 +174,7 @@ export const scrollPayloadSchema = z.object({
     .max(1000)
     .optional()
     .describe(
-      'Optional normalized vertical coordinate (0..1000) to resolve a scrollable panel, modal, or drawer, or when direction is "to" (with x and targetY omitted) to center the visible element, listing card, or image at that point in the viewport.',
+      'Normalized viewport Y (0..1000) for scrollable container or point centering when direction is "to".',
     ),
 });
 
@@ -142,7 +183,7 @@ export const pressKeyPayloadSchema = z.object({
   key: z
     .string()
     .min(1)
-    .describe('Keyboard key to dispatch, such as ArrowRight, ArrowLeft, Escape, or Enter.'),
+    .describe('DOM KeyboardEvent key name to dispatch.'),
   repeat: z
     .number()
     .int()
@@ -150,7 +191,7 @@ export const pressKeyPayloadSchema = z.object({
     .max(10)
     .optional()
     .default(1)
-    .describe('Optional repeat count.'),
+    .describe('Key repeat count.'),
 });
 
 export const interactionPageResultSchema = z.object({
@@ -264,6 +305,23 @@ export const pageViewportMapSchema = z.object({
   inOverlay: z.boolean().optional(),
 });
 
+export const pageControlSchema = z.object({
+  eid: z.string(),
+  kind: z.string(),
+  label: z.string(),
+  group: z.string().optional(),
+  state: z.string().optional(),
+  value: z.string().optional(),
+  options: z.array(z.string()).optional(),
+  docY: z.number().int().nonnegative(),
+  inViewport: z.boolean(),
+  actionCategory: pageControlCategorySchema,
+});
+
+export const pageControlsSchema = z.object({
+  controls: z.array(pageControlSchema),
+});
+
 export const pageEventSchema = z.object({
   eventId: z.string(),
   eventType: pageEventTypeSchema,
@@ -277,6 +335,7 @@ export const pageEventSchema = z.object({
   detail: z.record(z.string(), z.unknown()).optional(),
   outline: pageOutlineSchema.optional(),
   viewportMap: pageViewportMapSchema.optional(),
+  pageControls: pageControlsSchema.optional(),
   timestamp: z.number(),
 });
 

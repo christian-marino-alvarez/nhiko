@@ -22,6 +22,21 @@ export const DEFAULT_APP_CHECK_TOKEN_TTL_MS = 3600000;
 
 export const SUPPORTED_FIREBASE_AI_LANGUAGES = ['de', 'en', 'es', 'fr', 'ja'] as const;
 
+export const FIREBASE_RESPONSE_SCHEMA_STRIPPED_KEYS = [
+  '$schema',
+  'additionalProperties',
+  'default',
+  'minItems',
+  'maxItems',
+  'minimum',
+  'maximum',
+  'exclusiveMinimum',
+  'exclusiveMaximum',
+  'minLength',
+  'maxLength',
+  'multipleOf',
+] as const;
+
 export const SignalType = {
   CONFIGURE: 'firebase-ai.configure',
   CHECK_AVAILABILITY: 'firebase-ai.check-availability',
@@ -33,6 +48,7 @@ export const SignalType = {
   READY: 'firebase-ai.ready',
   INFERRED: 'firebase-ai.inferred',
   STREAMED: 'firebase-ai.streamed',
+  USAGE: 'firebase-ai.usage',
   ABORTED: 'firebase-ai.aborted',
   ERROR: 'firebase-ai.error',
 } as const;
@@ -49,6 +65,7 @@ export const DataType = {
   READY_RESULT: 'firebase-ai.ready.result',
   INFERRED_RESULT: 'firebase-ai.inferred.result',
   STREAMED_RESULT: 'firebase-ai.streamed.result',
+  USAGE_RESULT: 'firebase-ai.usage.result',
   ABORTED_RESULT: 'firebase-ai.aborted.result',
   ERROR_RESULT: 'firebase-ai.error.result',
 } as const;
@@ -113,6 +130,7 @@ export const DEFAULT_FIREBASE_AI_BODY = {
   pendingReady: null,
   pendingInferred: null,
   pendingStreamed: null,
+  pendingUsage: null,
   pendingAborted: null,
   pendingError: null,
 } as const;

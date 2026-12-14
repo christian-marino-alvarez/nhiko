@@ -166,7 +166,7 @@ export class OffscreenEmbeddings extends Capability<EmbeddingsBody> {
   }
 
   private dispatchPrepare(): void {
-    if (cachedReadyResult) {
+    if (cachedReadyResult && cachedReadyResult.backend !== 'lexical') {
       this.updateDisposition({
         ready: true,
         backend: cachedReadyResult.backend,

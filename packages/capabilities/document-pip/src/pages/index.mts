@@ -1058,32 +1058,59 @@ export class DocumentPip extends Capability<DocumentPipBody> {
   ): string {
     const labels = this.resolveLabels(language);
     const titleText = confirmation.title.trim();
-    const summaryText = confirmation.summary.trim();
+    const rawSummary = confirmation.summary.trim();
+    const summaryText =
+      rawSummary.length > 0
+        ? rawSummary
+        : (confirmation.summaries?.join(' · ').trim() ?? '');
+    const originText =
+      typeof confirmation.origin === 'string' ? confirmation.origin.trim() : '';
     const voiceCommandText = confirmation.voiceCommand.trim();
     const hideSummary =
       summaryText.length === 0 ||
       summaryText.toLowerCase() === titleText.toLowerCase();
+    const isRememberable = confirmation.rememberable === true;
     const escapedHeading = this.escapeHtml(labels.confirmActionHeading);
+    const escapedOrigin = this.escapeHtml(originText);
     const escapedTitle = this.escapeHtml(titleText);
     const escapedSummary = this.escapeHtml(summaryText);
     const escapedVoiceLabel = this.escapeHtml(labels.confirmActionVoiceLabel);
     const escapedVoiceCommand = this.escapeHtml(voiceCommandText);
+    const escapedRememberLabel = this.escapeHtml(labels.rememberForSiteLabel);
     const escapedReject = this.escapeHtml(labels.confirmActionRejectLabel);
     const escapedApprove = this.escapeHtml(labels.confirmActionApproveLabel);
+    const originAttr = originText.length > 0 ? '' : ' hidden';
     const summaryAttr = hideSummary ? ' hidden' : '';
+    const rememberAttr = isRememberable ? '' : ' hidden';
     return `
       <div class="confirm-action-heading" id="confirm-action-heading">${escapedHeading}</div>
+      <div class="confirm-action-origin" id="confirm-action-origin"${originAttr}>${escapedOrigin}</div>
       <div class="confirm-action-title" id="confirm-action-title">${escapedTitle}</div>
       <div class="confirm-action-summary" id="confirm-action-summary"${summaryAttr}>${escapedSummary}</div>
       <div class="confirm-action-voice-hint" id="confirm-action-voice-hint">
         <span class="confirm-action-voice-label">${escapedVoiceLabel}</span>
         <strong class="confirm-action-voice-command">“${escapedVoiceCommand}”</strong>
       </div>
-      <div class="confirm-banner-actions">
-        <button type="button" class="confirm-btn confirm-btn-reject" id="confirm-reject-btn">${escapedReject}</button>
-        <button type="button" class="confirm-btn confirm-btn-approve" id="confirm-approve-btn">${escapedApprove}</button>
+      <div class="confirm-banner-footer">
+        <label class="confirm-action-remember-wrap" id="confirm-action-remember-wrap"${rememberAttr}>
+          <input type="checkbox" id="confirm-action-remember" />
+          <span id="confirm-action-remember-label">${escapedRememberLabel}</span>
+        </label>
+        <div class="confirm-banner-actions">
+          <button type="button" class="confirm-btn confirm-btn-reject" id="confirm-reject-btn">${escapedReject}</button>
+          <button type="button" class="confirm-btn confirm-btn-approve" id="confirm-approve-btn">${escapedApprove}</button>
+        </div>
       </div>
     `;
+  }
+
+  private syncRememberCheckboxState(doc: Document, checked: boolean): void {
+    const rememberInput = doc.getElementById(
+      'confirm-action-remember',
+    ) as HTMLInputElement | null;
+    if (rememberInput) {
+      rememberInput.checked = checked;
+    }
   }
 
   private attachConfirmationBannerActions(
@@ -1094,6 +1121,12 @@ export class DocumentPip extends Capability<DocumentPipBody> {
     const approveBtn = doc.getElementById('confirm-approve-btn');
     const rejectBtn = doc.getElementById('confirm-reject-btn');
     const dispatchDecision = (approved: boolean): void => {
+      const rememberInput = doc.getElementById(
+        'confirm-action-remember',
+      ) as HTMLInputElement | null;
+      const rememberForSite = Boolean(
+        approved && rememberInput?.checked && confirmation.rememberable,
+      );
       doc.body.dataset.confirming = 'false';
       banner.hidden = true;
       banner.innerHTML = '';
@@ -1107,6 +1140,7 @@ export class DocumentPip extends Capability<DocumentPipBody> {
           taskId: confirmation.taskId,
           confirmationId: confirmation.confirmationId,
           approved,
+          rememberForSite,
           timestamp,
         },
       });
@@ -1129,8 +1163,17 @@ export class DocumentPip extends Capability<DocumentPipBody> {
       banner.hidden = true;
       banner.innerHTML = '';
     } else if (banner && confirmation && doc) {
+      const prevConfirmationId = this.body?.pendingConfirmation?.confirmationId;
+      const isNewConfirmation = confirmation.confirmationId !== prevConfirmationId;
+      const prevRememberEl = doc.getElementById(
+        'confirm-action-remember',
+      ) as HTMLInputElement | null;
+      const shouldCheck = Boolean(
+        !isNewConfirmation && prevRememberEl?.checked && confirmation.rememberable,
+      );
       banner.innerHTML = this.buildConfirmationBannerHtml(confirmation, language);
       banner.hidden = false;
+      this.syncRememberCheckboxState(doc, shouldCheck);
       this.attachConfirmationBannerActions(doc, banner, confirmation);
     }
   }

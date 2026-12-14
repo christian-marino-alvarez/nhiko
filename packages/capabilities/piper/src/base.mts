@@ -13,10 +13,6 @@ import {
   DEFAULT_VITS_LENGTH_SCALE,
   DEFAULT_VITS_NOISE_W,
   PROSODY_PAUSE_INTERNAL_SENTENCE_SEC,
-  SHORT_SENTENCE_PHONEME_THRESHOLD,
-  DEFAULT_SHORT_VITS_NOISE_SCALE,
-  DEFAULT_SHORT_VITS_LENGTH_SCALE,
-  DEFAULT_SHORT_VITS_NOISE_W,
   PIPER_ASSETS_PATH,
   PIPER_WASM_FILE,
   PIPER_DATA_FILE,
@@ -24,8 +20,6 @@ import {
   PIPER_VITS_WORKER_PATH,
   MAX_PHONEMIZE_CALLS_BEFORE_RESET,
   NEURAL_VOICE_BY_SUBTAG,
-  TRAINED_SPANISH_PHONEME_IDS,
-  SPANISH_ALLOPHONE_ID_MAP,
   type ModelPunctuationTokens,
   type NeuralVoiceDescriptor,
 } from './constants.mjs';
@@ -69,7 +63,6 @@ import { createPiperPhonemize } from './vendor/piper-phonemize.mjs';
 import {
   createPhraseTransformStream,
   resolveInterPhrasePauseSec,
-  resolvePhraseVitsScales,
 } from './phrase-stream.mts';
 import {
   applyEdgeMicroFade,
@@ -860,56 +853,6 @@ export class Piper extends Capability<PiperBody> {
     })();
   }
 
-  private static sanitizeSpanishPhonemeIds(rawIds: number[]): number[] {
-    // 1. Remapear alófonos/puntuación no convergida y filtrar estrictamente por la lista blanca de 38 IDs entrenados
-    //    (eliminando cualquier diacrítico foráneo ̃=141, oclusiva glotal ʔ=109 o marca ː=122 junto a su pad 0).
-    const mapped: number[] = [];
-    for (let i = 0; i < rawIds.length; i += 1) {
-      const orig = rawIds[i];
-      const id = SPANISH_ALLOPHONE_ID_MAP.get(orig) ?? orig;
-      if (TRAINED_SPANISH_PHONEME_IDS.has(id)) {
-        mapped.push(id);
-      } else if (i + 1 < rawIds.length && rawIds[i + 1] === 0) {
-        i += 1;
-      }
-    }
-
-    // 2. Sinalefa homosilábica en español: fusionar vocales idénticas átonas contiguas separadas por espacio
-    //    [v, 0, 3, 0, v, 0] -> [v, 0] cuando la segunda vocal inicia una palabra polisilábica/plurifonémica
-    //    (protegiendo conjunciones/preposiciones monosílabas como "o", "a", "e", ej. "centro o te llama").
-    const sinalefaCleaned: number[] = [];
-    for (let i = 0; i < mapped.length; i += 1) {
-      const curr = mapped[i];
-      const nextAfterSecond = i + 6 < mapped.length ? mapped[i + 6] : 2;
-      const isSecondStandaloneWord =
-        nextAfterSecond === 3 ||
-        nextAfterSecond === 8 ||
-        nextAfterSecond === 10 ||
-        nextAfterSecond === 13 ||
-        nextAfterSecond === 2;
-      const isLeftStandaloneO =
-        curr === 27 && i >= 2 && mapped[i - 2] === 3 && mapped[i - 1] === 0;
-      if (
-        (curr === 14 || curr === 18 || curr === 27) &&
-        !isSecondStandaloneWord &&
-        !isLeftStandaloneO &&
-        i + 5 < mapped.length &&
-        mapped[i + 1] === 0 &&
-        mapped[i + 2] === 3 &&
-        mapped[i + 3] === 0 &&
-        mapped[i + 4] === curr &&
-        mapped[i + 5] === 0
-      ) {
-        sinalefaCleaned.push(curr, 0);
-        i += 5;
-        continue;
-      }
-      sinalefaCleaned.push(curr);
-    }
-
-    return sinalefaCleaned;
-  }
-
   private static runSinglePhonemizeCall(
     text: string,
     espeakVoice: string,
@@ -934,8 +877,6 @@ export class Piper extends Capability<PiperBody> {
 
           if (descriptor.postProcessPhonemeIds) {
             ids = descriptor.postProcessPhonemeIds(ids);
-          } else if (descriptor.applyAllophoneMap) {
-            ids = Piper.sanitizeSpanishPhonemeIds(ids);
           }
 
           if (!resolved) {
@@ -1061,78 +1002,6 @@ export class Piper extends Capability<PiperBody> {
     return result;
   }
 
-  /**
-   * Enlaza bloques fonéticos declarativos demasiado cortos (< shortThreshold IDs, sin '?' = question)
-   * con el bloque oracional siguiente sustituyendo el cierre [period, 0, eos] + [bos, 0] por una
-   * coma prosódica entrenada [comma, 0, space, 0], manteniendo el tensor dentro de la
-   * distribución real de entrenamiento del modelo (dinámicamente resuelta desde config.phoneme_id_map).
-   */
-  private static mergeShortSentencePhonemeBlocks(
-    blocks: number[][],
-    shortThreshold: number,
-    punct: ModelPunctuationTokens,
-  ): number[][] {
-    const result =
-      blocks.length > 1
-        ? Piper.reduceMergedSentenceBlocks(blocks, shortThreshold, punct)
-        : blocks;
-    return result;
-  }
-
-  private static reduceMergedSentenceBlocks(
-    blocks: number[][],
-    shortThreshold: number,
-    punct: ModelPunctuationTokens,
-  ): number[][] {
-    const merged: number[][] = [];
-    let acc: number[] | null = null;
-
-    for (let i = 0; i < blocks.length; i += 1) {
-      const base: number[] = acc ?? blocks[i];
-      const len = base.length;
-      const punctBeforeEos = len >= 3 ? base[len - 3] : -1;
-      const isQuestion = punctBeforeEos === punct.question;
-      const hasNext = i + 1 < blocks.length;
-
-      if (hasNext && len < shortThreshold && !isQuestion) {
-        acc = Piper.joinSentenceBlockWithComma(base, blocks[i + 1], punctBeforeEos, punct);
-      } else {
-        merged.push(base);
-        acc = null;
-      }
-    }
-
-    if (acc) {
-      merged.push(acc);
-    }
-    return merged;
-  }
-
-  private static joinSentenceBlockWithComma(
-    base: number[],
-    next: number[],
-    punctBeforeEos: number,
-    punct: ModelPunctuationTokens,
-  ): number[] {
-    const len = base.length;
-    const prefixEnd =
-      punctBeforeEos === punct.period || punctBeforeEos === punct.comma
-        ? len - 3
-        : Math.max(0, len - 2);
-    let nextStart = 0;
-    if (next[0] === punct.bos) {
-      nextStart = next[1] === 0 ? 2 : 1;
-    }
-    return [
-      ...base.slice(0, prefixEnd),
-      punct.comma,
-      0,
-      punct.space,
-      0,
-      ...next.slice(nextStart),
-    ];
-  }
-
   private async synthesizePhonemeBlocks(
     voice: CachedVoiceSession,
     descriptor: NeuralVoiceDescriptor,
@@ -1141,7 +1010,6 @@ export class Piper extends Capability<PiperBody> {
     generation: number,
     applyPostProcess: boolean,
     scalesOverride?: readonly [number, number, number],
-    isContinuation: boolean = false,
   ): Promise<Float32Array | null> {
     const baseNoiseScale =
       descriptor.noiseScale ?? voice.config.inference?.noise_scale ?? DEFAULT_VITS_NOISE_SCALE;
@@ -1149,14 +1017,6 @@ export class Piper extends Capability<PiperBody> {
       descriptor.lengthScale ?? voice.config.inference?.length_scale ?? DEFAULT_VITS_LENGTH_SCALE;
     const baseNoiseW = descriptor.noiseW ?? voice.config.inference?.noise_w ?? DEFAULT_VITS_NOISE_W;
     const scales = scalesOverride ?? ([baseNoiseScale, baseLengthScale, baseNoiseW] as const);
-    const shortScales = [
-      descriptor.shortNoiseScale ?? DEFAULT_SHORT_VITS_NOISE_SCALE,
-      descriptor.shortLengthScale ?? DEFAULT_SHORT_VITS_LENGTH_SCALE,
-      descriptor.shortNoiseW ?? DEFAULT_SHORT_VITS_NOISE_W,
-    ] as const;
-    const configuredShortThreshold =
-      descriptor.shortPhonemeThreshold ?? SHORT_SENTENCE_PHONEME_THRESHOLD;
-    const shortThreshold = isContinuation ? 0 : configuredShortThreshold;
     const sampleRate = voice.config.audio?.sample_rate ?? descriptor.sampleRate;
     const isMultiSpeaker = (voice.config.num_speakers ?? 1) > 1;
     const effectiveSpeakerId = speakerId ?? descriptor.speakerId;
@@ -1167,9 +1027,7 @@ export class Piper extends Capability<PiperBody> {
             voice,
             sentenceBlocks,
             sampleRate,
-            shortThreshold,
             scales,
-            shortScales,
             effectiveSpeakerId,
             isMultiSpeaker,
             generation,
@@ -1179,9 +1037,7 @@ export class Piper extends Capability<PiperBody> {
             voice,
             sentenceBlocks,
             sampleRate,
-            shortThreshold,
             scales,
-            shortScales,
             effectiveSpeakerId,
             isMultiSpeaker,
             applyPostProcess,
@@ -1194,9 +1050,7 @@ export class Piper extends Capability<PiperBody> {
     voice: CachedVoiceSession,
     sentenceBlocks: ReadonlyArray<ReadonlyArray<number>>,
     sampleRate: number,
-    shortThreshold: number,
     scales: readonly [number, number, number],
-    shortScales: readonly [number, number, number],
     effectiveSpeakerId: number | undefined,
     isMultiSpeaker: boolean,
     generation: number,
@@ -1215,11 +1069,7 @@ export class Piper extends Capability<PiperBody> {
       voiceId: voice.voiceId,
       sentenceBlocks,
       sampleRate,
-      shortThreshold,
-      bosToken: voice.punct.bos,
-      spaceToken: voice.punct.space,
       scales: [scales[0], scales[1], scales[2]],
-      shortScales: [shortScales[0], shortScales[1], shortScales[2]],
       speakerId: effectiveSpeakerId,
       isMultiSpeaker,
       applyPostProcess,
@@ -1248,9 +1098,7 @@ export class Piper extends Capability<PiperBody> {
     voice: CachedVoiceSession,
     sentenceBlocks: ReadonlyArray<ReadonlyArray<number>>,
     sampleRate: number,
-    shortThreshold: number,
     scales: readonly [number, number, number],
-    shortScales: readonly [number, number, number],
     effectiveSpeakerId: number | undefined,
     isMultiSpeaker: boolean,
     applyPostProcess: boolean,
@@ -1263,24 +1111,14 @@ export class Piper extends Capability<PiperBody> {
     const pcmChunks: Float32Array[] = [];
 
     for (const rawSentenceIds of sentenceBlocks) {
-      const isShortStandalone = applyPostProcess && rawSentenceIds.length < shortThreshold;
-      const sentenceIds =
-        isShortStandalone &&
-        rawSentenceIds[0] === voice.punct.bos &&
-        rawSentenceIds[1] === 0 &&
-        rawSentenceIds[2] !== voice.punct.space
-          ? [voice.punct.bos, 0, voice.punct.space, 0, ...rawSentenceIds.slice(2)]
-          : rawSentenceIds;
-      const effectiveScales = isShortStandalone ? shortScales : scales;
-
       const feeds: Record<string, any> = {
         input: new ort.Tensor(
           'int64',
-          new BigInt64Array(sentenceIds.map((id) => BigInt(id))),
-          [1, sentenceIds.length],
+          new BigInt64Array(rawSentenceIds.map((id) => BigInt(id))),
+          [1, rawSentenceIds.length],
         ),
-        input_lengths: new ort.Tensor('int64', new BigInt64Array([BigInt(sentenceIds.length)]), [1]),
-        scales: new ort.Tensor('float32', new Float32Array(effectiveScales), [3]),
+        input_lengths: new ort.Tensor('int64', new BigInt64Array([BigInt(rawSentenceIds.length)]), [1]),
+        scales: new ort.Tensor('float32', new Float32Array(scales), [3]),
       };
       if (isMultiSpeaker && effectiveSpeakerId !== undefined && effectiveSpeakerId !== null) {
         feeds.sid = new ort.Tensor('int64', new BigInt64Array([BigInt(effectiveSpeakerId)]), [1]);
@@ -1314,7 +1152,6 @@ export class Piper extends Capability<PiperBody> {
     text: string,
     generation: number,
     speakerId?: number,
-    isContinuation: boolean = false,
   ): Promise<Float32Array | null> {
     let resultPcm: Float32Array | null = null;
     const ids = await Piper.phonemizeTextToIds(
@@ -1325,19 +1162,12 @@ export class Piper extends Capability<PiperBody> {
 
     if (ids.length === 0) {
     } else if (generation === 0 || generation === Piper.activeSynthesisGeneration) {
-      const shortThreshold = descriptor.shortPhonemeThreshold ?? SHORT_SENTENCE_PHONEME_THRESHOLD;
-      const rawBlocks = Piper.splitSentencePhonemeIds(ids);
-      const sentenceBlocks = Piper.mergeShortSentencePhonemeBlocks(
-        rawBlocks,
-        shortThreshold,
-        voice.punct,
-      );
+      const sentenceBlocks = Piper.splitSentencePhonemeIds(ids);
       const baseScales: readonly [number, number, number] = [
         descriptor.noiseScale ?? voice.config.inference?.noise_scale ?? DEFAULT_VITS_NOISE_SCALE,
         descriptor.lengthScale ?? voice.config.inference?.length_scale ?? DEFAULT_VITS_LENGTH_SCALE,
         descriptor.noiseW ?? voice.config.inference?.noise_w ?? DEFAULT_VITS_NOISE_W,
       ];
-      const phraseScales = resolvePhraseVitsScales(text, baseScales);
       resultPcm = await this.synthesizePhonemeBlocks(
         voice,
         descriptor,
@@ -1345,8 +1175,7 @@ export class Piper extends Capability<PiperBody> {
         speakerId,
         generation,
         true,
-        phraseScales,
-        isContinuation,
+        baseScales,
       );
     }
 
@@ -1566,7 +1395,6 @@ export class Piper extends Capability<PiperBody> {
       },
     });
 
-    let prevEnqueuedEndedSentence = true;
     const prefetchTransform = new TransformStream<string, PrefetchedPhrase>(
       {
         transform: (phrase, controller) => {
@@ -1577,15 +1405,11 @@ export class Piper extends Capability<PiperBody> {
             if (isFirstPhrase) {
               timing.firstPhraseSynthStartAt = performance.now();
             }
-            const isContinuation = !prevEnqueuedEndedSentence;
-            prevEnqueuedEndedSentence = /[.!?]+["»)]?\s*$/.test(text);
             const pcmPromise = this.synthesize(
               voice,
               descriptor,
               text,
               streamGeneration,
-              undefined,
-              isContinuation,
             )
               .then((pcm) => {
                 if (isFirstPhrase && timing.firstPhraseSynthFinishAt === null) {
@@ -1778,66 +1602,9 @@ export class Piper extends Capability<PiperBody> {
       masterGain.connect(audioCtx.destination);
       Piper.masterGainNode = masterGain;
 
-      // Cadena de masterización de estudio calibrada para barítono cálido y sereno (F0 = 75–135 Hz):
-      // 1. Filtro subsónico / DC (62 Hz) preservando íntegro el fundamental barítono
-      const highpass = audioCtx.createBiquadFilter();
-      highpass.type = 'highpass';
-      highpass.frequency.value = 62;
-      highpass.Q.value = 0.707;
-
-      // 2. Cuerpo y calidez pectoral de estudio (~132 Hz, +1.2 dB)
-      const warmBody = audioCtx.createBiquadFilter();
-      warmBody.type = 'peaking';
-      warmBody.frequency.value = 132;
-      warmBody.Q.value = 0.85;
-      warmBody.gain.value = 1.2;
-
-      // 3. Limpieza anti-encajonamiento ("boxiness" en 355 Hz)
-      const deBox = audioCtx.createBiquadFilter();
-      deBox.type = 'peaking';
-      deBox.frequency.value = 355;
-      deBox.Q.value = 1.25;
-      deBox.gain.value = -1.2;
-
-      // 4. Atenuación suave del modo metálico de vocoder HiFi-GAN (~1160 Hz, -2.0 dB) sin recortar audio
-      const deScanner = audioCtx.createBiquadFilter();
-      deScanner.type = 'peaking';
-      deScanner.frequency.value = 1160;
-      deScanner.Q.value = 2.0;
-      deScanner.gain.value = -2.0;
-
-      // 5. Atenuación suave de aspereza alta (~3.35 kHz, -0.5 dB) preservando ataque de vibrantes (ɾ/r) y grupos kɾ
-      const deHarsh = audioCtx.createBiquadFilter();
-      deHarsh.type = 'peaking';
-      deHarsh.frequency.value = 3350;
-      deHarsh.Q.value = 1.5;
-      deHarsh.gain.value = -0.5;
-
-      // 6. Filtro anti-aliasing / anti-escáner en agudos (corte limpio a 8.2 kHz para aire vocal natural)
-      const lowpass = audioCtx.createBiquadFilter();
-      lowpass.type = 'lowpass';
-      lowpass.frequency.value = 8200;
-      lowpass.Q.value = 0.707;
-
-      // 7. Control ligero de dinámica y picos (preservando contraste y naturalidad conversacional)
-      const compressor = audioCtx.createDynamicsCompressor();
-      compressor.threshold.value = -12;
-      compressor.knee.value = 12;
-      compressor.ratio.value = 2.5;
-      compressor.attack.value = 0.005;
-      compressor.release.value = 0.12;
-
       const inputGain = audioCtx.createGain();
       inputGain.gain.value = 1;
-
-      inputGain.connect(highpass);
-      highpass.connect(warmBody);
-      warmBody.connect(deBox);
-      deBox.connect(deScanner);
-      deScanner.connect(deHarsh);
-      deHarsh.connect(lowpass);
-      lowpass.connect(compressor);
-      compressor.connect(masterGain);
+      inputGain.connect(masterGain);
 
       Piper.dspInputNode = inputGain;
     }

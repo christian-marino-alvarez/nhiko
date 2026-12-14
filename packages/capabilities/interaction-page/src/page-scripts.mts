@@ -1,7 +1,11 @@
 export interface PageClickAtScriptArgs {
-  x: number;
-  y: number;
+  x?: number;
+  y?: number;
+  eid?: string;
   label?: string;
+  group?: string;
+  actionCategory?: string;
+  confirmed?: boolean;
   snapRadiusPx: number;
   actionHash?: string;
   assistedTtlMs?: number;
@@ -20,8 +24,12 @@ export interface PageDragDropScriptArgs {
 }
 
 export interface PageFillAtScriptArgs {
-  x: number;
-  y: number;
+  x?: number;
+  y?: number;
+  eid?: string;
+  label?: string;
+  group?: string;
+  actionCategory?: string;
   value: string;
   clearFirst: boolean;
   submit: boolean;
@@ -60,10 +68,13 @@ export function pageClickAtScript(args: PageClickAtScriptArgs): Record<string, u
       expiresAt: Date.now() + (args.assistedTtlMs ?? 1500),
     };
   }
-  const clampedX = Math.max(0, Math.min(1000, args.x));
-  const clampedY = Math.max(0, Math.min(1000, args.y));
-  const px = Math.round((clampedX / 1000) * window.innerWidth);
-  const py = Math.round((clampedY / 1000) * window.innerHeight);
+  const hasCoords = typeof args.x === 'number' && typeof args.y === 'number';
+  const boundedXHigh = hasCoords ? Math.min(1000, args.x as number) : 0;
+  const boundedYHigh = hasCoords ? Math.min(1000, args.y as number) : 0;
+  const clampedX = hasCoords ? Math.max(0, boundedXHigh) : 0;
+  const clampedY = hasCoords ? Math.max(0, boundedYHigh) : 0;
+  const px = hasCoords ? Math.round((clampedX / 1000) * window.innerWidth) : 0;
+  const py = hasCoords ? Math.round((clampedY / 1000) * window.innerHeight) : 0;
 
   const deepElementFromPoint = (x: number, y: number): Element | null => {
     let hit: Element | null = document.elementFromPoint(x, y);
@@ -76,19 +87,83 @@ export function pageClickAtScript(args: PageClickAtScriptArgs): Record<string, u
     return hit;
   };
 
+  const collectReachableRoots = (): ParentNode[] => {
+    const roots: ParentNode[] = [document];
+    const seen = new Set<ParentNode>([document]);
+    const queue: Array<{ root: ParentNode; depth: number }> = [{ root: document, depth: 0 }];
+    let budget = 400;
+    for (let i = 0; i < queue.length; i += 1) {
+      const entry = queue[i];
+      const canWalk =
+        entry.depth < 4 && budget > 0 && typeof entry.root.querySelectorAll === 'function';
+      const nodes = canWalk ? entry.root.querySelectorAll('*') : [];
+      const limit = Math.min(nodes.length, budget);
+      budget -= limit;
+      for (let j = 0; j < limit; j += 1) {
+        const shadow = (nodes[j] as Element & { shadowRoot?: ShadowRoot | null }).shadowRoot;
+        if (shadow && !seen.has(shadow)) {
+          seen.add(shadow);
+          roots.push(shadow);
+          queue.push({ root: shadow, depth: entry.depth + 1 });
+        }
+      }
+    }
+    return roots;
+  };
+
+  const findElementByEidDeep = (eid: string, roots: readonly ParentNode[]): HTMLElement | null => {
+    let found: HTMLElement | null = null;
+    for (let r = 0; r < roots.length && !found; r += 1) {
+      const root = roots[r];
+      const matches = typeof root.querySelectorAll === 'function' ? root.querySelectorAll('[data-nhiko-eid]') : [];
+      for (let i = 0; i < matches.length && !found; i += 1) {
+        const node = matches[i];
+        if (node.getAttribute('data-nhiko-eid') === eid) {
+          found = node as HTMLElement;
+        }
+      }
+    }
+    return found;
+  };
+
+  const readAssociatedLabel = (el: HTMLElement): string => {
+    const labelled = el as unknown as { labels?: ArrayLike<Element> | null };
+    const first = labelled.labels && labelled.labels.length > 0 ? labelled.labels[0] : null;
+    const wrapping = !first && typeof el.closest === 'function' ? el.closest('label') : null;
+    const node = first ?? wrapping;
+    return node ? (node.textContent ?? '') : '';
+  };
+
   const readElementLabel = (el: HTMLElement): string => {
-    const raw =
-      el.innerText ||
-      el.textContent ||
-      el.getAttribute('aria-label') ||
-      el.getAttribute('title') ||
-      '';
+    const aria = el.getAttribute('aria-label') || '';
+    const assoc = aria ? '' : readAssociatedLabel(el);
+    const title = el.getAttribute('title') || '';
+    const placeholder = el.getAttribute('placeholder') || '';
+    const raw = aria || assoc || title || placeholder || el.innerText || el.textContent || '';
+    return raw.replace(/\s+/g, ' ').trim();
+  };
+
+  const readElementGroup = (el: HTMLElement): string => {
+    const fieldset = typeof el.closest === 'function' ? el.closest('fieldset') : null;
+    const legend = fieldset && typeof fieldset.querySelector === 'function'
+      ? fieldset.querySelector('legend')
+      : null;
+    const container =
+      !legend && typeof el.closest === 'function'
+        ? el.closest('aside,form,section,[role="group"],[role="radiogroup"],[role="region"],[role="search"]')
+        : null;
+    const aria = container ? (container.getAttribute('aria-label') ?? '') : '';
+    const heading =
+      container && !aria && typeof container.querySelector === 'function'
+        ? container.querySelector('h1,h2,h3,h4,h5,h6,[role="heading"],legend')
+        : null;
+    const raw = legend?.textContent ?? aria ?? heading?.textContent ?? '';
     return raw.replace(/\s+/g, ' ').trim();
   };
 
   const labelsMatch = (textValue: string, expectedLabel?: string): boolean => {
-    const cleanExpected = (expectedLabel || '').toLowerCase().trim();
-    const cleanActual = textValue.toLowerCase().trim();
+    const cleanExpected = (expectedLabel || '').replace(/\s+/g, ' ').toLowerCase().trim();
+    const cleanActual = textValue.replace(/\s+/g, ' ').toLowerCase().trim();
     const matches = Boolean(
       cleanExpected &&
         cleanActual &&
@@ -97,12 +172,145 @@ export function pageClickAtScript(args: PageClickAtScriptArgs): Record<string, u
     return matches;
   };
 
+  const isControlVisible = (el: HTMLElement): boolean => {
+    const style = typeof window.getComputedStyle === 'function' ? window.getComputedStyle(el) : null;
+    const styleOk =
+      !style ||
+      (style.display !== 'none' && style.visibility !== 'hidden' && style.opacity !== '0');
+    const enabled = !(el as HTMLInputElement).disabled;
+    const rect = typeof el.getBoundingClientRect === 'function' ? el.getBoundingClientRect() : null;
+    const sized = Boolean(rect && rect.width >= 4 && rect.height >= 4);
+    return Boolean(styleOk && enabled && sized);
+  };
+
+  const findControlByLabelAndGroup = (
+    selector: string,
+    roots: readonly ParentNode[],
+    expectedLabel: string,
+    expectedGroup?: string,
+  ): HTMLElement | null => {
+    let groupMatch: HTMLElement | null = null;
+    let labelMatch: HTMLElement | null = null;
+    for (let r = 0; r < roots.length && !groupMatch; r += 1) {
+      const root = roots[r];
+      const candidates = typeof root.querySelectorAll === 'function' ? root.querySelectorAll(selector) : [];
+      for (let i = 0; i < candidates.length && !groupMatch; i += 1) {
+        const el = candidates[i] as HTMLElement;
+        const visible = isControlVisible(el);
+        const candidateLabel = visible ? readElementLabel(el) : '';
+        const matchesLbl = visible && labelsMatch(candidateLabel, expectedLabel);
+        const candidateGroup = matchesLbl && expectedGroup ? readElementGroup(el) : '';
+        const matchesGrp =
+          matchesLbl && expectedGroup ? labelsMatch(candidateGroup, expectedGroup) : false;
+        if (matchesGrp) {
+          groupMatch = el;
+        } else if (matchesLbl && !labelMatch) {
+          labelMatch = el;
+        }
+      }
+    }
+    return groupMatch ?? labelMatch;
+  };
+
+  const detectStickyHeaderPx = (vh: number): number => {
+    let maxBottom = 0;
+    const maxAllowed = Math.min(160, vh * 0.25);
+    const hasStyleFn = typeof window.getComputedStyle === 'function';
+    const candidates =
+      hasStyleFn && typeof document.querySelectorAll === 'function'
+        ? document.querySelectorAll('header,nav,[role="banner"]')
+        : [];
+    for (let i = 0; i < candidates.length; i += 1) {
+      const node = candidates[i];
+      const style = window.getComputedStyle(node);
+      const isSticky = style.position === 'fixed' || style.position === 'sticky';
+      const isVisible =
+        isSticky && style.display !== 'none' && style.visibility !== 'hidden' && style.opacity !== '0';
+      if (isVisible && typeof node.getBoundingClientRect === 'function') {
+        const rect = node.getBoundingClientRect();
+        const nearTop = rect.top <= 16 && rect.bottom > 0 && rect.height <= maxAllowed;
+        const bottom = Math.round(rect.bottom);
+        maxBottom = nearTop ? Math.max(maxBottom, bottom) : maxBottom;
+      }
+    }
+    const bounded = Math.max(0, maxBottom);
+    return Math.min(160, bounded);
+  };
+
+  const findScrollableContainer = (el: HTMLElement): HTMLElement | null => {
+    let cursor: HTMLElement | null = el.parentElement;
+    let found: HTMLElement | null = null;
+    while (cursor && !found) {
+      const isRoot = cursor === document.body || cursor === document.documentElement;
+      const style = !isRoot && typeof window.getComputedStyle === 'function'
+        ? window.getComputedStyle(cursor)
+        : null;
+      const overflowY = style?.overflowY ?? '';
+      const hasOverflow =
+        overflowY === 'auto' || overflowY === 'scroll' || overflowY === 'overlay';
+      const hasRoom =
+        cursor.scrollHeight > cursor.clientHeight + 20 &&
+        cursor.clientHeight >= 80 &&
+        cursor.clientWidth >= 100;
+      if (hasOverflow && hasRoom) {
+        found = cursor;
+      }
+      cursor = cursor.parentElement;
+    }
+    return found;
+  };
+
+  const scrollTargetIntoUsableViewport = (el: HTMLElement): void => {
+    if (typeof el.getBoundingClientRect === 'function') {
+      const container = findScrollableContainer(el);
+      const vh = container ? container.clientHeight : window.innerHeight;
+      const stickyH = container ? 0 : detectStickyHeaderPx(vh);
+      const rect = el.getBoundingClientRect();
+      const containerTop = container ? container.getBoundingClientRect().top : 0;
+      const lowerBound = container ? containerTop + vh - 8 : vh - 8;
+      const upperBound = container ? containerTop + 8 : stickyH + 8;
+      const inUsable = rect.top >= upperBound && rect.bottom <= lowerBound;
+      if (!inUsable && vh > 0) {
+        const curY = container ? container.scrollTop : window.scrollY || 0;
+        const rawContainerMax = container ? container.scrollHeight - container.clientHeight : 0;
+        const rawDocMax = (document.documentElement?.scrollHeight || 0) - vh;
+        const maxY = container ? Math.max(0, rawContainerMax) : Math.max(0, rawDocMax);
+        const blockTop = rect.top - containerTop + curY;
+        const usableHeight = Math.max(0, vh - stickyH);
+        const fitsInUsable = rect.height > 0 && rect.height <= usableHeight - 32;
+        const rawTarget = fitsInUsable
+          ? blockTop + rect.height / 2 - (stickyH + vh) / 2
+          : blockTop - stickyH - 24;
+        const roundedTarget = Math.round(rawTarget);
+        const clampedLow = Math.max(0, roundedTarget);
+        const targetY = Math.min(maxY, clampedLow);
+        if (container && typeof container.scrollTo === 'function') {
+          container.scrollTo({ top: targetY, behavior: 'instant' });
+        } else if (typeof window.scrollTo === 'function') {
+          window.scrollTo({ top: targetY, behavior: 'instant' });
+        }
+      }
+    }
+  };
+
+  const isNativeSubmitControl = (el: Element): boolean => {
+    const tag = el.tagName.toLowerCase();
+    const rawType = (el.getAttribute('type') ?? '').trim().toLowerCase();
+    const isInputSubmit = tag === 'input' && rawType === 'submit';
+    const isExplicitButtonSubmit = tag === 'button' && rawType === 'submit';
+    const closestForm = typeof el.closest === 'function' ? el.closest('form') : null;
+    const isImplicitFormSubmit =
+      tag === 'button' && rawType !== 'button' && rawType !== 'reset' && Boolean(closestForm);
+    return isInputSubmit || isExplicitButtonSubmit || isImplicitFormSubmit;
+  };
+
   const findNearbyInteractive = (
     selector: string,
     targetPx: number,
     targetPy: number,
     radiusPx: number,
     expectedLabel?: string,
+    requireLabelMatch?: boolean,
   ): HTMLElement | null => {
     const candidates = Array.from(document.querySelectorAll(selector));
     let bestLabeled: { el: HTMLElement; dist: number } | null = null;
@@ -117,8 +325,10 @@ export function pageClickAtScript(args: PageClickAtScriptArgs): Record<string, u
         !(el as HTMLInputElement).disabled;
       const rect = visible ? el.getBoundingClientRect() : null;
       if (rect && rect.width >= 4 && rect.height >= 4) {
-        const nearX = Math.max(rect.left, Math.min(targetPx, rect.right));
-        const nearY = Math.max(rect.top, Math.min(targetPy, rect.bottom));
+        const nearXHigh = Math.min(targetPx, rect.right);
+        const nearYHigh = Math.min(targetPy, rect.bottom);
+        const nearX = Math.max(rect.left, nearXHigh);
+        const nearY = Math.max(rect.top, nearYHigh);
         const dist = Math.hypot(nearX - targetPx, nearY - targetPy);
         if (dist <= radiusPx) {
           if (!bestNearest || dist < bestNearest.dist) {
@@ -132,61 +342,222 @@ export function pageClickAtScript(args: PageClickAtScriptArgs): Record<string, u
         }
       }
     }
-    return bestLabeled?.el ?? bestNearest?.el ?? null;
+    const fallbackEl = requireLabelMatch ? null : (bestNearest?.el ?? null);
+    return bestLabeled?.el ?? fallbackEl;
   };
 
-  const dispatchPointerAndClick = (targetEl: HTMLElement): void => {
+  const dispatchPointerAndClick = (
+    targetEl: Element,
+    exactPoint: { x: number; y: number } | null,
+    useMouseClickEvent: boolean,
+  ): void => {
     const rect = targetEl.getBoundingClientRect();
-    const cx = Math.max(0, Math.min(window.innerWidth - 1, Math.round(rect.left + rect.width / 2)));
-    const cy = Math.max(0, Math.min(window.innerHeight - 1, Math.round(rect.top + rect.height / 2)));
+    const rawX = exactPoint ? exactPoint.x : Math.round(rect.left + rect.width / 2);
+    const rawY = exactPoint ? exactPoint.y : Math.round(rect.top + rect.height / 2);
+    const maxViewportX = Math.max(0, window.innerWidth - 1);
+    const maxViewportY = Math.max(0, window.innerHeight - 1);
+    const boundedX = Math.min(maxViewportX, rawX);
+    const boundedY = Math.min(maxViewportY, rawY);
+    const cx = Math.max(0, boundedX);
+    const cy = Math.max(0, boundedY);
+    const screenX = Math.round((window.screenX || 0) + cx);
+    const screenY = Math.round((window.screenY || 0) + cy);
     const mouseInit: MouseEventInit = {
       bubbles: true,
       cancelable: true,
+      composed: true,
       view: window,
       clientX: cx,
       clientY: cy,
+      screenX,
+      screenY,
       button: 0,
       buttons: 1,
     };
     if (typeof PointerEvent === 'function') {
-      targetEl.dispatchEvent(new PointerEvent('pointerdown', { ...mouseInit, pointerId: 1, isPrimary: true }));
+      const pointerDownEvt = new PointerEvent('pointerdown', {
+        ...mouseInit,
+        pointerId: 1,
+        isPrimary: true,
+      });
+      targetEl.dispatchEvent(pointerDownEvt);
     }
-    targetEl.dispatchEvent(new MouseEvent('mousedown', mouseInit));
+    const mouseDownEvt = new MouseEvent('mousedown', mouseInit);
+    targetEl.dispatchEvent(mouseDownEvt);
     if (typeof PointerEvent === 'function') {
-      targetEl.dispatchEvent(new PointerEvent('pointerup', { ...mouseInit, pointerId: 1, isPrimary: true, buttons: 0 }));
+      const pointerUpEvt = new PointerEvent('pointerup', {
+        ...mouseInit,
+        pointerId: 1,
+        isPrimary: true,
+        buttons: 0,
+      });
+      targetEl.dispatchEvent(pointerUpEvt);
     }
-    targetEl.dispatchEvent(new MouseEvent('mouseup', { ...mouseInit, buttons: 0 }));
-    targetEl.focus?.({ preventScroll: true });
-    targetEl.click();
+    const mouseUpEvt = new MouseEvent('mouseup', { ...mouseInit, buttons: 0 });
+    targetEl.dispatchEvent(mouseUpEvt);
+    const htmlTarget = targetEl as HTMLElement;
+    if (typeof htmlTarget.focus === 'function') {
+      htmlTarget.focus({ preventScroll: true });
+    }
+    if (useMouseClickEvent || typeof htmlTarget.click !== 'function') {
+      const clickEvt = new MouseEvent('click', {
+        ...mouseInit,
+        buttons: 0,
+        detail: 1,
+      });
+      targetEl.dispatchEvent(clickEvt);
+    } else {
+      htmlTarget.click();
+    }
   };
 
   const interactiveSelector =
-    'a,button,input,select,textarea,label,[role="button"],[role="link"],[role="tab"],[role="option"],[role="menuitem"],[role="checkbox"],[role="radio"],[role="combobox"],[role="switch"]';
-  const hit = deepElementFromPoint(px, py);
-  const direct = (hit?.closest(interactiveSelector) ?? null) as HTMLElement | null;
-  const directLabel = direct ? readElementLabel(direct) : '';
-  const directMatchesLabel = direct ? labelsMatch(directLabel, args.label) : false;
-  const shouldSnap = !direct || (Boolean(args.label) && !directMatchesLabel);
-  const snapped = shouldSnap
-    ? findNearbyInteractive(interactiveSelector, px, py, args.snapRadiusPx, args.label)
-    : null;
-  const resolved = (snapped ?? direct ?? (hit as HTMLElement | null)) as HTMLElement | null;
+    'a,button,input,select,textarea,label,[role="button"],[role="link"],[role="tab"],[role="option"],[role="menuitem"],[role="checkbox"],[role="radio"],[role="combobox"],[role="switch"],[role="slider"]';
+  const trimmedEid = (args.eid ?? '').trim();
+  const trimmedLabel = (args.label ?? '').trim();
+  const trimmedGroup = (args.group ?? '').trim();
+  const useSemanticResolution = Boolean(trimmedEid || (!hasCoords && trimmedLabel));
 
+  const findDirectInteractive = (hitEl: Element | null): HTMLElement | null => {
+    let directEl: HTMLElement | null = null;
+    if (hitEl) {
+      const matchesSelf =
+        typeof hitEl.matches === 'function' && hitEl.matches(interactiveSelector);
+      const closestMatch =
+        typeof hitEl.closest === 'function' ? hitEl.closest(interactiveSelector) : null;
+      directEl = (matchesSelf ? hitEl : closestMatch) as HTMLElement | null;
+    }
+    return directEl;
+  };
+
+  const isGraphicHit = (hitEl: Element | null): boolean => {
+    const hitTag = hitEl ? hitEl.tagName.toLowerCase() : '';
+    const closestSvg = hitEl && typeof hitEl.closest === 'function' ? hitEl.closest('svg') : null;
+    return hitTag === 'canvas' || hitTag === 'svg' || Boolean(closestSvg);
+  };
+
+  const resolveSnappedTarget = (
+    hitEl: Element | null,
+    directEl: HTMLElement | null,
+    isGraphicSurface: boolean,
+  ): HTMLElement | null => {
+    const directLabel = directEl ? readElementLabel(directEl) : '';
+    const directMatchesLabel = directEl ? labelsMatch(directLabel, trimmedLabel) : false;
+    const isRootHit = !hitEl || hitEl === document.body || hitEl === document.documentElement;
+    const shouldSnapByLabel = Boolean(trimmedLabel && (isGraphicSurface || !directMatchesLabel));
+    const shouldSnapRootFallback = Boolean(
+      !isGraphicSurface && !shouldSnapByLabel && !directEl && isRootHit,
+    );
+    const shouldSnap = shouldSnapByLabel || shouldSnapRootFallback;
+    const snapLabel = shouldSnapByLabel ? trimmedLabel : undefined;
+    const snapped = shouldSnap
+      ? findNearbyInteractive(
+          interactiveSelector,
+          px,
+          py,
+          args.snapRadiusPx,
+          snapLabel,
+          shouldSnapByLabel,
+        )
+      : null;
+    return snapped;
+  };
+
+  const resolveCoordinateTarget = (): {
+    el: Element | null;
+    usedExactCoords: boolean;
+    useMouseClickEvent: boolean;
+  } => {
+    const hit = deepElementFromPoint(px, py);
+    const isGraphicSurface = isGraphicHit(hit);
+    const direct = isGraphicSurface ? null : findDirectInteractive(hit);
+    const snapped = resolveSnappedTarget(hit, direct, isGraphicSurface);
+    const resolvedEl: Element | null = snapped ?? direct ?? hit;
+    const usedExactCoords = Boolean(resolvedEl && !snapped);
+    const resolvedRect =
+      resolvedEl && typeof resolvedEl.getBoundingClientRect === 'function'
+        ? resolvedEl.getBoundingClientRect()
+        : null;
+    const isLargeContainer = Boolean(
+      resolvedRect && (resolvedRect.width > 120 || resolvedRect.height > 120),
+    );
+    const lacksNativeClick =
+      !resolvedEl || typeof (resolvedEl as HTMLElement).click !== 'function';
+    const useMouseClickEvent = Boolean(
+      usedExactCoords && (!direct || isGraphicSurface || isLargeContainer || lacksNativeClick),
+    );
+    return { el: resolvedEl, usedExactCoords, useMouseClickEvent };
+  };
+
+  const resolveSemanticTarget = (): HTMLElement | null => {
+    const roots = collectReachableRoots();
+    const eidCandidate = trimmedEid ? findElementByEidDeep(trimmedEid, roots) : null;
+    const eidVisible = eidCandidate ? isControlVisible(eidCandidate) : false;
+    const eidLabel = eidVisible && eidCandidate ? readElementLabel(eidCandidate) : '';
+    const eidMatchesLabel =
+      eidVisible && eidCandidate ? !trimmedLabel || labelsMatch(eidLabel, trimmedLabel) : false;
+    const fallbackMatch =
+      !eidMatchesLabel && trimmedLabel
+        ? findControlByLabelAndGroup(
+            interactiveSelector,
+            roots,
+            trimmedLabel,
+            trimmedGroup || undefined,
+          )
+        : null;
+    return eidMatchesLabel ? eidCandidate : fallbackMatch;
+  };
+
+  let resolved: Element | null = null;
+  let usedExactCoords = false;
+  let useMouseClickEvent = false;
+
+  if (useSemanticResolution) {
+    resolved = resolveSemanticTarget();
+  }
+  if (!resolved && hasCoords) {
+    const coordOutcome = resolveCoordinateTarget();
+    resolved = coordOutcome.el;
+    usedExactCoords = coordOutcome.usedExactCoords;
+    useMouseClickEvent = coordOutcome.useMouseClickEvent;
+  }
+
+  let ok = false;
   let clicked = false;
+  let blocked = false;
+  let reason = '';
   let tag = '';
   let text = '';
 
-  if (resolved) {
+  if (resolved && isNativeSubmitControl(resolved) && !args.confirmed) {
+    blocked = true;
+    reason = 'confirmation_required';
     tag = resolved.tagName.toLowerCase();
-    text = readElementLabel(resolved).slice(0, 120);
-    dispatchPointerAndClick(resolved);
+    const rawText = readElementLabel(resolved as HTMLElement);
+    text = rawText.slice(0, 120);
+  } else if (resolved) {
+    if (!usedExactCoords) {
+      scrollTargetIntoUsableViewport(resolved as HTMLElement);
+    }
+    tag = resolved.tagName.toLowerCase();
+    const rawText = readElementLabel(resolved as HTMLElement);
+    text = rawText.slice(0, 120);
+    const exactPoint = usedExactCoords ? { x: px, y: py } : null;
+    dispatchPointerAndClick(resolved, exactPoint, useMouseClickEvent);
     clicked = true;
+    ok = true;
+  } else if (useSemanticResolution) {
+    reason = 'target_not_found';
   }
 
   return {
+    ok,
     clicked,
+    ...(blocked ? { blocked } : {}),
+    ...(reason ? { reason } : {}),
     tag,
     text,
+    ...(trimmedEid ? { eid: trimmedEid } : {}),
     ...(args.label ? { label: args.label } : {}),
     x: clampedX,
     y: clampedY,
@@ -332,10 +703,13 @@ export function pageFillAtScript(args: PageFillAtScriptArgs): Record<string, unk
       expiresAt: Date.now() + (args.assistedTtlMs ?? 1500),
     };
   }
-  const clampedX = Math.max(0, Math.min(1000, args.x));
-  const clampedY = Math.max(0, Math.min(1000, args.y));
-  const px = Math.round((clampedX / 1000) * window.innerWidth);
-  const py = Math.round((clampedY / 1000) * window.innerHeight);
+  const hasCoords = typeof args.x === 'number' && typeof args.y === 'number';
+  const boundedXHigh = hasCoords ? Math.min(1000, args.x as number) : 0;
+  const boundedYHigh = hasCoords ? Math.min(1000, args.y as number) : 0;
+  const clampedX = hasCoords ? Math.max(0, boundedXHigh) : 0;
+  const clampedY = hasCoords ? Math.max(0, boundedYHigh) : 0;
+  const px = hasCoords ? Math.round((clampedX / 1000) * window.innerWidth) : 0;
+  const py = hasCoords ? Math.round((clampedY / 1000) * window.innerHeight) : 0;
 
   const deepElementFromPoint = (x: number, y: number): Element | null => {
     let hit: Element | null = document.elementFromPoint(x, y);
@@ -346,6 +720,212 @@ export function pageFillAtScript(args: PageFillAtScriptArgs): Record<string, unk
       }
     }
     return hit;
+  };
+
+  const collectReachableRoots = (): ParentNode[] => {
+    const roots: ParentNode[] = [document];
+    const seen = new Set<ParentNode>([document]);
+    const queue: Array<{ root: ParentNode; depth: number }> = [{ root: document, depth: 0 }];
+    let budget = 400;
+    for (let i = 0; i < queue.length; i += 1) {
+      const entry = queue[i];
+      const canWalk =
+        entry.depth < 4 && budget > 0 && typeof entry.root.querySelectorAll === 'function';
+      const nodes = canWalk ? entry.root.querySelectorAll('*') : [];
+      const limit = Math.min(nodes.length, budget);
+      budget -= limit;
+      for (let j = 0; j < limit; j += 1) {
+        const shadow = (nodes[j] as Element & { shadowRoot?: ShadowRoot | null }).shadowRoot;
+        if (shadow && !seen.has(shadow)) {
+          seen.add(shadow);
+          roots.push(shadow);
+          queue.push({ root: shadow, depth: entry.depth + 1 });
+        }
+      }
+    }
+    return roots;
+  };
+
+  const findElementByEidDeep = (eid: string, roots: readonly ParentNode[]): HTMLElement | null => {
+    let found: HTMLElement | null = null;
+    for (let r = 0; r < roots.length && !found; r += 1) {
+      const root = roots[r];
+      const matches = typeof root.querySelectorAll === 'function' ? root.querySelectorAll('[data-nhiko-eid]') : [];
+      for (let i = 0; i < matches.length && !found; i += 1) {
+        const node = matches[i];
+        if (node.getAttribute('data-nhiko-eid') === eid) {
+          found = node as HTMLElement;
+        }
+      }
+    }
+    return found;
+  };
+
+  const readAssociatedLabel = (el: HTMLElement): string => {
+    const labelled = el as unknown as { labels?: ArrayLike<Element> | null };
+    const first = labelled.labels && labelled.labels.length > 0 ? labelled.labels[0] : null;
+    const wrapping = !first && typeof el.closest === 'function' ? el.closest('label') : null;
+    const node = first ?? wrapping;
+    return node ? (node.textContent ?? '') : '';
+  };
+
+  const readFieldLabel = (el: HTMLElement): string => {
+    const aria = el.getAttribute('aria-label') || '';
+    const assoc = aria ? '' : readAssociatedLabel(el);
+    const title = el.getAttribute('title') || '';
+    const placeholder = el.getAttribute('placeholder') || '';
+    const raw = aria || assoc || title || placeholder || el.innerText || el.textContent || '';
+    return raw.replace(/\s+/g, ' ').trim();
+  };
+
+  const readFieldGroup = (el: HTMLElement): string => {
+    const fieldset = typeof el.closest === 'function' ? el.closest('fieldset') : null;
+    const legend = fieldset && typeof fieldset.querySelector === 'function'
+      ? fieldset.querySelector('legend')
+      : null;
+    const container =
+      !legend && typeof el.closest === 'function'
+        ? el.closest('aside,form,section,[role="group"],[role="radiogroup"],[role="region"],[role="search"]')
+        : null;
+    const aria = container ? (container.getAttribute('aria-label') ?? '') : '';
+    const heading =
+      container && !aria && typeof container.querySelector === 'function'
+        ? container.querySelector('h1,h2,h3,h4,h5,h6,[role="heading"],legend')
+        : null;
+    const raw = legend?.textContent ?? aria ?? heading?.textContent ?? '';
+    return raw.replace(/\s+/g, ' ').trim();
+  };
+
+  const labelsMatch = (textValue: string, expectedLabel?: string): boolean => {
+    const cleanExpected = (expectedLabel || '').replace(/\s+/g, ' ').toLowerCase().trim();
+    const cleanActual = textValue.replace(/\s+/g, ' ').toLowerCase().trim();
+    const matches = Boolean(
+      cleanExpected &&
+        cleanActual &&
+        (cleanActual.includes(cleanExpected) || cleanExpected.includes(cleanActual)),
+    );
+    return matches;
+  };
+
+  const isFieldVisible = (el: HTMLElement): boolean => {
+    const style = typeof window.getComputedStyle === 'function' ? window.getComputedStyle(el) : null;
+    const styleOk =
+      !style ||
+      (style.display !== 'none' && style.visibility !== 'hidden' && style.opacity !== '0');
+    const enabled = !(el as HTMLInputElement).disabled;
+    const rect = typeof el.getBoundingClientRect === 'function' ? el.getBoundingClientRect() : null;
+    const sized = Boolean(rect && rect.width >= 4 && rect.height >= 4);
+    return Boolean(styleOk && enabled && sized);
+  };
+
+  const findFieldByLabelAndGroup = (
+    selector: string,
+    roots: readonly ParentNode[],
+    expectedLabel: string,
+    expectedGroup?: string,
+  ): HTMLElement | null => {
+    let groupMatch: HTMLElement | null = null;
+    let labelMatch: HTMLElement | null = null;
+    for (let r = 0; r < roots.length && !groupMatch; r += 1) {
+      const root = roots[r];
+      const candidates = typeof root.querySelectorAll === 'function' ? root.querySelectorAll(selector) : [];
+      for (let i = 0; i < candidates.length && !groupMatch; i += 1) {
+        const el = candidates[i] as HTMLElement;
+        const visible = isFieldVisible(el);
+        const candidateLabel = visible ? readFieldLabel(el) : '';
+        const matchesLbl = visible && labelsMatch(candidateLabel, expectedLabel);
+        const candidateGroup = matchesLbl && expectedGroup ? readFieldGroup(el) : '';
+        const matchesGrp =
+          matchesLbl && expectedGroup ? labelsMatch(candidateGroup, expectedGroup) : false;
+        if (matchesGrp) {
+          groupMatch = el;
+        } else if (matchesLbl && !labelMatch) {
+          labelMatch = el;
+        }
+      }
+    }
+    return groupMatch ?? labelMatch;
+  };
+
+  const detectStickyHeaderPx = (vh: number): number => {
+    let maxBottom = 0;
+    const maxAllowed = Math.min(160, vh * 0.25);
+    const hasStyleFn = typeof window.getComputedStyle === 'function';
+    const candidates =
+      hasStyleFn && typeof document.querySelectorAll === 'function'
+        ? document.querySelectorAll('header,nav,[role="banner"]')
+        : [];
+    for (let i = 0; i < candidates.length; i += 1) {
+      const node = candidates[i];
+      const style = window.getComputedStyle(node);
+      const isSticky = style.position === 'fixed' || style.position === 'sticky';
+      const isVisible =
+        isSticky && style.display !== 'none' && style.visibility !== 'hidden' && style.opacity !== '0';
+      if (isVisible && typeof node.getBoundingClientRect === 'function') {
+        const rect = node.getBoundingClientRect();
+        const nearTop = rect.top <= 16 && rect.bottom > 0 && rect.height <= maxAllowed;
+        const bottom = Math.round(rect.bottom);
+        maxBottom = nearTop ? Math.max(maxBottom, bottom) : maxBottom;
+      }
+    }
+    const bounded = Math.max(0, maxBottom);
+    return Math.min(160, bounded);
+  };
+
+  const findScrollableContainer = (el: HTMLElement): HTMLElement | null => {
+    let cursor: HTMLElement | null = el.parentElement;
+    let found: HTMLElement | null = null;
+    while (cursor && !found) {
+      const isRoot = cursor === document.body || cursor === document.documentElement;
+      const style = !isRoot && typeof window.getComputedStyle === 'function'
+        ? window.getComputedStyle(cursor)
+        : null;
+      const overflowY = style?.overflowY ?? '';
+      const hasOverflow =
+        overflowY === 'auto' || overflowY === 'scroll' || overflowY === 'overlay';
+      const hasRoom =
+        cursor.scrollHeight > cursor.clientHeight + 20 &&
+        cursor.clientHeight >= 80 &&
+        cursor.clientWidth >= 100;
+      if (hasOverflow && hasRoom) {
+        found = cursor;
+      }
+      cursor = cursor.parentElement;
+    }
+    return found;
+  };
+
+  const scrollTargetIntoUsableViewport = (el: HTMLElement): void => {
+    if (typeof el.getBoundingClientRect === 'function') {
+      const container = findScrollableContainer(el);
+      const vh = container ? container.clientHeight : window.innerHeight;
+      const stickyH = container ? 0 : detectStickyHeaderPx(vh);
+      const rect = el.getBoundingClientRect();
+      const containerTop = container ? container.getBoundingClientRect().top : 0;
+      const lowerBound = container ? containerTop + vh - 8 : vh - 8;
+      const upperBound = container ? containerTop + 8 : stickyH + 8;
+      const inUsable = rect.top >= upperBound && rect.bottom <= lowerBound;
+      if (!inUsable && vh > 0) {
+        const curY = container ? container.scrollTop : window.scrollY || 0;
+        const rawContainerMax = container ? container.scrollHeight - container.clientHeight : 0;
+        const rawDocMax = (document.documentElement?.scrollHeight || 0) - vh;
+        const maxY = container ? Math.max(0, rawContainerMax) : Math.max(0, rawDocMax);
+        const blockTop = rect.top - containerTop + curY;
+        const usableHeight = Math.max(0, vh - stickyH);
+        const fitsInUsable = rect.height > 0 && rect.height <= usableHeight - 32;
+        const rawTarget = fitsInUsable
+          ? blockTop + rect.height / 2 - (stickyH + vh) / 2
+          : blockTop - stickyH - 24;
+        const roundedTarget = Math.round(rawTarget);
+        const clampedLow = Math.max(0, roundedTarget);
+        const targetY = Math.min(maxY, clampedLow);
+        if (container && typeof container.scrollTo === 'function') {
+          container.scrollTo({ top: targetY, behavior: 'instant' });
+        } else if (typeof window.scrollTo === 'function') {
+          window.scrollTo({ top: targetY, behavior: 'instant' });
+        }
+      }
+    }
   };
 
   const findNearbyField = (selector: string, targetPx: number, targetPy: number, radiusPx: number): HTMLElement | null => {
@@ -412,14 +992,34 @@ export function pageFillAtScript(args: PageFillAtScriptArgs): Record<string, unk
 
   const fieldSelector =
     'input,textarea,select,[contenteditable="true"],[contenteditable=""],[role="textbox"],[role="combobox"],[role="searchbox"]';
-  const hit = deepElementFromPoint(px, py);
-  const labelHit = hit?.closest('label') as HTMLLabelElement | null;
-  const labelControl = (labelHit?.control ?? null) as HTMLElement | null;
-  const directField = (hit?.closest(fieldSelector) ?? labelControl) as HTMLElement | null;
-  const snappedField = !directField
-    ? findNearbyField(fieldSelector, px, py, args.snapRadiusPx)
-    : null;
-  const resolved = (directField ?? snappedField ?? (hit as HTMLElement | null)) as HTMLElement | null;
+  const trimmedEid = (args.eid ?? '').trim();
+  const trimmedLabel = (args.label ?? '').trim();
+  const trimmedGroup = (args.group ?? '').trim();
+  const useSemanticResolution = Boolean(trimmedEid || (!hasCoords && trimmedLabel));
+
+  let resolved: HTMLElement | null = null;
+  if (useSemanticResolution) {
+    const roots = collectReachableRoots();
+    const eidCandidate = trimmedEid ? findElementByEidDeep(trimmedEid, roots) : null;
+    const eidVisible = eidCandidate ? isFieldVisible(eidCandidate) : false;
+    const eidLabel = eidVisible && eidCandidate ? readFieldLabel(eidCandidate) : '';
+    const eidMatchesLabel =
+      eidVisible && eidCandidate ? !trimmedLabel || labelsMatch(eidLabel, trimmedLabel) : false;
+    const fallbackMatch =
+      !eidMatchesLabel && trimmedLabel
+        ? findFieldByLabelAndGroup(fieldSelector, roots, trimmedLabel, trimmedGroup || undefined)
+        : null;
+    resolved = eidMatchesLabel ? eidCandidate : fallbackMatch;
+  } else if (hasCoords) {
+    const hit = deepElementFromPoint(px, py);
+    const labelHit = hit?.closest('label') as HTMLLabelElement | null;
+    const labelControl = (labelHit?.control ?? null) as HTMLElement | null;
+    const directField = (hit?.closest(fieldSelector) ?? labelControl) as HTMLElement | null;
+    const snappedField = !directField
+      ? findNearbyField(fieldSelector, px, py, args.snapRadiusPx)
+      : null;
+    resolved = (directField ?? snappedField ?? (hit as HTMLElement | null)) as HTMLElement | null;
+  }
 
   const inputType = (resolved?.getAttribute('type') || '').toLowerCase();
   const autoComplete = (resolved?.getAttribute('autocomplete') || '').toLowerCase();
@@ -427,7 +1027,8 @@ export function pageFillAtScript(args: PageFillAtScriptArgs): Record<string, unk
     inputType === 'password' ||
     autoComplete.startsWith('cc-') ||
     autoComplete === 'current-password' ||
-    autoComplete === 'new-password';
+    autoComplete === 'new-password' ||
+    autoComplete === 'one-time-code';
 
   const submitFieldForm = (targetEl: HTMLElement): void => {
     const form = targetEl.closest('form');
@@ -475,20 +1076,26 @@ export function pageFillAtScript(args: PageFillAtScriptArgs): Record<string, unk
     blocked = true;
     reason = 'Blocked sensitive password or payment field.';
   } else if (resolved) {
+    scrollTargetIntoUsableViewport(resolved);
     tag = resolved.tagName.toLowerCase();
     const outcome = fillFieldTarget(resolved, tag);
     filled = outcome.ok;
     selectedText = outcome.selectedText;
     reason = outcome.reason;
     submitted = outcome.submitted;
+  } else if (useSemanticResolution) {
+    reason = 'target_not_found';
   }
 
   return {
+    ok: filled,
     filled,
     ...(blocked || reason ? { ...(blocked ? { blocked } : {}), reason } : {}),
     ...(selectedText ? { selectedText } : {}),
     submitted,
     tag,
+    ...(trimmedEid ? { eid: trimmedEid } : {}),
+    ...(args.label ? { label: args.label } : {}),
     x: clampedX,
     y: clampedY,
     px,
@@ -525,8 +1132,10 @@ export async function pageScrollScript(args: PageScrollScriptArgs): Promise<Reco
   };
 
   const deepElementFromPoint = (normX: number, normY: number): Element | null => {
-    const clampedX = Math.max(0, Math.min(1000, normX));
-    const clampedY = Math.max(0, Math.min(1000, normY));
+    const boundedX = Math.min(1000, normX);
+    const boundedY = Math.min(1000, normY);
+    const clampedX = Math.max(0, boundedX);
+    const clampedY = Math.max(0, boundedY);
     const px = Math.round((clampedX / 1000) * window.innerWidth);
     const py = Math.round((clampedY / 1000) * window.innerHeight);
     let hit: Element | null =

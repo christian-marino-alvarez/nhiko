@@ -85,6 +85,36 @@ function renderFiveEnginesMap(params: {
   return html;
 }
 
+function renderDiagnosticLogsCard(params: {
+  enginesStatus: WorkspaceEnginesStatus;
+  labels: WorkspaceLocaleLabels;
+}): string {
+  const { enginesStatus, labels } = params;
+  const safeTitle = escapeHtml(labels.personalData.logsTitle);
+  const safeDesc = escapeHtml(labels.personalData.logsDesc);
+  const logsCountLabel = `${enginesStatus.logsCount} ${labels.personalData.logsLinesUnit}`;
+  const safeCount = escapeHtml(logsCountLabel);
+  const safeDownloadBtn = escapeHtml(labels.personalData.downloadLogsBtn);
+  const safeClearBtn = escapeHtml(labels.personalData.clearLogsBtn);
+  const clearBtn =
+    enginesStatus.logsCount > 0
+      ? `<button type="button" class="nh-btn-secondary" data-action="clear-logs">${safeClearBtn}</button>`
+      : '';
+
+  const html = `<section class="nh-card nh-card-gap-sm">
+    <div class="nh-card-top">
+      <h3 class="nh-card-title">${safeTitle}</h3>
+      <span class="nh-badge nh-badge-gold">${safeCount}</span>
+    </div>
+    <p class="nh-brand-subtitle nh-text-flush">${safeDesc}</p>
+    <div class="nh-badge-row">
+      <button type="button" class="nh-btn-primary" data-action="download-logs">${safeDownloadBtn}</button>
+      ${clearBtn}
+    </div>
+  </section>`;
+  return html;
+}
+
 function renderStorageAccordionItem(
   entry: WorkspaceStorageKeyEntry,
   expandedKey: string | null,
@@ -150,6 +180,11 @@ export function renderPersonalDataTab(params: {
     labels,
   });
 
+  const logsCard = renderDiagnosticLogsCard({
+    enginesStatus,
+    labels,
+  });
+
   const safeProfileTitle = escapeHtml(labels.personalData.profileTitle);
   const safeNameLabel = escapeHtml(labels.personalData.profileNameLabel);
   const safeProfileName = escapeHtml(dataset.profileName);
@@ -211,7 +246,7 @@ export function renderPersonalDataTab(params: {
     ${accordionHtml}
   </section>`;
 
-  const html = `${headerHtml}${enginesHtml}${profileCard}${reqCard}${storageSection}`;
+  const html = `${headerHtml}${enginesHtml}${logsCard}${profileCard}${reqCard}${storageSection}`;
   return html;
 }
 

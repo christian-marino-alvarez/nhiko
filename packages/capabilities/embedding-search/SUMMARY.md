@@ -12,7 +12,7 @@
 ### Inputs:
 - `embedding-search.query`: `{ requestId?, query, queryVector?, strategy?, topK?, minScore?, filters? }` — rank persisted `pages` matching the exact storage strategy (`record.modelId === strategy.modelId`) with automatic lexical fallback.
 - `embedding-search.get-stats`: `{ requestId? }` — inspect total indexed pages and breakdown by `modelId`.
-- `embedding-search.memory-upsert`: `{ requestId?, id?, content, topic, importance?, confidence?, vector?, strategy?, tags?, isNorm?, canonicalName?, sessionId? }` — upsert a cognitive memory into `memories` with cosine deduplication (`>= 0.88`) and per-topic eviction caps.
+- `embedding-search.memory-upsert`: `{ requestId?, id?, content, topic, importance?, confidence?, vector?, strategy?, tags?, isNorm?, canonicalName?, sessionId? }` — upsert a cognitive memory into `memories` with cosine deduplication (`>= 0.88`), symmetric Jaccard lexical deduplication (`>= 0.72` with `>= 4` unique normalized tokens on both sides when vectors cannot be compared), and per-topic eviction caps.
 - `embedding-search.memory-feedback`: `{ requestId?, sessionId?, items: [{ action: 'CREATE_MEMORY' | 'UPDATE_MEMORY' | 'REINFORCE' | 'WEAKEN' | 'FORGET' | 'MERGE', ... }] }` — execute batch metacognitive memory consolidation operations atomically.
 - `embedding-search.memory-recall`: `{ requestId?, query, queryVector?, strategy?, sessionId?, maxTokens?, tier1Only?, topKOverrides? }` — run isolated 3-tier activation competition (`tier1` quotas=6 minScore=0.15 `identity|self|preferences|constraint`; `tier2` quotas=4 minScore=0.25 `error|learning|lessons`; `tier3` quotas=6 minScore=0.35 `session|episodic|context`) with Tier-1 temporal superseding, semantic dedupe, and token budgeting.
 
@@ -26,6 +26,6 @@
 
 ## Invariants
 - Zero helper files (`helpers.mts` omitted); zero `console.*` (`NO_DIRECT_CONSOLE`); zero class instance fields (`CAPABILITY_NO_INSTANCE_FIELDS`).
-- Strategy & vector space isolation: cosine similarity only fires when `record.modelId === strategy.modelId` and vector dimensions match.
+- Strategy & vector space isolation: cosine similarity only fires when `record.modelId === strategy.modelId` and vector dimensions match; when vector comparison is unavailable within the same `topic`, symmetric Jaccard token overlap (`MEMORY_DEDUPE_LEXICAL_THRESHOLD = 0.72`, `MEMORY_DEDUPE_LEXICAL_MIN_TOKENS = 4`) deduplicates near-paraphrases without letting short texts overwrite richer memories.
 - Tier-1 temporal superseding resolves conflicting `identity|self|preferences|constraint` memories without touching Tier 2 (`error|learning|lessons`) or Tier 3 (`session|episodic|context`).
 - `1 Handler = 1 Pulso`, `NO_MIX_UPDATE_AND_PULSE`, `SINGLE_RETURN`, `MAX_BRANCH_DEPTH <= 1`, `NO_NESTED_CALL_AS_ARG`, `CONSTANTS_NO_LOGIC`, `SCHEMA_NO_LOGIC`, `TYPES_NO_LOGIC`.

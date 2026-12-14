@@ -229,6 +229,7 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
     ];
     this.updateDisposition({
       activeExecute: null,
+      activeGoBackFallback: null,
       pendingExecuteQueue: [],
       pendingEngineCall: null,
       lastCancelled: {
@@ -298,10 +299,14 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
       live &&
         (live.currentWindowId !== null || live.currentTabId !== null || live.openTabs.length > 0),
     );
+    const mergedHistory =
+      hasLiveState && live
+        ? this.mergeHydratedHistory(hydrated.history, live.history)
+        : hydrated.history;
     const merged: NavigationSessionData = hasLiveState && live
       ? {
           ...live,
-          history: live.history.length > 0 ? live.history : hydrated.history,
+          history: mergedHistory,
         }
       : {
           ...hydrated,
@@ -404,6 +409,29 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
     };
   }
 
+  private mergeHydratedHistory(
+    hydratedHistory: NavigationHistoryEntry[],
+    liveHistory: NavigationHistoryEntry[],
+  ): NavigationHistoryEntry[] {
+    let merged = hydratedHistory;
+    for (const entry of liveHistory) {
+      merged = this.appendHistoryVisit(merged, entry);
+    }
+    return merged;
+  }
+
+  private normalizeNavigationBaseUrl(rawUrl: string): string {
+    const trimmed = typeof rawUrl === 'string' ? rawUrl.trim() : '';
+    let normalized = '';
+    try {
+      const parsed = new URL(trimmed);
+      normalized = `${parsed.origin}${parsed.pathname}${parsed.search}`;
+    } catch {
+      normalized = trimmed.split('#')[0] ?? '';
+    }
+    return normalized;
+  }
+
   private appendHistoryVisit(
     history: NavigationHistoryEntry[],
     visit: { url: string; title?: string; tabId?: number; windowId?: number; visitedAt?: number },
@@ -416,8 +444,11 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
       visitedAt: visit.visitedAt ?? Date.now(),
     };
     const last = history[history.length - 1];
+    const lastBaseUrl = last ? this.normalizeNavigationBaseUrl(last.url) : '';
+    const entryBaseUrl = this.normalizeNavigationBaseUrl(entry.url);
+    const isSameBaseAsLast = Boolean(last && lastBaseUrl.length > 0 && lastBaseUrl === entryBaseUrl);
     const nextHistory =
-      last && last.url === entry.url
+      isSameBaseAsLast && last
         ? [...history.slice(0, -1), { ...last, ...entry }]
         : [...history, entry];
     return nextHistory.slice(-NAVIGATION_MAX_HISTORY_ENTRIES);
@@ -432,11 +463,17 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
       currentTitle?: string | null;
       isCurrentTabVisible?: boolean;
       openTabs?: NavigationOpenTab[];
+      replaceHistory?: NavigationHistoryEntry[];
       appendVisit?: { url: string; title?: string; tabId?: number; windowId?: number; visitedAt?: number };
     },
   ): NavigationSessionData {
     const visit = input.appendVisit;
-    const history = visit ? this.appendHistoryVisit(base.history, visit) : base.history;
+    const history =
+      input.replaceHistory !== undefined
+        ? input.replaceHistory.slice(-NAVIGATION_MAX_HISTORY_ENTRIES)
+        : visit
+          ? this.appendHistoryVisit(base.history, visit)
+          : base.history;
     const openTabs =
       input.openTabs !== undefined ? input.openTabs.slice(0, NAVIGATION_MAX_OPEN_TABS) : base.openTabs;
     const isCurrentTabVisible =
@@ -609,41 +646,204 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
     return extracted;
   }
 
-  private buildEngineResultSettledPatch(
-    result: NavigationCallResultPayload,
+  private isEmptyHistoryBackError(error?: string): boolean {
+    const text = typeof error === 'string' ? error : '';
+    return /cannot find a next page in history|no .*history/i.test(text);
+  }
+
+  private isDistinctNavigableUrl(url: string, currentUrl: string): boolean {
+    const isHttp = url.startsWith('http://') || url.startsWith('https://');
+    const candidateBase = this.normalizeNavigationBaseUrl(url);
+    const currentBase = this.normalizeNavigationBaseUrl(currentUrl);
+    return isHttp && candidateBase.length > 0 && candidateBase !== currentBase;
+  }
+
+  private findLastHistoryIndex(
+    history: NavigationHistoryEntry[],
+    targetBaseUrl: string,
+    requiredTabId: number | null,
+  ): number {
+    const reverseIdx = [...history].reverse().findIndex((entry) => {
+      const entryBaseUrl = this.normalizeNavigationBaseUrl(entry.url);
+      const matchesTab = requiredTabId === null || entry.tabId === requiredTabId;
+      return matchesTab && entryBaseUrl === targetBaseUrl;
+    });
+    return reverseIdx >= 0 ? history.length - 1 - reverseIdx : -1;
+  }
+
+  private truncateHistoryToFallbackTarget(
+    history: NavigationHistoryEntry[],
+    targetUrl: string,
+    targetTabId: number | null,
+  ): NavigationHistoryEntry[] {
+    const targetBaseUrl = this.normalizeNavigationBaseUrl(targetUrl);
+    const sameTabIdx =
+      targetTabId !== null && targetBaseUrl.length > 0
+        ? this.findLastHistoryIndex(history, targetBaseUrl, targetTabId)
+        : -1;
+    const resolvedIdx =
+      sameTabIdx >= 0
+        ? sameTabIdx
+        : targetBaseUrl.length > 0
+          ? this.findLastHistoryIndex(history, targetBaseUrl, null)
+          : -1;
+    return resolvedIdx >= 0 ? history.slice(0, resolvedIdx + 1) : history;
+  }
+
+  private findLastDistinctHistoryUrl(
+    history: NavigationHistoryEntry[],
+    currentUrl: string,
+    requiredTabId: number | null,
+  ): string | null {
+    const found = [...history].reverse().find((entry) => {
+      const candidate = typeof entry?.url === 'string' ? entry.url.trim() : '';
+      const matchesTab = requiredTabId === null || entry?.tabId === requiredTabId;
+      return matchesTab && this.isDistinctNavigableUrl(candidate, currentUrl);
+    });
+    return found ? found.url.trim() : null;
+  }
+
+  private resolvePreviousHistoryUrl(
+    session: NavigationSessionData,
+    targetTabId: number | null,
+  ): string | null {
+    const currentUrl = typeof session.currentUrl === 'string' ? session.currentUrl.trim() : '';
+    const sameTabUrl =
+      targetTabId !== null
+        ? this.findLastDistinctHistoryUrl(session.history, currentUrl, targetTabId)
+        : null;
+    const resolved = sameTabUrl
+      ? sameTabUrl
+      : this.findLastDistinctHistoryUrl(session.history, currentUrl, null);
+    return resolved;
+  }
+
+  private buildGoBackFallbackPatch(
+    fallbackUrl: string,
+    targetTabId: number | null,
+    requestId?: string,
   ): Partial<OffscreenNavigationBody> {
-    const baseSession = this.resolveSession();
+    const callId = `nav_call_${Date.now()}_${++offscreenNavTokenSequence}`;
+    return {
+      activeGoBackFallback: {
+        previousUrl: fallbackUrl,
+        tabId: targetTabId,
+        ...(requestId ? { requestId } : {}),
+      },
+      pendingEngineCall: {
+        callId,
+        ...(requestId ? { requestId } : {}),
+        name: 'navigate',
+        args: {
+          url: fallbackUrl,
+          ...(targetTabId ? { tabId: targetTabId } : {}),
+        },
+      },
+    };
+  }
+
+  private buildSettledOutcomePatch(
+    result: NavigationCallResultPayload,
+    session: NavigationSessionData,
+    activeFallback: OffscreenNavigationBody['activeGoBackFallback'],
+    reqId?: string,
+  ): Partial<OffscreenNavigationBody> {
+    const tool = activeFallback ? 'go_back' : result.name;
+    const summary = activeFallback
+      ? 'go_back restored previous URL from session history.'
+      : `${result.name} completed.`;
+    const data =
+      activeFallback && result.ok
+        ? {
+            ...(result.data ?? {}),
+            restoredFromHistory: true,
+            url: activeFallback.previousUrl,
+          }
+        : result.data;
+    let patch: Partial<OffscreenNavigationBody>;
+    if (result.ok) {
+      patch = {
+        lastCompleted: {
+          ...(reqId ? { requestId: reqId } : {}),
+          tool,
+          summary,
+          session,
+          ...(data ? { data } : {}),
+          timestamp: Date.now(),
+        },
+      };
+    } else {
+      patch = {
+        lastFailed: {
+          ...(reqId ? { requestId: reqId } : {}),
+          tool,
+          operation: tool,
+          message: result.error ?? 'Navigation failed',
+          session,
+          timestamp: Date.now(),
+        },
+      };
+    }
+    return patch;
+  }
+
+  private buildNormalResultSettledPatch(
+    result: NavigationCallResultPayload,
+    baseSession: NavigationSessionData,
+    activeFallback: OffscreenNavigationBody['activeGoBackFallback'],
+    reqId?: string,
+  ): Partial<OffscreenNavigationBody> {
+    const settledUrl =
+      result.url ?? (activeFallback && result.ok ? activeFallback.previousUrl : undefined);
     const refreshedTabs = this.extractOpenTabsFromGetTabsResult(result);
     const isHistoryTool = (NAVIGATION_HISTORY_TOOLS as readonly string[]).includes(result.name);
-    const hasHttpUrl = Boolean(result.url && result.url.startsWith('http'));
+    const hasHttpUrl = Boolean(settledUrl && settledUrl.startsWith('http'));
     const shouldAppend = Boolean(result.ok && isHistoryTool && hasHttpUrl);
     const visibilityUpdate =
       result.ok && (isHistoryTool || result.name === 'focus_tab' || result.name === 'focus_window')
         ? { isCurrentTabVisible: hasHttpUrl || result.name === 'search' }
         : {};
-    const nextSession = this.applySetSessionPatch(baseSession, {
-      ...(result.ok && result.windowId !== undefined ? { currentWindowId: result.windowId } : {}),
-      ...(result.ok && result.tabId !== undefined ? { currentTabId: result.tabId } : {}),
-      ...(result.ok && result.url ? { currentUrl: result.url } : {}),
-      ...(result.ok && result.title ? { currentTitle: result.title } : {}),
-      ...visibilityUpdate,
-      ...(refreshedTabs !== undefined ? { openTabs: refreshedTabs } : {}),
-      ...(shouldAppend && result.url
+    const isFallbackSuccess = Boolean(activeFallback && result.ok);
+    const fallbackTargetUrl = isFallbackSuccess
+      ? (activeFallback?.previousUrl ?? settledUrl ?? '')
+      : '';
+    const settledTabId =
+      result.tabId ?? activeFallback?.tabId ?? baseSession.currentTabId ?? null;
+    const truncatedHistory = isFallbackSuccess
+      ? this.truncateHistoryToFallbackTarget(
+          baseSession.history,
+          fallbackTargetUrl,
+          settledTabId,
+        )
+      : undefined;
+    const historyUpdatePatch =
+      truncatedHistory !== undefined
+        ? { replaceHistory: truncatedHistory }
+        : shouldAppend && settledUrl
         ? {
             appendVisit: {
-              url: result.url,
+              url: settledUrl,
               ...(result.title ? { title: result.title } : {}),
               ...(typeof result.tabId === 'number' ? { tabId: result.tabId } : {}),
               ...(typeof result.windowId === 'number' ? { windowId: result.windowId } : {}),
             },
           }
-        : {}),
+        : {};
+    const nextSession = this.applySetSessionPatch(baseSession, {
+      ...(result.ok && result.windowId !== undefined ? { currentWindowId: result.windowId } : {}),
+      ...(result.ok && result.tabId !== undefined ? { currentTabId: result.tabId } : {}),
+      ...(result.ok && settledUrl ? { currentUrl: settledUrl } : {}),
+      ...(result.ok && result.title ? { currentTitle: result.title } : {}),
+      ...visibilityUpdate,
+      ...(refreshedTabs !== undefined ? { openTabs: refreshedTabs } : {}),
+      ...historyUpdatePatch,
     });
     const sessionChanged =
       nextSession.currentTabId !== baseSession.currentTabId ||
       nextSession.currentWindowId !== baseSession.currentWindowId ||
       nextSession.currentUrl !== baseSession.currentUrl ||
       nextSession.isCurrentTabVisible !== baseSession.isCurrentTabVisible ||
+      nextSession.history.length !== baseSession.history.length ||
       refreshedTabs !== undefined;
     const queue = this.body?.pendingExecuteQueue ?? [];
     const nextQueued = queue[0];
@@ -651,10 +851,15 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
     const nextExecutePatch: Partial<OffscreenNavigationBody> = nextQueued
       ? this.buildStartEngineExecutePatch(nextQueued, remainingQueue)
       : { activeExecute: null, pendingEngineCall: null };
-    const activeExecute = this.body?.activeExecute;
-    const reqId = result.requestId ?? activeExecute?.requestId;
-
+    const settledSession = sessionChanged ? nextSession : baseSession;
+    const outcomePatch = this.buildSettledOutcomePatch(
+      result,
+      settledSession,
+      activeFallback,
+      reqId,
+    );
     return {
+      activeGoBackFallback: null,
       ...nextExecutePatch,
       ...(sessionChanged
         ? {
@@ -662,28 +867,34 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
             pendingStorageWrite: this.createStorageWrite(NAVIGATION_SESSION_STORAGE_KEY, nextSession),
           }
         : {}),
-      ...(result.ok
-        ? {
-            lastCompleted: {
-              ...(reqId ? { requestId: reqId } : {}),
-              tool: result.name,
-              summary: `${result.name} completed.`,
-              session: sessionChanged ? nextSession : baseSession,
-              ...(result.data ? { data: result.data } : {}),
-              timestamp: Date.now(),
-            },
-          }
-        : {
-            lastFailed: {
-              ...(reqId ? { requestId: reqId } : {}),
-              tool: result.name,
-              operation: result.name,
-              message: result.error ?? 'Navigation failed',
-              session: sessionChanged ? nextSession : baseSession,
-              timestamp: Date.now(),
-            },
-          }),
+      ...outcomePatch,
     };
+  }
+
+  private buildEngineResultSettledPatch(
+    result: NavigationCallResultPayload,
+  ): Partial<OffscreenNavigationBody> {
+    const baseSession = this.resolveSession();
+    const activeFallback = this.body?.activeGoBackFallback ?? null;
+    const activeExecute = this.body?.activeExecute;
+    const reqId = activeFallback?.requestId ?? result.requestId ?? activeExecute?.requestId;
+    const targetTabId = result.tabId ?? baseSession.currentTabId ?? null;
+    const canAttemptFallback =
+      result.name === 'go_back' &&
+      !result.ok &&
+      !activeFallback &&
+      this.isEmptyHistoryBackError(result.error);
+    const fallbackUrl = canAttemptFallback
+      ? this.resolvePreviousHistoryUrl(baseSession, targetTabId)
+      : null;
+
+    let patch: Partial<OffscreenNavigationBody>;
+    if (fallbackUrl) {
+      patch = this.buildGoBackFallbackPatch(fallbackUrl, targetTabId, reqId);
+    } else {
+      patch = this.buildNormalResultSettledPatch(result, baseSession, activeFallback, reqId);
+    }
+    return patch;
   }
 
   private upsertActiveOpenTab(
@@ -846,12 +1057,32 @@ export class OffscreenNavigationUca extends Uca<OffscreenNavigationBody> {
   ): Partial<OffscreenNavigationBody> {
     const baseSession = this.resolveSession();
     const isPageChange = event.kind === 'page-changed' && Boolean(event.url);
+    const hasHttpEventUrl =
+      Boolean(event.url) &&
+      (event.url!.startsWith('http://') || event.url!.startsWith('https://'));
+    const activeFallback = this.body?.activeGoBackFallback ?? null;
+    const eventBaseUrl = event.url ? this.normalizeNavigationBaseUrl(event.url) : '';
+    const fallbackBaseUrl = activeFallback
+      ? this.normalizeNavigationBaseUrl(activeFallback.previousUrl)
+      : '';
+    const isPendingFallbackPageChange = Boolean(
+      isPageChange &&
+        activeFallback &&
+        eventBaseUrl.length > 0 &&
+        eventBaseUrl === fallbackBaseUrl,
+    );
+    const shouldAppendVisit =
+      !isPendingFallbackPageChange &&
+      (isPageChange ||
+        ((event.kind === 'session-sync' || event.kind === 'focus-changed') &&
+          event.isCurrentTabVisible !== false &&
+          hasHttpEventUrl));
     const nextOpenTabs = this.reconcileOpenTabs(baseSession.openTabs, event);
     const currentPointerPatch = this.resolveCurrentPointerPatch(baseSession, event);
     const nextSession = this.applySetSessionPatch(baseSession, {
       ...currentPointerPatch,
       openTabs: nextOpenTabs,
-      ...(isPageChange && event.url
+      ...(shouldAppendVisit && event.url
         ? {
             appendVisit: {
               url: event.url,
