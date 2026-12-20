@@ -118,8 +118,12 @@ export const TELEMETRY_INLINE_PREVIEW_SIGNALS = [
   'firebase-ai.usage',
   'brain.completed',
   'voice.spoken',
-  'prefrontal.speak',
-  'prefrontal.aim-updated',
+  'thalamus.speak',
+  'thalamus.aim-updated',
+  'embeddings.ready',
+  'embeddings.embedded',
+  'hippocampus.ready',
+  'hippocampus.recalled',
 ] as const;
 
 export const TELEMETRY_LOG_EVENT_PREFIX = 'telemetry.logs.';

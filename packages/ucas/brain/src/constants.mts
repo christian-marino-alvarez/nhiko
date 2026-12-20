@@ -10,8 +10,6 @@ export const BRAIN_MAX_FLOW_STEPS = 12;
 
 export const BRAIN_MAX_GOAL_ATTEMPTS = 10;
 
-export const BRAIN_VISUAL_CAPTURE_RETRY_ATTEMPT = 2;
-
 export const BRAIN_REASONING_MIN_ATTEMPT = 3;
 
 export const BRAIN_REASONING_MAX_ATTEMPT = 4;

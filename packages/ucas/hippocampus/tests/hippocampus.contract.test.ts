@@ -5,7 +5,7 @@ import { SignalType as EmbeddingSearchSignalType } from '@nhiko/capability-embed
 import { SignalType as FrameWindowSignalType } from '@nhiko/capability-frame-window/constants';
 import { SignalType as StreamPipelineSignalType } from '@nhiko/capability-stream-pipeline/constants';
 import { LlmDriver, SignalType as LlmSignalType } from '@nhiko/uca-llm/constants';
-import { SignalType as PrefrontalSignalType } from '@nhiko/uca-prefrontal/constants';
+import { SignalType as ThalamusSignalType } from '@nhiko/uca-thalamus/constants';
 import { SignalType as StorageSignalType } from '@nhiko/capability-storage/constants';
 import { SignalType as ToolDispatcherSignalType } from '@nhiko/uca-tool-dispatcher/constants';
 import { ASSISTANT_STORAGE_EVENTS } from '@nhiko/uca-assistant/constants';
@@ -1152,16 +1152,16 @@ test('End-to-end OffscreenAssistantUca burst (simultaneous brain.completed + bra
       emissionOrder.push('brain.page-knowledge'),
     );
 
-    // Open PiP + mark Prefrontal listening + mark Hippocampus ready
+    // Open PiP + mark Thalamus listening + mark Hippocampus ready
     emitSignal(assistant, 'communication.changed', {
       event: ASSISTANT_STORAGE_EVENTS.PIP_OPENED,
       value: { timestamp: Date.now() },
     });
     emitSignal(
       assistant,
-      PrefrontalSignalType.STATUS_CHANGED,
+      ThalamusSignalType.STATUS_CHANGED,
       { status: 'listening', timestamp: Date.now() },
-      'offscreen-assistant:offscreen-prefrontal',
+      'offscreen-assistant:offscreen-thalamus',
     );
     emitSignal(
       assistant,
@@ -1383,9 +1383,9 @@ test('End-to-end OffscreenAssistantUca burst (simultaneous brain.completed + bra
     );
     emitSignal(
       assistant,
-      PrefrontalSignalType.STATUS_CHANGED,
+      ThalamusSignalType.STATUS_CHANGED,
       { status: 'speaking', timestamp: Date.now() },
-      'offscreen-assistant:offscreen-prefrontal',
+      'offscreen-assistant:offscreen-thalamus',
     );
     assert.equal(embedRequests.length, 1);
     const activeOp = hippo.body?.activePipelineOp as { requestId: string; activeEmbedRequestId?: string } | null;

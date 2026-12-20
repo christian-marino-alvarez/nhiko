@@ -26,7 +26,7 @@ test('mapSignalToGa4Event traces a complete request funnel with shared request_i
   let cursor: FunnelCursor = { activeRequestId: null, requestStartedAt: 0, stepIndex: 0 };
 
   const step1 = mapSignalToGa4Event(
-    { property: 'prefrontal.user-speech-end', value: {}, timestamp: 1_000 },
+    { property: 'thalamus.user-speech-end', value: {}, timestamp: 1_000 },
     cursor,
     true,
   );
@@ -104,7 +104,7 @@ test('mapSignalToGa4Event traces a complete request funnel with shared request_i
 
 test('mapSignalToGa4Event resets cursor cleanly on chitchat brain=false and maps confirmations', () => {
   const start = mapSignalToGa4Event(
-    { property: 'prefrontal.user-speech-end', value: {}, timestamp: 100 },
+    { property: 'thalamus.user-speech-end', value: {}, timestamp: 100 },
     { activeRequestId: null, requestStartedAt: 0, stepIndex: 0 },
   );
   const chitchat = mapSignalToGa4Event(
@@ -129,7 +129,7 @@ test('mapSignalToGa4Event resets cursor cleanly on chitchat brain=false and maps
 
 test('mapSignalToGa4Event derives brain_woken from unified brainAim/speech schema and ignores non-turn llm.fields', () => {
   const start = mapSignalToGa4Event(
-    { property: 'prefrontal.user-speech-end', value: {}, timestamp: 100 },
+    { property: 'thalamus.user-speech-end', value: {}, timestamp: 100 },
     resetFunnelCursor(),
   );
   const activeTurn = mapSignalToGa4Event(
@@ -185,7 +185,7 @@ test('mapSignalToGa4Event emits nhiko_req_planned once per taskId for streamed t
   let cursor: FunnelCursor = resetFunnelCursor();
 
   const received = mapSignalToGa4Event(
-    { property: 'prefrontal.user-speech-end', value: {}, timestamp: 1_000 },
+    { property: 'thalamus.user-speech-end', value: {}, timestamp: 1_000 },
     cursor,
   );
   cursor = received.nextCursor;
@@ -378,8 +378,8 @@ test('EngineTelemetry logs readable inline previews for model and error signals 
       },
     });
     emit('voice.spoken', { text: 'Listo, ya hemos bajado.' });
-    emit('prefrontal.aim-updated', { aim: { description: 'Active goal: filter by terrace' } });
-    emit('prefrontal.aim-updated', { aim: null });
+    emit('thalamus.aim-updated', { aim: { description: 'Active goal: filter by terrace' } });
+    emit('thalamus.aim-updated', { aim: null });
     emit('brain.error', { message: 'Timeout   waiting\nfor screenshot' });
     emit('llm.response', { rawText: 'A'.repeat(TELEMETRY_INLINE_PREVIEW_MAX_CHARS + 50) });
     emit('navigation.page-changed', { url: 'https://example.com' });
@@ -445,12 +445,12 @@ test('EngineTelemetry logs readable inline previews for model and error signals 
     );
     assert.equal(
       headers.some((h) =>
-        h.includes('prefrontal.aim-updated → Active goal: filter by terrace'),
+        h.includes('thalamus.aim-updated → Active goal: filter by terrace'),
       ),
       true,
     );
     assert.equal(
-      headers.some((h) => h.includes('prefrontal.aim-updated → null')),
+      headers.some((h) => h.includes('thalamus.aim-updated → null')),
       true,
     );
     assert.equal(

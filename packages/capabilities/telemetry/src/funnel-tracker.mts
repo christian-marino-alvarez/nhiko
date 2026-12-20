@@ -287,7 +287,7 @@ export function mapSignalToGa4Event(
   let event: Ga4TrackingEvent | null = null;
 
   switch (property) {
-    case 'prefrontal.user-speech-end': {
+    case 'thalamus.user-speech-end': {
       const freshCursor = resetFunnelCursor();
       activeRequestId = createId('req');
       requestStartedAt = now;
@@ -303,9 +303,9 @@ export function mapSignalToGa4Event(
       break;
     }
     case 'llm.fields': {
-      const hasPrefrontalTurn =
+      const hasThalamusTurn =
         'brainAim' in val || typeof val.speech === 'string' || typeof val.brain === 'boolean';
-      if (hasPrefrontalTurn) {
+      if (hasThalamusTurn) {
         const hasNonEmptyAim = typeof val.brainAim === 'string' && val.brainAim.trim().length > 0;
         const brainWoken = hasNonEmptyAim || val.brain === true;
         const reqId = activeRequestId ?? createId('req');
@@ -328,7 +328,7 @@ export function mapSignalToGa4Event(
       }
       break;
     }
-    case 'prefrontal.brain-turn':
+    case 'thalamus.brain-turn':
     case 'brain.turn': {
       const turnId = toShortString(val.turnId, 80);
       activeRequestId = turnId || activeRequestId || createId('req');

@@ -30,6 +30,7 @@ import type {
   ToolDispatcherConfirmationResolved,
   ToolDispatcherTaskCancelled,
   ToolDispatcherTaskCompleted,
+  ToolDispatcherVisualCaptured,
 } from '../src/types.mjs';
 
 const DEFAULT_TEST_TOOLS: Record<string, PublishedToolDescriptor> = {
@@ -3856,4 +3857,259 @@ test('form_submit and delete_user_data always require confirmation and ignore re
     });
     flush();
   }
+});
+
+test('capture_visible triggers interaction.page.inspect-viewport on HTTP tab with interaction-page catalog and enriches visual-captured (plus ok:false fallback)', (t) => {
+  const { planner, emitted, flush, invokeUcaInput, getBody } = createIntegratedHarness({
+    domainTools: {
+      'interaction-page': [DEFAULT_TEST_TOOLS['page.click_at']],
+    },
+    navigationSession: {
+      currentWindowId: 1,
+      currentTabId: 42,
+      currentUrl: 'https://portal-realty.example/listings',
+      currentTitle: 'Listings',
+      history: [],
+      updatedAt: 200,
+    },
+  });
+  t.after(() => planner.denervate());
+
+  // 1) Enriched path: capture_visible -> pendingInspectViewport -> viewport-inspected (ok: true)
+  invokeUcaInput(ToolDispatcherSignalType.CAPTURE_VISIBLE, { callId: 'cap_inspect_1' });
+  flush();
+
+  emitted.length = 0;
+  invokeUcaInput(NavigationSignalType.COMPLETED, {
+    requestId: 'cap_inspect_1',
+    tool: 'capture_visible',
+    summary: 'Captured viewport',
+    data: {
+      imageDataUrl: 'data:image/jpeg;base64,img_enriched',
+      url: 'https://portal-realty.example/listings?page=2',
+      title: 'Listings Page 2',
+      tabId: 42,
+    },
+  });
+  flush();
+
+  assert.equal(
+    emitted.filter((e) => e.signal === ToolDispatcherSignalType.VISUAL_CAPTURED).length,
+    0,
+  );
+  assert.equal(getBody().activeVisualCaptureCallId, null);
+  assert.equal(getBody().pendingCapturedVisual?.callId, 'cap_inspect_1');
+
+  const inspectCmd = emitted
+    .filter((e) => e.signal === CommunicationSignalType.SET)
+    .map((e) => e.value as { event: string; value: { requestId: string; tabId?: number } })
+    .find((p) => p.event === TOOL_DISPATCHER_STORAGE_EVENTS.INSPECT_VIEWPORT);
+  assert.ok(inspectCmd);
+  assert.equal(inspectCmd.value.requestId, 'cap_inspect_1');
+  assert.equal(inspectCmd.value.tabId, 42);
+
+  // Unrelated update while inspect-viewport is in flight clears pendingInspectViewport but preserves pendingCapturedVisual
+  invokeUcaInput(NavigationSignalType.SESSION_UPDATED, {
+    session: {
+      currentWindowId: 1,
+      currentTabId: 42,
+      currentUrl: 'https://portal-realty.example/listings?page=2',
+      currentTitle: 'Listings Page 2',
+      history: [],
+      updatedAt: 205,
+    },
+  });
+  flush();
+  assert.equal(getBody().pendingInspectViewport, null);
+  assert.equal(getBody().pendingCapturedVisual?.callId, 'cap_inspect_1');
+
+  // Mismatched requestId is ignored
+  emitted.length = 0;
+  invokeUcaInput(CommunicationSignalType.CHANGED, {
+    event: TOOL_DISPATCHER_STORAGE_EVENTS.VIEWPORT_INSPECTED,
+    key: `signal::${TOOL_DISPATCHER_STORAGE_EVENTS.VIEWPORT_INSPECTED}`,
+    value: {
+      requestId: 'wrong_request_id',
+      ok: true,
+      viewportMap: { controls: [], textExcerpt: 'ignored', hasMedia: false },
+      timestamp: Date.now(),
+    },
+  });
+  flush();
+  assert.equal(
+    emitted.filter((e) => e.signal === ToolDispatcherSignalType.VISUAL_CAPTURED).length,
+    0,
+  );
+
+  // Matching viewport-inspected enriches tool-dispatcher.visual-captured and clears pendingCapturedVisual
+  const mockViewportMap = {
+    controls: [{ tag: 'button', text: 'Next', x: 500, y: 800 }],
+    textExcerpt: 'Apartments in Bilbao',
+    hasMedia: true,
+  };
+  const mockPageControls = {
+    controls: [
+      {
+        eid: 'e1',
+        kind: 'button',
+        label: 'Apply',
+        docY: 420,
+        inViewport: true,
+        actionCategory: 'filter',
+      },
+    ],
+  };
+  const mockOutline = {
+    scrollHeight: 2400,
+    viewportHeight: 800,
+    sections: [{ heading: 'Results', docY: 120, yPct: 5 }],
+  };
+
+  invokeUcaInput(CommunicationSignalType.CHANGED, {
+    event: TOOL_DISPATCHER_STORAGE_EVENTS.VIEWPORT_INSPECTED,
+    key: `signal::${TOOL_DISPATCHER_STORAGE_EVENTS.VIEWPORT_INSPECTED}`,
+    value: {
+      requestId: 'cap_inspect_1',
+      ok: true,
+      url: 'https://portal-realty.example/listings?page=2',
+      title: 'Listings Page 2',
+      tabId: 42,
+      viewportMap: mockViewportMap,
+      pageControls: mockPageControls,
+      outline: mockOutline,
+      timestamp: Date.now(),
+    },
+  });
+  flush();
+
+  const enrichedCaptured = emitted.filter(
+    (e) => e.signal === ToolDispatcherSignalType.VISUAL_CAPTURED,
+  );
+  assert.equal(enrichedCaptured.length, 1);
+  const capturedPayload = enrichedCaptured[0].value as ToolDispatcherVisualCaptured;
+  assert.equal(capturedPayload.callId, 'cap_inspect_1');
+  assert.equal(capturedPayload.imageDataUrl, 'data:image/jpeg;base64,img_enriched');
+  assert.deepEqual(capturedPayload.viewportMap, mockViewportMap);
+  assert.deepEqual(capturedPayload.pageControls, mockPageControls);
+  assert.deepEqual(capturedPayload.outline, mockOutline);
+  assert.equal(getBody().pendingCapturedVisual, null);
+
+  // 2) Fallback path: viewport-inspected { ok: false } emits visual-captured with imageDataUrl alone
+  emitted.length = 0;
+  invokeUcaInput(ToolDispatcherSignalType.CAPTURE_VISIBLE, { callId: 'cap_inspect_fail' });
+  flush();
+  invokeUcaInput(NavigationSignalType.COMPLETED, {
+    requestId: 'cap_inspect_fail',
+    tool: 'capture_visible',
+    summary: 'Captured viewport',
+    data: {
+      imageDataUrl: 'data:image/jpeg;base64,img_fallback',
+    },
+  });
+  flush();
+
+  emitted.length = 0;
+  invokeUcaInput(CommunicationSignalType.CHANGED, {
+    event: TOOL_DISPATCHER_STORAGE_EVENTS.VIEWPORT_INSPECTED,
+    key: `signal::${TOOL_DISPATCHER_STORAGE_EVENTS.VIEWPORT_INSPECTED}`,
+    value: {
+      requestId: 'cap_inspect_fail',
+      ok: false,
+      viewportMap: { controls: [], textExcerpt: 'ignored', hasMedia: false },
+      timestamp: Date.now(),
+    },
+  });
+  flush();
+
+  const fallbackCaptured = emitted.filter(
+    (e) => e.signal === ToolDispatcherSignalType.VISUAL_CAPTURED,
+  );
+  assert.equal(fallbackCaptured.length, 1);
+  const fallbackPayload = fallbackCaptured[0].value as ToolDispatcherVisualCaptured;
+  assert.equal(fallbackPayload.callId, 'cap_inspect_fail');
+  assert.equal(fallbackPayload.imageDataUrl, 'data:image/jpeg;base64,img_fallback');
+  assert.equal(fallbackPayload.viewportMap, undefined);
+  assert.equal(fallbackPayload.pageControls, undefined);
+  assert.equal(fallbackPayload.outline, undefined);
+  assert.equal(getBody().pendingCapturedVisual, null);
+});
+
+test('page.fill_at with sensitive: true enforces non-rememberable form_submit confirmation even when form_fill is granted', (t) => {
+  const { planner, emitted, flush, invokeUcaInput, getBody } = createIntegratedHarness({
+    sitePermissions: {
+      'https://trusted-form.example': {
+        form_fill: { granted: true, grantedAt: 1000 },
+        filters: { granted: true, grantedAt: 1000 },
+        page_interaction: { granted: true, grantedAt: 1000 },
+      },
+    },
+    navigationSession: {
+      currentWindowId: 1,
+      currentTabId: 42,
+      currentUrl: 'https://trusted-form.example/checkout',
+      currentTitle: 'Checkout',
+      history: [],
+      updatedAt: 210,
+    },
+  });
+  t.after(() => planner.denervate());
+
+  invokeUcaInput(ToolDispatcherSignalType.DISPATCH_TASK, {
+    taskId: 'task_sensitive_fill',
+    goal: 'Fill contact email field',
+    stepAim: 'Enter contact email',
+    language: 'es',
+    actions: [
+      {
+        tool: 'page.fill_at',
+        args: {
+          eid: 'email_1',
+          value: 'user@example.com',
+          actionCategory: 'form_fill',
+          sensitive: true,
+        },
+      },
+    ],
+  });
+  flush();
+
+  const conf = emitted.find(
+    (e) => e.signal === ToolDispatcherSignalType.CONFIRMATION_REQUIRED,
+  )?.value as ToolDispatcherConfirmationRequired | undefined;
+  assert.ok(conf);
+  assert.equal(conf.category, 'form_submit');
+  assert.equal(conf.rememberable, false);
+  assert.equal(conf.rememberVoiceCommand, undefined);
+  assert.equal(
+    emitted
+      .filter((e) => e.signal === CommunicationSignalType.SET)
+      .filter(
+        (e) =>
+          (e.value as { event?: string }).event ===
+          TOOL_DISPATCHER_STORAGE_EVENTS.INTERACTION_PAGE_CALL,
+      ).length,
+    0,
+  );
+
+  emitted.length = 0;
+  invokeUcaInput(ToolDispatcherSignalType.CONFIRMATION_DECISION, {
+    taskId: 'task_sensitive_fill',
+    confirmationId: conf.confirmationId,
+    approved: true,
+    rememberForSite: true,
+    source: 'pip',
+  });
+  flush();
+
+  // Never persists form_submit into sitePermissions even when rememberForSite: true
+  assert.equal(emitted.filter((e) => e.signal === StorageSignalType.SET).length, 0);
+  assert.equal(getBody().sitePermissions['https://trusted-form.example']?.form_submit, undefined);
+
+  const pageCall = emitted
+    .filter((e) => e.signal === CommunicationSignalType.SET)
+    .map((e) => e.value as { event: string; value: { callId: string; args: Record<string, unknown> } })
+    .find((p) => p.event === TOOL_DISPATCHER_STORAGE_EVENTS.INTERACTION_PAGE_CALL);
+  assert.ok(pageCall);
+  assert.equal(pageCall.value.args.confirmed, true);
+  assert.equal(pageCall.value.args.sensitive, true);
 });

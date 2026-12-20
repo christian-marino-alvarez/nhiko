@@ -15,7 +15,7 @@ import type {
 import { SignalType as HearingSignalType } from '@nhiko/uca-hearing/constants';
 import type { TranscriptDelta } from '@nhiko/uca-hearing/types';
 import { SignalType as HippocampusSignalType } from '@nhiko/uca-hippocampus/constants';
-import { SignalType as PrefrontalSignalType } from '@nhiko/uca-prefrontal/constants';
+import { SignalType as ThalamusSignalType } from '@nhiko/uca-thalamus/constants';
 import { SignalType as VoiceSignalType } from '@nhiko/uca-voice/constants';
 import { ASSISTANT_STORAGE_EVENTS, SignalType as AssistantSignalType } from '../src/constants.mjs';
 import { OffscreenAssistantUca } from '../src/engine/offscreen.mjs';
@@ -60,21 +60,21 @@ function createAssistant(): OffscreenAssistantUca {
   );
   emitSignal(
     assistant,
-    PrefrontalSignalType.STATUS_CHANGED,
+    ThalamusSignalType.STATUS_CHANGED,
     { status: 'listening', timestamp: Date.now() },
-    'offscreen-assistant:offscreen-prefrontal',
+    'offscreen-assistant:offscreen-thalamus',
   );
   return assistant;
 }
 
-test('superseded_by_turn keeps hasActiveBrainTurn, skips prefrontal.brain-cancelled, and emits brain_preempted directly while background gate stays open', () => {
+test('superseded_by_turn keeps hasActiveBrainTurn, skips thalamus.brain-cancelled, and emits brain_preempted directly while background gate stays open', () => {
   const assistant = createAssistant();
-  const cancelledToPrefrontal: unknown[] = [];
+  const cancelledToThalamus: unknown[] = [];
   const cingulateEvals: CingulateEvaluatePayload[] = [];
   const gateEvents: CingulateSetGatePayload[] = [];
 
-  listenSignal(assistant, PrefrontalSignalType.BRAIN_CANCELLED, (v) =>
-    cancelledToPrefrontal.push(v),
+  listenSignal(assistant, ThalamusSignalType.BRAIN_CANCELLED, (v) =>
+    cancelledToThalamus.push(v),
   );
   listenSignal<CingulateEvaluatePayload>(assistant, CingulateSignalType.EVALUATE, (v) =>
     cingulateEvals.push(v),
@@ -86,13 +86,13 @@ test('superseded_by_turn keeps hasActiveBrainTurn, skips prefrontal.brain-cancel
   // Start a new turn so hasActiveBrainTurn === true (background gate remains open)
   emitSignal(
     assistant,
-    PrefrontalSignalType.BRAIN_TURN,
+    ThalamusSignalType.BRAIN_TURN,
     {
       turnId: 'turn-2',
       userMessage: 'Busca mejor en Bilbao',
       timestamp: Date.now(),
     },
-    'offscreen-assistant:offscreen-prefrontal',
+    'offscreen-assistant:offscreen-thalamus',
   );
   assert.equal(assistant.body?.hasActiveBrainTurn, true);
   assert.equal(assistant.body?.cingulateGateOpen, true);
@@ -116,9 +116,9 @@ test('superseded_by_turn keeps hasActiveBrainTurn, skips prefrontal.brain-cancel
     'offscreen-assistant:offscreen-brain',
   );
 
-  // Must NOT clear hasActiveBrainTurn or forward brain.cancelled to Prefrontal; dispatches brain_preempted directly
+  // Must NOT clear hasActiveBrainTurn or forward brain.cancelled to Thalamus; dispatches brain_preempted directly
   assert.equal(assistant.body?.hasActiveBrainTurn, true);
-  assert.equal(cancelledToPrefrontal.length, 0);
+  assert.equal(cancelledToThalamus.length, 0);
   assert.equal(cingulateEvals.length, 1);
   assert.equal(cingulateEvals[0].event, 'brain_preempted');
   assert.equal(cingulateEvals[0].goalStatus, 'preempted');
@@ -145,22 +145,22 @@ test('superseded_by_turn keeps hasActiveBrainTurn, skips prefrontal.brain-cancel
   assert.equal(cingulateEvals[1].event, 'brain_completed');
   assert.equal(assistant.body?.cingulateGateOpen, true);
 
-  // Prefrontal narrates -> TTS starts -> background gate remains open
+  // Thalamus narrates -> TTS starts -> background gate remains open
   emitSignal(
     assistant,
-    PrefrontalSignalType.SPEAK,
+    ThalamusSignalType.SPEAK,
     { text: 'Ya tienes los pisos en Bilbao.' },
-    'offscreen-assistant:offscreen-prefrontal',
+    'offscreen-assistant:offscreen-thalamus',
   );
   assert.equal(assistant.body?.isVoiceSpeaking, true);
   assert.equal(assistant.body?.cingulateGateOpen, true);
 
-  // Voice finishes while Prefrontal is listening -> gate stays open with no toggle spam
+  // Voice finishes while Thalamus is listening -> gate stays open with no toggle spam
   emitSignal(
     assistant,
-    PrefrontalSignalType.STATUS_CHANGED,
+    ThalamusSignalType.STATUS_CHANGED,
     { status: 'listening', timestamp: Date.now() },
-    'offscreen-assistant:offscreen-prefrontal',
+    'offscreen-assistant:offscreen-thalamus',
   );
   assert.equal(assistant.body?.cingulateGateOpen, true);
   emitSignal(
@@ -198,12 +198,12 @@ test('Background gate stays open across status thinking, speech stream, brain.fa
 
   assert.equal(assistant.body?.cingulateGateOpen, true);
 
-  // Prefrontal thinking + streaming speech keeps background gate open
+  // Thalamus thinking + streaming speech keeps background gate open
   emitSignal(
     assistant,
-    PrefrontalSignalType.STATUS_CHANGED,
+    ThalamusSignalType.STATUS_CHANGED,
     { status: 'thinking', timestamp: Date.now() },
-    'offscreen-assistant:offscreen-prefrontal',
+    'offscreen-assistant:offscreen-thalamus',
   );
   assert.equal(assistant.body?.cingulateGateOpen, true);
   const speechStream = new ReadableStream<string>({
@@ -214,9 +214,9 @@ test('Background gate stays open across status thinking, speech stream, brain.fa
   });
   emitSignal(
     assistant,
-    PrefrontalSignalType.SPEECH_STREAM,
+    ThalamusSignalType.SPEECH_STREAM,
     { stream: speechStream },
-    'offscreen-assistant:offscreen-prefrontal',
+    'offscreen-assistant:offscreen-thalamus',
   );
   assert.equal(assistant.body?.isVoiceSpeaking, true);
   assert.equal(assistant.body?.cingulateGateOpen, true);
@@ -239,9 +239,9 @@ test('Background gate stays open across status thinking, speech stream, brain.fa
 
   emitSignal(
     assistant,
-    PrefrontalSignalType.STATUS_CHANGED,
+    ThalamusSignalType.STATUS_CHANGED,
     { status: 'listening', timestamp: Date.now() },
-    'offscreen-assistant:offscreen-prefrontal',
+    'offscreen-assistant:offscreen-thalamus',
   );
   assert.equal(assistant.body?.cingulateGateOpen, true);
 
@@ -259,20 +259,20 @@ test('Background gate stays open across status thinking, speech stream, brain.fa
   assistant.denervate();
 });
 
-test('barge-in brain.cancelled preserves existing behavior (clears hasActiveBrainTurn and forwards to Prefrontal)', () => {
+test('barge-in brain.cancelled preserves existing behavior (clears hasActiveBrainTurn and forwards to Thalamus)', () => {
   const assistant = createAssistant();
-  const cancelledToPrefrontal: Array<{ pausedGoal?: string; reason?: string }> = [];
-  listenSignal<(typeof cancelledToPrefrontal)[number]>(
+  const cancelledToThalamus: Array<{ pausedGoal?: string; reason?: string }> = [];
+  listenSignal<(typeof cancelledToThalamus)[number]>(
     assistant,
-    PrefrontalSignalType.BRAIN_CANCELLED,
-    (v) => cancelledToPrefrontal.push(v),
+    ThalamusSignalType.BRAIN_CANCELLED,
+    (v) => cancelledToThalamus.push(v),
   );
 
   emitSignal(
     assistant,
-    PrefrontalSignalType.BRAIN_TURN,
+    ThalamusSignalType.BRAIN_TURN,
     { turnId: 'turn-1', userMessage: 'Abre filtros', timestamp: Date.now() },
-    'offscreen-assistant:offscreen-prefrontal',
+    'offscreen-assistant:offscreen-thalamus',
   );
   assert.equal(assistant.body?.hasActiveBrainTurn, true);
 
@@ -284,9 +284,9 @@ test('barge-in brain.cancelled preserves existing behavior (clears hasActiveBrai
   );
 
   assert.equal(assistant.body?.hasActiveBrainTurn, false);
-  assert.equal(cancelledToPrefrontal.length, 1);
-  assert.equal(cancelledToPrefrontal[0].pausedGoal, 'Abrir filtros');
-  assert.equal(cancelledToPrefrontal[0].reason, 'barge-in');
+  assert.equal(cancelledToThalamus.length, 1);
+  assert.equal(cancelledToThalamus[0].pausedGoal, 'Abrir filtros');
+  assert.equal(cancelledToThalamus[0].reason, 'barge-in');
 
   assistant.denervate();
 });
@@ -316,9 +316,9 @@ test('Deterministic user-data fast-path (save_user_data discard) dispatches brai
 
   emitSignal(
     assistant,
-    PrefrontalSignalType.BRAIN_TURN,
+    ThalamusSignalType.BRAIN_TURN,
     { turnId: 'turn-ud', userMessage: 'Descarta este piso porque es muy oscuro', timestamp: Date.now() },
-    'offscreen-assistant:offscreen-prefrontal',
+    'offscreen-assistant:offscreen-thalamus',
   );
   assert.equal(assistant.body?.hasPendingUserTurnEvaluation, true);
   assert.equal(assistant.body?.cingulateGateOpen, true);
@@ -385,13 +385,13 @@ test('evaluate_user_turn tool none with explicit aim dispatches goalStatus noop 
 
   emitSignal(
     assistant,
-    PrefrontalSignalType.BRAIN_TURN,
+    ThalamusSignalType.BRAIN_TURN,
     {
       turnId: 'turn-noop',
       userMessage: 'Activa el filtro de garaje',
       timestamp: Date.now(),
     },
-    'offscreen-assistant:offscreen-prefrontal',
+    'offscreen-assistant:offscreen-thalamus',
   );
   assert.equal(assistant.body?.cingulateGateOpen, true);
 
@@ -443,24 +443,24 @@ test('assistant.available deduplicates identical signatures and resets on check-
 
   emitSignal(
     assistant,
-    PrefrontalSignalType.AVAILABLE,
+    ThalamusSignalType.AVAILABLE,
     { status: 'ready', available: true, isLocalFeasible: true },
-    'offscreen-assistant:offscreen-prefrontal',
+    'offscreen-assistant:offscreen-thalamus',
   );
   emitSignal(
     assistant,
-    PrefrontalSignalType.AVAILABLE,
+    ThalamusSignalType.AVAILABLE,
     { status: 'ready', available: true, isLocalFeasible: true },
-    'offscreen-assistant:offscreen-prefrontal',
+    'offscreen-assistant:offscreen-thalamus',
   );
   assert.equal(commSets.length, 1);
 
   // Changing signature emits again
   emitSignal(
     assistant,
-    PrefrontalSignalType.AVAILABLE,
+    ThalamusSignalType.AVAILABLE,
     { status: 'downloadable', available: false, isLocalFeasible: true },
-    'offscreen-assistant:offscreen-prefrontal',
+    'offscreen-assistant:offscreen-thalamus',
   );
   assert.equal(commSets.length, 2);
 
@@ -475,9 +475,9 @@ test('assistant.available deduplicates identical signatures and resets on check-
 
   emitSignal(
     assistant,
-    PrefrontalSignalType.AVAILABLE,
+    ThalamusSignalType.AVAILABLE,
     { status: 'downloadable', available: false, isLocalFeasible: true },
-    'offscreen-assistant:offscreen-prefrontal',
+    'offscreen-assistant:offscreen-thalamus',
   );
   assert.equal(commSets.length, 3);
 
@@ -489,13 +489,13 @@ test('assistant.available deduplicates identical signatures and resets on check-
     { event: AssistantSignalType.CONFIGURE, value: { language: 'es' } },
     'offscreen-assistant:communication',
   );
-  // Prefrontal may respond synchronously on configure; emitting another distinct/fresh probe confirms reset
+  // Thalamus may respond synchronously on configure; emitting another distinct/fresh probe confirms reset
   const countAfterConfigure = commSets.length;
   emitSignal(
     assistant,
-    PrefrontalSignalType.AVAILABLE,
+    ThalamusSignalType.AVAILABLE,
     { status: 'downloadable', available: false, isLocalFeasible: true },
-    'offscreen-assistant:offscreen-prefrontal',
+    'offscreen-assistant:offscreen-thalamus',
   );
   assert.ok(commSets.length > countBeforeConfigure);
   assert.equal(
@@ -506,9 +506,9 @@ test('assistant.available deduplicates identical signatures and resets on check-
   const countAfterEmit = commSets.length;
   emitSignal(
     assistant,
-    PrefrontalSignalType.AVAILABLE,
+    ThalamusSignalType.AVAILABLE,
     { status: 'downloadable', available: false, isLocalFeasible: true },
-    'offscreen-assistant:offscreen-prefrontal',
+    'offscreen-assistant:offscreen-thalamus',
   );
   assert.equal(commSets.length, countAfterEmit);
 
@@ -559,9 +559,9 @@ test('Mute and PiP close close gate, clear activeCingulateWriteRequestId and isV
 
   emitSignal(
     assistant,
-    PrefrontalSignalType.SPEAK,
+    ThalamusSignalType.SPEAK,
     { text: 'Hablando...' },
-    'offscreen-assistant:offscreen-prefrontal',
+    'offscreen-assistant:offscreen-thalamus',
   );
   assert.equal(assistant.body?.isVoiceSpeaking, true);
   assert.equal(assistant.body?.cingulateGateOpen, true);
@@ -589,7 +589,7 @@ test('Mute and PiP close close gate, clear activeCingulateWriteRequestId and isV
   assistant.denervate();
 });
 
-test('Mute defense-in-depth drops prefrontal speech-stream/speak and barge-in inspector chunks while inactive', async () => {
+test('Mute defense-in-depth drops thalamus speech-stream/speak and barge-in inspector chunks while inactive', async () => {
   const assistant = createAssistant();
   const voiceStreams: unknown[] = [];
   const voiceSpeaks: unknown[] = [];
@@ -613,15 +613,15 @@ test('Mute defense-in-depth drops prefrontal speech-stream/speak and barge-in in
   });
   emitSignal(
     assistant,
-    PrefrontalSignalType.SPEECH_STREAM,
+    ThalamusSignalType.SPEECH_STREAM,
     { stream: mutedStream },
-    'offscreen-assistant:offscreen-prefrontal',
+    'offscreen-assistant:offscreen-thalamus',
   );
   emitSignal(
     assistant,
-    PrefrontalSignalType.SPEAK,
+    ThalamusSignalType.SPEAK,
     { text: 'Tampoco debe reproducirse.' },
-    'offscreen-assistant:offscreen-prefrontal',
+    'offscreen-assistant:offscreen-thalamus',
   );
   assert.equal(voiceStreams.length, 0);
   assert.equal(voiceSpeaks.length, 0);
@@ -691,9 +691,9 @@ test('Asymmetric Cingulate idle gate does not open on voice.stopped or onUserSpe
   const assistant = createAssistant();
   const registry = (assistant as unknown as { registry?: Map<string, { pulse?: () => void }> })
     .registry;
-  const prefrontal = registry?.get('offscreen-assistant:offscreen-prefrontal');
-  if (prefrontal) {
-    prefrontal.pulse = () => {};
+  const thalamus = registry?.get('offscreen-assistant:offscreen-thalamus');
+  if (thalamus) {
+    thalamus.pulse = () => {};
   }
   const voice = registry?.get('offscreen-assistant:offscreen-voice');
   if (voice) {
@@ -711,9 +711,9 @@ test('Asymmetric Cingulate idle gate does not open on voice.stopped or onUserSpe
     // Active turns, waiting status, voice, speech, barge-in, and confirmations keep background gate open
     emitSignal(
       assistant,
-      PrefrontalSignalType.STATUS_CHANGED,
+      ThalamusSignalType.STATUS_CHANGED,
       { status: 'waiting', timestamp: Date.now() },
-      'offscreen-assistant:offscreen-prefrontal',
+      'offscreen-assistant:offscreen-thalamus',
     );
     assert.equal(assistant.body?.cingulateGateOpen, true);
 
@@ -722,9 +722,9 @@ test('Asymmetric Cingulate idle gate does not open on voice.stopped or onUserSpe
 
     emitSignal(
       assistant,
-      PrefrontalSignalType.STATUS_CHANGED,
+      ThalamusSignalType.STATUS_CHANGED,
       { status: 'listening', timestamp: Date.now() },
-      'offscreen-assistant:offscreen-prefrontal',
+      'offscreen-assistant:offscreen-thalamus',
     );
     assert.equal(assistant.body?.cingulateGateOpen, true);
 
@@ -794,9 +794,9 @@ test('Asymmetric Cingulate idle gate does not open on voice.stopped or onUserSpe
     listenSignal(assistant, VoiceSignalType.STOP, (v) => voiceStops.push(v));
     emitSignal(
       assistant,
-      PrefrontalSignalType.SPEAK,
+      ThalamusSignalType.SPEAK,
       { text: 'Probando barge-in.' },
-      'offscreen-assistant:offscreen-prefrontal',
+      'offscreen-assistant:offscreen-thalamus',
     );
     assert.equal(assistant.body?.cingulateGateOpen, true);
     streamController?.enqueue({
@@ -864,9 +864,9 @@ test('Asymmetric Cingulate idle gate does not open on voice.stopped or onUserSpe
     // 3. cingulate.ready(false) closes gate; cingulate.ready(true) re-opens even while status is waiting
     emitSignal(
       assistant,
-      PrefrontalSignalType.STATUS_CHANGED,
+      ThalamusSignalType.STATUS_CHANGED,
       { status: 'waiting', timestamp: Date.now() },
-      'offscreen-assistant:offscreen-prefrontal',
+      'offscreen-assistant:offscreen-thalamus',
     );
     emitSignal(
       assistant,
@@ -894,23 +894,23 @@ test('Asymmetric Cingulate idle gate does not open on voice.stopped or onUserSpe
   }
 });
 
-test('Confirmation relay forwards required/decision/resolved and hard-locks new prefrontal.brain-turn', () => {
+test('Confirmation relay forwards required/decision/resolved and hard-locks new thalamus.brain-turn', () => {
   const assistant = createAssistant();
-  const toPrefrontalRequired: Array<{ confirmationId: string }> = [];
-  const toPrefrontalResolved: Array<{ confirmationId: string; status: string }> = [];
+  const toThalamusRequired: Array<{ confirmationId: string }> = [];
+  const toThalamusResolved: Array<{ confirmationId: string; status: string }> = [];
   const toBrainResponse: Array<{ confirmationId: string; approved: boolean }> = [];
   const brainTurns: unknown[] = [];
   const hippoRecalls: unknown[] = [];
 
-  listenSignal<(typeof toPrefrontalRequired)[number]>(
+  listenSignal<(typeof toThalamusRequired)[number]>(
     assistant,
-    PrefrontalSignalType.CONFIRMATION_REQUIRED,
-    (v) => toPrefrontalRequired.push(v),
+    ThalamusSignalType.CONFIRMATION_REQUIRED,
+    (v) => toThalamusRequired.push(v),
   );
-  listenSignal<(typeof toPrefrontalResolved)[number]>(
+  listenSignal<(typeof toThalamusResolved)[number]>(
     assistant,
-    PrefrontalSignalType.CONFIRMATION_RESOLVED,
-    (v) => toPrefrontalResolved.push(v),
+    ThalamusSignalType.CONFIRMATION_RESOLVED,
+    (v) => toThalamusResolved.push(v),
   );
   listenSignal<(typeof toBrainResponse)[number]>(
     assistant,
@@ -937,24 +937,24 @@ test('Confirmation relay forwards required/decision/resolved and hard-locks new 
   );
 
   assert.equal(assistant.body?.activePendingConfirmation?.confirmationId, 'conf-1');
-  assert.equal(toPrefrontalRequired.length, 1);
-  assert.equal(toPrefrontalRequired[0].confirmationId, 'conf-1');
+  assert.equal(toThalamusRequired.length, 1);
+  assert.equal(toThalamusRequired[0].confirmationId, 'conf-1');
 
-  // Hard lock: prefrontal.brain-turn must be ignored while activePendingConfirmation is set
+  // Hard lock: thalamus.brain-turn must be ignored while activePendingConfirmation is set
   emitSignal(
     assistant,
-    PrefrontalSignalType.BRAIN_TURN,
+    ThalamusSignalType.BRAIN_TURN,
     { turnId: 'turn-blocked', userMessage: 'Busca otra cosa', timestamp: Date.now() },
-    'offscreen-assistant:offscreen-prefrontal',
+    'offscreen-assistant:offscreen-thalamus',
   );
   assert.equal(brainTurns.length, 0);
   assert.equal(hippoRecalls.length, 0);
   assert.equal(assistant.body?.stagedBrainTurnPayload ?? null, null);
 
-  // Prefrontal voice decision clears lock and relays brain.confirmation-response
+  // Thalamus voice decision clears lock and relays brain.confirmation-response
   emitSignal(
     assistant,
-    PrefrontalSignalType.CONFIRMATION_DECISION,
+    ThalamusSignalType.CONFIRMATION_DECISION,
     {
       taskId: 'task-1',
       confirmationId: 'conf-1',
@@ -962,14 +962,14 @@ test('Confirmation relay forwards required/decision/resolved and hard-locks new 
       source: 'voice',
       timestamp: Date.now(),
     },
-    'offscreen-assistant:offscreen-prefrontal',
+    'offscreen-assistant:offscreen-thalamus',
   );
   assert.equal(assistant.body?.activePendingConfirmation, null);
   assert.equal(toBrainResponse.length, 1);
   assert.equal(toBrainResponse[0].confirmationId, 'conf-1');
   assert.equal(toBrainResponse[0].approved, true);
 
-  // Brain confirmation-resolved relays to Prefrontal
+  // Brain confirmation-resolved relays to Thalamus
   emitSignal(
     assistant,
     BrainSignalType.CONFIRMATION_RESOLVED,
@@ -981,8 +981,8 @@ test('Confirmation relay forwards required/decision/resolved and hard-locks new 
     },
     'offscreen-assistant:offscreen-brain',
   );
-  assert.equal(toPrefrontalResolved.length, 1);
-  assert.equal(toPrefrontalResolved[0].status, 'approved');
+  assert.equal(toThalamusResolved.length, 1);
+  assert.equal(toThalamusResolved[0].status, 'approved');
 
   // Mismatched confirmation-resolved does NOT wipe a newer active confirmation
   emitSignal(
@@ -1016,17 +1016,17 @@ test('Confirmation relay forwards required/decision/resolved and hard-locks new 
   assistant.denervate();
 });
 
-test('Barge-in during activePendingConfirmation stops TTS and cancels Prefrontal without cancelling Brain', async () => {
+test('Barge-in during activePendingConfirmation stops TTS and cancels Thalamus without cancelling Brain', async () => {
   const assistant = createAssistant();
   const voiceStops: unknown[] = [];
-  const prefrontalCancels: Array<{ reason?: string; includeBargeInDirective?: boolean }> = [];
+  const thalamusCancels: Array<{ reason?: string; includeBargeInDirective?: boolean }> = [];
   const brainCancels: unknown[] = [];
 
   listenSignal(assistant, VoiceSignalType.STOP, (v) => voiceStops.push(v));
-  listenSignal<(typeof prefrontalCancels)[number]>(
+  listenSignal<(typeof thalamusCancels)[number]>(
     assistant,
-    PrefrontalSignalType.CANCEL,
-    (v) => prefrontalCancels.push(v),
+    ThalamusSignalType.CANCEL,
+    (v) => thalamusCancels.push(v),
   );
   listenSignal(assistant, BrainSignalType.CANCEL, (v) => brainCancels.push(v));
 
@@ -1043,12 +1043,12 @@ test('Barge-in during activePendingConfirmation stops TTS and cancels Prefrontal
     'offscreen-assistant:offscreen-hearing',
   );
 
-  // Brain turn starts and requires confirmation while Prefrontal speaks the prompt
+  // Brain turn starts and requires confirmation while Thalamus speaks the prompt
   emitSignal(
     assistant,
-    PrefrontalSignalType.BRAIN_TURN,
+    ThalamusSignalType.BRAIN_TURN,
     { turnId: 'turn-conf', userMessage: 'Borra este piso', timestamp: Date.now() },
-    'offscreen-assistant:offscreen-prefrontal',
+    'offscreen-assistant:offscreen-thalamus',
   );
   assert.equal(assistant.body?.hasActiveBrainTurn, true);
 
@@ -1068,14 +1068,14 @@ test('Barge-in during activePendingConfirmation stops TTS and cancels Prefrontal
   );
   emitSignal(
     assistant,
-    PrefrontalSignalType.SPEAK,
+    ThalamusSignalType.SPEAK,
     { text: 'Para confirmar, di Confirmo borrar piso.' },
-    'offscreen-assistant:offscreen-prefrontal',
+    'offscreen-assistant:offscreen-thalamus',
   );
   assert.equal(assistant.body?.status, 'speaking');
   assert.equal(assistant.body?.isVoiceSpeaking, true);
 
-  // User barges in while Prefrontal announces confirmation
+  // User barges in while Thalamus announces confirmation
   streamController?.enqueue({
     delta: 'Confirmo',
     accumulated: 'Confirmo',
@@ -1086,8 +1086,8 @@ test('Barge-in during activePendingConfirmation stops TTS and cancels Prefrontal
   await new Promise((resolve) => setTimeout(resolve, 10));
 
   assert.equal(voiceStops.length, 1);
-  assert.equal(prefrontalCancels.length, 1);
-  assert.equal(prefrontalCancels[0].includeBargeInDirective, false);
+  assert.equal(thalamusCancels.length, 1);
+  assert.equal(thalamusCancels[0].includeBargeInDirective, false);
   assert.equal(brainCancels.length, 0);
   assert.equal(assistant.body?.hasActiveBrainTurn, true);
   assert.equal(assistant.body?.isVoiceSpeaking, false);
@@ -1178,7 +1178,7 @@ test('onUserSpeechStart aborts pre-speaking TTS when isVoiceSpeaking is true unl
   const speechStarts: Array<{ timestamp: number }> = [];
 
   listenSignal<{ timestamp: number }>(assistant, VoiceSignalType.STOP, (v) => voiceStops.push(v));
-  listenSignal<{ timestamp: number }>(assistant, PrefrontalSignalType.USER_SPEECH_START, (v) =>
+  listenSignal<{ timestamp: number }>(assistant, ThalamusSignalType.USER_SPEECH_START, (v) =>
     speechStarts.push(v),
   );
 
@@ -1203,9 +1203,9 @@ test('onUserSpeechStart aborts pre-speaking TTS when isVoiceSpeaking is true unl
   });
   emitSignal(
     assistant,
-    PrefrontalSignalType.SPEECH_STREAM,
+    ThalamusSignalType.SPEECH_STREAM,
     { stream: ttsStream },
-    'offscreen-assistant:offscreen-prefrontal',
+    'offscreen-assistant:offscreen-thalamus',
   );
   assert.equal(assistant.body?.isVoiceSpeaking, true);
   assert.notEqual(assistant.body?.status, 'speaking');
@@ -1255,9 +1255,9 @@ test('onUserSpeechStart aborts pre-speaking TTS when isVoiceSpeaking is true unl
   });
   emitSignal(
     assistant,
-    PrefrontalSignalType.SPEECH_STREAM,
+    ThalamusSignalType.SPEECH_STREAM,
     { stream: ttsConfirmStream },
-    'offscreen-assistant:offscreen-prefrontal',
+    'offscreen-assistant:offscreen-thalamus',
   );
   assert.equal(assistant.body?.isVoiceSpeaking, true);
 
@@ -1357,13 +1357,13 @@ test('PagesAssistantUca dispatches unwrapped @onStorageChanged events via dispat
 
 test('Confirmation relay propagates summaries, category, origin, rememberable, rememberVoiceCommand, and rememberForSite intact', () => {
   const assistant = createAssistant();
-  const toPrefrontalRequired: Array<Record<string, unknown>> = [];
+  const toThalamusRequired: Array<Record<string, unknown>> = [];
   const toBrainResponses: Array<Record<string, unknown>> = [];
 
   listenSignal<Record<string, unknown>>(
     assistant,
-    PrefrontalSignalType.CONFIRMATION_REQUIRED,
-    (v) => toPrefrontalRequired.push(v),
+    ThalamusSignalType.CONFIRMATION_REQUIRED,
+    (v) => toThalamusRequired.push(v),
   );
   listenSignal<Record<string, unknown>>(
     assistant,
@@ -1391,16 +1391,16 @@ test('Confirmation relay propagates summaries, category, origin, rememberable, r
     'offscreen-assistant:offscreen-brain',
   );
 
-  assert.equal(toPrefrontalRequired.length, 1);
-  assert.deepEqual(toPrefrontalRequired[0].summaries, ['Precio máximo 1200 €', '2 habitaciones']);
-  assert.equal(toPrefrontalRequired[0].category, 'filters');
-  assert.equal(toPrefrontalRequired[0].origin, 'https://portal.example');
-  assert.equal(toPrefrontalRequired[0].rememberable, true);
-  assert.equal(toPrefrontalRequired[0].rememberVoiceCommand, 'Confirmo y recordar en este sitio');
+  assert.equal(toThalamusRequired.length, 1);
+  assert.deepEqual(toThalamusRequired[0].summaries, ['Precio máximo 1200 €', '2 habitaciones']);
+  assert.equal(toThalamusRequired[0].category, 'filters');
+  assert.equal(toThalamusRequired[0].origin, 'https://portal.example');
+  assert.equal(toThalamusRequired[0].rememberable, true);
+  assert.equal(toThalamusRequired[0].rememberVoiceCommand, 'Confirmo y recordar en este sitio');
 
   emitSignal(
     assistant,
-    PrefrontalSignalType.CONFIRMATION_DECISION,
+    ThalamusSignalType.CONFIRMATION_DECISION,
     {
       taskId: 'task_rel_1',
       confirmationId: 'conf_rel_1',
@@ -1409,7 +1409,7 @@ test('Confirmation relay propagates summaries, category, origin, rememberable, r
       rememberForSite: true,
       timestamp: Date.now(),
     },
-    'offscreen-assistant:offscreen-prefrontal',
+    'offscreen-assistant:offscreen-thalamus',
   );
 
   assert.equal(toBrainResponses.length, 1);
@@ -1436,8 +1436,8 @@ test('brain.confirmation-resolved immediately stops active confirmation TTS when
       spokenCommEvents.push(v);
     }
   });
-  listenSignal(assistant, PrefrontalSignalType.CONFIRMATION_RESOLVED, () =>
-    eventOrder.push('prefrontal.confirmation-resolved'),
+  listenSignal(assistant, ThalamusSignalType.CONFIRMATION_RESOLVED, () =>
+    eventOrder.push('thalamus.confirmation-resolved'),
   );
 
   emitSignal(
@@ -1456,9 +1456,9 @@ test('brain.confirmation-resolved immediately stops active confirmation TTS when
   );
   emitSignal(
     assistant,
-    PrefrontalSignalType.SPEAK,
+    ThalamusSignalType.SPEAK,
     { text: 'Para aplicar el filtro, di Confirmo aplicar filtro.' },
-    'offscreen-assistant:offscreen-prefrontal',
+    'offscreen-assistant:offscreen-thalamus',
   );
   assert.equal(assistant.body?.isVoiceSpeaking, true);
   assert.equal(assistant.body?.status, 'speaking');
@@ -1485,7 +1485,7 @@ test('brain.confirmation-resolved immediately stops active confirmation TTS when
   assert.deepEqual(eventOrder, [
     'hearing.feed-spoken',
     'voice.stop',
-    'prefrontal.confirmation-resolved',
+    'thalamus.confirmation-resolved',
   ]);
 
   // Mismatched confirmationId while speaking new announcement must NOT stop voice
@@ -1506,9 +1506,9 @@ test('brain.confirmation-resolved immediately stops active confirmation TTS when
   );
   emitSignal(
     assistant,
-    PrefrontalSignalType.SPEAK,
+    ThalamusSignalType.SPEAK,
     { text: 'Para enviar, di Confirmo enviar.' },
-    'offscreen-assistant:offscreen-prefrontal',
+    'offscreen-assistant:offscreen-thalamus',
   );
   emitSignal(
     assistant,
@@ -1524,7 +1524,7 @@ test('brain.confirmation-resolved immediately stops active confirmation TTS when
 
   assert.equal(assistant.body?.activePendingConfirmation?.confirmationId, 'conf-cut-2');
   assert.equal(assistant.body?.isVoiceSpeaking, true);
-  assert.deepEqual(eventOrder, ['prefrontal.confirmation-resolved']);
+  assert.deepEqual(eventOrder, ['thalamus.confirmation-resolved']);
 
   assistant.denervate();
 });
@@ -1723,9 +1723,9 @@ test('Cingulate feedback -> hippocampus.consolidate -> write-ack round-trip merg
   );
   emitSignal(
     assistant,
-    PrefrontalSignalType.BRAIN_TURN,
+    ThalamusSignalType.BRAIN_TURN,
     { turnId: 'turn-staged', userMessage: 'Filtra balcón', timestamp: Date.now() },
-    'offscreen-assistant:offscreen-prefrontal',
+    'offscreen-assistant:offscreen-thalamus',
   );
   assert.equal(brainTurns.length, 0);
 
@@ -1834,9 +1834,9 @@ test('Passive origin=user visual analysis dispatches passive_observation directl
   // Active brain turn in flight
   emitSignal(
     assistant,
-    PrefrontalSignalType.BRAIN_TURN,
+    ThalamusSignalType.BRAIN_TURN,
     { turnId: 'turn-active', userMessage: 'Mira este piso', timestamp: Date.now() },
-    'offscreen-assistant:offscreen-prefrontal',
+    'offscreen-assistant:offscreen-thalamus',
   );
   assert.equal(assistant.body?.hasActiveBrainTurn, true);
   assert.equal(assistant.body?.hasPendingUserTurnEvaluation, true);
@@ -1951,9 +1951,9 @@ test('brain.page-changed triggers deduplicated anticipatory hippocampus.recall a
   // Incoming brain-turn enriches recall query with pageTitle + pageUrl + hostname and waits for its turnId recall
   emitSignal(
     assistant,
-    PrefrontalSignalType.BRAIN_TURN,
+    ThalamusSignalType.BRAIN_TURN,
     { turnId: 'turn-enriched', userMessage: 'Qué opinas de este piso', timestamp: Date.now() },
-    'offscreen-assistant:offscreen-prefrontal',
+    'offscreen-assistant:offscreen-thalamus',
   );
   assert.equal(recalls.length, 2);
   assert.equal(recalls[1].requestId, 'turn-enriched');
@@ -2066,24 +2066,24 @@ test('handleStorageUserDataSnapshot caches unfiltered latestUserRequirements & l
   // Unrelated status change clears pending slots without wiping cached latestUserRequirements/latestUserProfile
   emitSignal(
     assistant,
-    PrefrontalSignalType.STATUS_CHANGED,
+    ThalamusSignalType.STATUS_CHANGED,
     { status: 'listening', timestamp: 201 },
-    'offscreen-assistant:offscreen-prefrontal',
+    'offscreen-assistant:offscreen-thalamus',
   );
   assert.deepEqual(assistant.body?.latestUserRequirements, rawReqs);
   assert.deepEqual(assistant.body?.latestUserProfile, rawProfile);
 
-  // Immediate brain.turn (when hippocampusReady is false) injects cached requirements & userProfile even when prefrontal.brain-turn omits them
+  // Immediate brain.turn (when hippocampusReady is false) injects cached requirements & userProfile even when thalamus.brain-turn omits them
   emitSignal(
     assistant,
-    PrefrontalSignalType.BRAIN_TURN,
+    ThalamusSignalType.BRAIN_TURN,
     {
       turnId: 'turn-unfiltered-1',
       userMessage: 'Busca pisos en Madrid',
       aim: { description: 'Buscar pisos en Madrid', updatedAt: 202 },
       timestamp: 202,
     },
-    'offscreen-assistant:offscreen-prefrontal',
+    'offscreen-assistant:offscreen-thalamus',
   );
   assert.equal(brainTurns.length, 1);
   assert.deepEqual(brainTurns[0].requirements, rawReqs);
@@ -2104,14 +2104,14 @@ test('handleStorageUserDataSnapshot caches unfiltered latestUserRequirements & l
   );
   emitSignal(
     assistant,
-    PrefrontalSignalType.BRAIN_TURN,
+    ThalamusSignalType.BRAIN_TURN,
     {
       turnId: 'turn-unfiltered-2',
       userMessage: 'Filtra por 2 baños',
       aim: { description: 'Aplicar filtro de 2 baños', updatedAt: 203 },
       timestamp: 203,
     },
-    'offscreen-assistant:offscreen-prefrontal',
+    'offscreen-assistant:offscreen-thalamus',
   );
   assert.equal(brainTurns.length, 1);
 
@@ -2139,7 +2139,7 @@ test('handleStorageUserDataSnapshot caches unfiltered latestUserRequirements & l
   assistant.denervate();
 });
 
-test('user-data.snapshot with requirements: null clears latestUserRequirements and forwards requirements: null in prefrontal.requirements-synced', () => {
+test('user-data.snapshot with requirements: null clears latestUserRequirements and forwards requirements: null in thalamus.requirements-synced', () => {
   const assistant = createAssistant();
   const registry = (
     assistant as unknown as {
@@ -2164,7 +2164,7 @@ test('user-data.snapshot with requirements: null clears latestUserRequirements a
   const brainTurns: Array<Record<string, unknown>> = [];
   listenSignal<Record<string, unknown>>(
     assistant,
-    PrefrontalSignalType.REQUIREMENTS_SYNCED,
+    ThalamusSignalType.REQUIREMENTS_SYNCED,
     (v) => {
       syncedPayloads.push(v);
     },
@@ -2196,14 +2196,14 @@ test('user-data.snapshot with requirements: null clears latestUserRequirements a
 
   emitSignal(
     assistant,
-    PrefrontalSignalType.BRAIN_TURN,
+    ThalamusSignalType.BRAIN_TURN,
     {
       turnId: 'turn-cleared-reqs',
       userMessage: 'Hola',
       aim: { description: 'Buscar pisos', updatedAt: 201 },
       timestamp: 201,
     },
-    'offscreen-assistant:offscreen-prefrontal',
+    'offscreen-assistant:offscreen-thalamus',
   );
   assert.equal(brainTurns.length, 1);
   assert.equal('requirements' in brainTurns[0], false);
@@ -2275,9 +2275,9 @@ test('Mute and PiP close emit cingulate.cancel with muted / pip_closed reason an
   // Subsequent status change clears pendingCingulateCancelPayload cleanly
   emitSignal(
     assistant,
-    PrefrontalSignalType.STATUS_CHANGED,
+    ThalamusSignalType.STATUS_CHANGED,
     { status: 'waiting', timestamp: Date.now() },
-    'offscreen-assistant:offscreen-prefrontal',
+    'offscreen-assistant:offscreen-thalamus',
   );
   assert.equal(assistant.body?.pendingCingulateCancelPayload, null);
   assert.equal(cingulateCancels.length, 2);
@@ -2288,22 +2288,22 @@ test('Mute and PiP close emit cingulate.cancel with muted / pip_closed reason an
 test('non-superseded brain.cancelled with preemptedGoal emits brain_preempted with reason while clearing hasActiveBrainTurn', () => {
   const assistant = createAssistant();
   const cingulateEvals: CingulateEvaluatePayload[] = [];
-  const cancelledToPrefrontal: Array<{ reason?: string; pausedGoal?: string }> = [];
+  const cancelledToThalamus: Array<{ reason?: string; pausedGoal?: string }> = [];
 
   listenSignal<CingulateEvaluatePayload>(assistant, CingulateSignalType.EVALUATE, (v) =>
     cingulateEvals.push(v),
   );
-  listenSignal<(typeof cancelledToPrefrontal)[number]>(
+  listenSignal<(typeof cancelledToThalamus)[number]>(
     assistant,
-    PrefrontalSignalType.BRAIN_CANCELLED,
-    (v) => cancelledToPrefrontal.push(v),
+    ThalamusSignalType.BRAIN_CANCELLED,
+    (v) => cancelledToThalamus.push(v),
   );
 
   emitSignal(
     assistant,
-    PrefrontalSignalType.BRAIN_TURN,
+    ThalamusSignalType.BRAIN_TURN,
     { turnId: 'turn-reject-1', userMessage: 'Abre la galería', timestamp: Date.now() },
-    'offscreen-assistant:offscreen-prefrontal',
+    'offscreen-assistant:offscreen-thalamus',
   );
   assert.equal(assistant.body?.hasActiveBrainTurn, true);
   assert.equal(assistant.body?.hasPendingUserTurnEvaluation, true);
@@ -2327,8 +2327,8 @@ test('non-superseded brain.cancelled with preemptedGoal emits brain_preempted wi
 
   assert.equal(assistant.body?.hasActiveBrainTurn, false);
   assert.equal(assistant.body?.hasPendingUserTurnEvaluation, false);
-  assert.equal(cancelledToPrefrontal.length, 1);
-  assert.equal(cancelledToPrefrontal[0].reason, 'confirmation_rejected');
+  assert.equal(cancelledToThalamus.length, 1);
+  assert.equal(cancelledToThalamus[0].reason, 'confirmation_rejected');
   assert.equal(cingulateEvals.length, 1);
   assert.equal(cingulateEvals[0].event, 'brain_preempted');
   assert.equal(cingulateEvals[0].toolSummary, 'Goal cancelled: confirmation_rejected');
@@ -2337,7 +2337,7 @@ test('non-superseded brain.cancelled with preemptedGoal emits brain_preempted wi
   assistant.denervate();
 });
 
-test('prefrontal.brain-turn includes aim.description inside hippocampus.recall query', () => {
+test('thalamus.brain-turn includes aim.description inside hippocampus.recall query', () => {
   const assistant = createAssistant();
   const recallPayloads: Array<{ query: string }> = [];
 
@@ -2366,14 +2366,14 @@ test('prefrontal.brain-turn includes aim.description inside hippocampus.recall q
 
   emitSignal(
     assistant,
-    PrefrontalSignalType.BRAIN_TURN,
+    ThalamusSignalType.BRAIN_TURN,
     {
       turnId: 'turn-aim-query',
       userMessage: 'Hazlo',
       aim: { description: 'Abrir galería de fotos' },
       timestamp: Date.now(),
     },
-    'offscreen-assistant:offscreen-prefrontal',
+    'offscreen-assistant:offscreen-thalamus',
   );
 
   assert.equal(recallPayloads.length, 1);
@@ -2392,9 +2392,9 @@ test('brain.completed with result.skipped === true after voice.spoken emits turn
 
   emitSignal(
     assistant,
-    PrefrontalSignalType.BRAIN_TURN,
+    ThalamusSignalType.BRAIN_TURN,
     { turnId: 'turn-skip-1', userMessage: 'Prefiero que me tutees', timestamp: Date.now() },
-    'offscreen-assistant:offscreen-prefrontal',
+    'offscreen-assistant:offscreen-thalamus',
   );
   assert.equal(assistant.body?.hasActiveBrainTurn, true);
   assert.equal(assistant.body?.hasPendingUserTurnEvaluation, true);

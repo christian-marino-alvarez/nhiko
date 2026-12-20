@@ -187,7 +187,25 @@ export const toolDispatcherVisualCapturedSchema = z.object({
   imageDataUrl: z.string(),
   url: z.string().optional(),
   title: z.string().optional(),
+  viewportMap: z.unknown().optional(),
+  pageControls: z.unknown().optional(),
+  outline: z.unknown().optional(),
   timestamp: z.number(),
+});
+
+export const toolDispatcherCapturedVisualSlotSchema = z.object({
+  callId: z.string(),
+  imageDataUrl: z.string(),
+  url: z.string().optional(),
+  title: z.string().optional(),
+  tabId: z.number().optional(),
+  timestamp: z.number(),
+});
+
+export const toolDispatcherInspectViewportPayloadSchema = z.object({
+  requestId: z.string(),
+  tabId: z.number().optional(),
+  timestamp: z.number().optional(),
 });
 
 export const toolDispatcherVisualCaptureFailedSchema = z.object({
@@ -304,6 +322,8 @@ export const toolDispatcherBodySchema = z.object({
   pendingTaskCancelled: toolDispatcherTaskCancelledSchema.nullable().default(null),
   pendingConfirmationRequired: toolDispatcherConfirmationRequiredSchema.nullable().default(null),
   pendingConfirmationResolved: toolDispatcherConfirmationResolvedSchema.nullable().default(null),
+  pendingCapturedVisual: toolDispatcherCapturedVisualSlotSchema.nullable().default(null),
+  pendingInspectViewport: toolDispatcherInspectViewportPayloadSchema.nullable().default(null),
   pendingVisualCaptured: toolDispatcherVisualCapturedSchema.nullable().default(null),
   pendingVisualCaptureFailed: toolDispatcherVisualCaptureFailedSchema.nullable().default(null),
   pendingPageChanged: navigationPageChangedResultSchema.nullable().default(null),

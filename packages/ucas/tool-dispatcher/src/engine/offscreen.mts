@@ -11,7 +11,7 @@ import {
   DataType as CommunicationDataType,
   SignalType as CommunicationSignalType,
 } from '@nhiko/capability-communication/engine/offscreen';
-import { pageEventSchema } from '@nhiko/capability-interaction-page/schema';
+import { pageEventSchema, viewportInspectedResultSchema } from '@nhiko/capability-interaction-page/schema';
 import type { PageEvent } from '@nhiko/capability-interaction-page/types';
 import {
   DataType as StorageDataType,
@@ -95,6 +95,7 @@ import type {
   ToolDispatcherDispatchTaskPayload,
   ToolDispatcherEnqueueToolPayload,
   ToolDispatcherFailed,
+  ToolDispatcherInspectViewportPayload,
   ToolDispatcherSealTaskPayload,
   ToolDispatcherSignalCommand,
   ToolDispatcherSitePermissionsMap,
@@ -608,6 +609,7 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
       pendingTaskCancelled: null,
       pendingConfirmationRequired: null,
       pendingConfirmationResolved: null,
+      pendingInspectViewport: null,
       pendingVisualCaptured: null,
       pendingVisualCaptureFailed: null,
       pendingPageChanged: null,
@@ -626,6 +628,7 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
     return {
       ...cleared,
       activeVisualCaptureCallId: callId,
+      pendingCapturedVisual: null,
       pendingNavigationExecute: {
         requestId: callId,
         tool: 'capture_visible',
@@ -897,6 +900,7 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
       ...(isCancellingSearch ? { awaitingSearchOriginCapture: false } : {}),
       activeNavigationStep: null,
       activeVisualCaptureCallId: null,
+      pendingCapturedVisual: null,
       pendingNavigationCancel: { reason },
       pendingTaskPlannerCommand: {
         signal: TaskPlannerSignalType.CANCEL,
@@ -1357,31 +1361,117 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
   ): Partial<ToolDispatcherBody> {
     const rawImage = completed.data?.imageDataUrl;
     const imageDataUrl = typeof rawImage === 'string' && rawImage.length > 0 ? rawImage : '';
-    const url = typeof completed.data?.url === 'string' ? completed.data.url.trim() : undefined;
-    const title = typeof completed.data?.title === 'string' ? completed.data.title.trim() : undefined;
     const cleared = this.buildClearedPendingSlotsPatch();
     const timestamp = Date.now();
     let patch: Partial<ToolDispatcherBody>;
     if (imageDataUrl) {
-      patch = {
-        ...cleared,
-        activeVisualCaptureCallId: null,
-        pendingVisualCaptured: {
-          callId,
-          imageDataUrl,
-          ...(url ? { url } : {}),
-          ...(title ? { title } : {}),
-          timestamp,
-        },
-      };
+      patch = this.buildImageCapturedPatch(completed, callId, imageDataUrl, cleared, timestamp);
     } else {
       patch = {
         ...cleared,
         activeVisualCaptureCallId: null,
+        pendingCapturedVisual: null,
         pendingVisualCaptureFailed: {
           callId,
           message: 'Empty visual capture image.',
           timestamp,
+        },
+      };
+    }
+    return patch;
+  }
+
+  private buildImageCapturedPatch(
+    completed: NavigationCompletedResult,
+    callId: string,
+    imageDataUrl: string,
+    cleared: Partial<ToolDispatcherBody>,
+    timestamp: number,
+  ): Partial<ToolDispatcherBody> {
+    const dataUrl = typeof completed.data?.url === 'string' ? completed.data.url.trim() : '';
+    const sessionUrl = this.body?.navigationSession?.currentUrl?.trim() ?? '';
+    const rawUrl = dataUrl || sessionUrl;
+    const url = rawUrl || undefined;
+    const title =
+      typeof completed.data?.title === 'string' ? completed.data.title.trim() : undefined;
+    const rawTabId =
+      typeof completed.data?.tabId === 'number'
+        ? completed.data.tabId
+        : this.body?.navigationSession?.currentTabId;
+    const validTabId = typeof rawTabId === 'number' && rawTabId > 0 ? rawTabId : undefined;
+    const hasInteractionPageCatalog =
+      (this.body?.domainTools?.['interaction-page']?.length ?? 0) > 0;
+    const canInspectViewport = Boolean(
+      hasInteractionPageCatalog && rawUrl && /^https?:\/\//i.test(rawUrl),
+    );
+    let patch: Partial<ToolDispatcherBody>;
+    if (canInspectViewport) {
+      patch = {
+        ...cleared,
+        activeVisualCaptureCallId: null,
+        pendingCapturedVisual: {
+          callId,
+          imageDataUrl,
+          ...(url ? { url } : {}),
+          ...(title ? { title } : {}),
+          ...(validTabId !== undefined ? { tabId: validTabId } : {}),
+          timestamp,
+        },
+        pendingInspectViewport: {
+          requestId: callId,
+          ...(validTabId !== undefined ? { tabId: validTabId } : {}),
+          timestamp,
+        },
+      };
+    } else {
+      const directUrl = dataUrl || undefined;
+      patch = {
+        ...cleared,
+        activeVisualCaptureCallId: null,
+        pendingCapturedVisual: null,
+        pendingVisualCaptured: {
+          callId,
+          imageDataUrl,
+          ...(directUrl ? { url: directUrl } : {}),
+          ...(title ? { title } : {}),
+          timestamp,
+        },
+      };
+    }
+    return patch;
+  }
+
+  private buildViewportInspectedPatch(rawValue: unknown): Partial<ToolDispatcherBody> | null {
+    const parsed = viewportInspectedResultSchema.safeParse(rawValue);
+    const staged = this.body?.pendingCapturedVisual ?? null;
+    const matchesStaged = Boolean(
+      parsed.success && staged && parsed.data.requestId === staged.callId,
+    );
+    let patch: Partial<ToolDispatcherBody> | null = null;
+    if (matchesStaged && parsed.success && staged) {
+      const inspected = parsed.data;
+      const cleared = this.buildClearedPendingSlotsPatch();
+      const resolvedUrl = staged.url || (inspected.url?.trim() || undefined);
+      const resolvedTitle = staged.title || (inspected.title?.trim() || undefined);
+      const hasEnrichment = inspected.ok === true;
+      patch = {
+        ...cleared,
+        pendingCapturedVisual: null,
+        pendingVisualCaptured: {
+          callId: staged.callId,
+          imageDataUrl: staged.imageDataUrl,
+          ...(resolvedUrl ? { url: resolvedUrl } : {}),
+          ...(resolvedTitle ? { title: resolvedTitle } : {}),
+          ...(hasEnrichment && inspected.viewportMap !== undefined
+            ? { viewportMap: inspected.viewportMap }
+            : {}),
+          ...(hasEnrichment && inspected.pageControls !== undefined
+            ? { pageControls: inspected.pageControls }
+            : {}),
+          ...(hasEnrichment && inspected.outline !== undefined
+            ? { outline: inspected.outline }
+            : {}),
+          timestamp: Date.now(),
         },
       };
     }
@@ -1467,6 +1557,7 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
         ...(activeCaptureId
           ? {
               activeVisualCaptureCallId: null,
+              pendingCapturedVisual: null,
               pendingVisualCaptureFailed: {
                 callId: activeCaptureId,
                 message: navSummary,
@@ -1490,6 +1581,7 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
       patch = {
         ...cleared,
         activeVisualCaptureCallId: null,
+        pendingCapturedVisual: null,
         pendingVisualCaptureFailed: {
           callId: activeCaptureId,
           message: failed.message,
@@ -1780,6 +1872,14 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
     this.applyStorageOutcomeSignal(signal, true);
   }
 
+  @onStorageChanged(TOOL_DISPATCHER_STORAGE_EVENTS.VIEWPORT_INSPECTED)
+  private handleViewportInspectedFromStorage(signal: Signal): void {
+    const patch = this.buildViewportInspectedPatch(signal?.value);
+    if (patch) {
+      this.updateDisposition(patch);
+    }
+  }
+
   @onStorageChanged(TOOL_DISPATCHER_STORAGE_EVENTS.SIDE_PANEL_RESULT)
   private onSidePanelResult(signal: Signal): void {
     this.applyStorageOutcomeSignal(signal, false);
@@ -1842,6 +1942,14 @@ export class OffscreenToolDispatcherUca extends Uca<ToolDispatcherBody> {
     value: Record<string, unknown>;
   }): void {
     this.pulse(CommunicationSignalType.SET, payload);
+  }
+
+  @onDispositionPresent<ToolDispatcherInspectViewportPayload>('pendingInspectViewport')
+  private onPendingInspectViewportPresent(payload: ToolDispatcherInspectViewportPayload): void {
+    this.pulse(CommunicationSignalType.SET, {
+      event: TOOL_DISPATCHER_STORAGE_EVENTS.INSPECT_VIEWPORT,
+      value: payload,
+    });
   }
 
   @onDispositionPresent<NavigationCancelPayload>('pendingNavigationCancel')

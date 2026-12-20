@@ -55,7 +55,7 @@ async function streamTokens(
   return { duringTransform, allPhrases };
 }
 
-test('unpunctuated >150-char declarative sentence emits first phrase during transform before flush with continuative comma', async () => {
+test('unpunctuated >170-char declarative sentence emits first phrase during transform before flush with continuative comma', async () => {
   const tokens = [
     'Te ',
     'ayudo ',
@@ -82,7 +82,8 @@ test('unpunctuated >150-char declarative sentence emits first phrase during tran
     'mismo ',
     'mes ',
     'con ',
-    'ascensor ',
+    'ascensor, ',
+    'garaje ',
     'y ',
     'mucha ',
     'luz ',
@@ -133,20 +134,51 @@ test('110-char declarative regression sentence emits as 1 unbroken phrase withou
   );
 });
 
-test('clause with a comma at >= 36 chars emits immediately while short < 36-char comma clauses do not split prematurely', async () => {
-  assert.equal(FIRST_PHRASE_CLAUSE_MIN_CHARS, 36);
-  assert.equal(FIRST_PHRASE_MAX_CHARS, 150);
-  const tokens = [
-    'Hola, ',
-    'estoy buscando opciones ahora',
-    ', ',
-    'dime qué zona prefieres para empezar.',
-  ];
-  const { duringTransform, allPhrases } = await streamTokens(tokens, 'es');
+test('clause with a comma at >= 90 chars emits immediately while short < 90-char comma clauses do not split prematurely', async () => {
+  assert.equal(FIRST_PHRASE_CLAUSE_MIN_CHARS, 90);
+  assert.equal(FIRST_PHRASE_MAX_CHARS, 170);
 
-  assert.equal(duringTransform.length >= 1, true);
-  assert.equal(duringTransform[0], 'Hola, estoy buscando opciones ahora,');
-  assert.equal(allPhrases.length, 2);
+  const shortSentence = await streamTokens(
+    ['Hola, ', 'estoy buscando opciones ahora', ', ', 'dime qué zona prefieres para empezar.'],
+    'es',
+  );
+  assert.equal(shortSentence.allPhrases.length, 1);
+  assert.equal(
+    shortSentence.allPhrases[0],
+    'Hola, estoy buscando opciones ahora, dime qué zona prefieres para empezar.',
+  );
+
+  const longClauseTokens = [
+    'Estoy ',
+    'revisando ',
+    'ahora ',
+    'mismo ',
+    'varios ',
+    'pisos ',
+    'luminosos ',
+    'con ',
+    'terraza ',
+    'amplia ',
+    'en ',
+    'el ',
+    'centro ',
+    'de ',
+    'Madrid',
+    ', ',
+    'dime ',
+    'qué ',
+    'zona ',
+    'prefieres ',
+    'para ',
+    'empezar.',
+  ];
+  const longClause = await streamTokens(longClauseTokens, 'es');
+  assert.equal(longClause.duringTransform.length >= 1, true);
+  assert.equal(
+    longClause.duringTransform[0],
+    'Estoy revisando ahora mismo varios pisos luminosos con terraza amplia en el centro de Madrid,',
+  );
+  assert.equal(longClause.allPhrases.length, 2);
 });
 
 test('unclosed question is not split mid-question while ¿ is unclosed', async () => {
@@ -192,7 +224,7 @@ test('short micro-opener bridges cleanly when followed by another sentence', asy
 
 test('comma-split continuation preserves lowercase leading letter on second chunk', async () => {
   const tokens = [
-    'Te busco pisos luminosos en Madrid',
+    'Te busco pisos luminosos con terraza amplia y buena orientación en el centro histórico de Madrid',
     ', ',
     'dos habitaciones y dos baños.',
   ];
@@ -200,7 +232,10 @@ test('comma-split continuation preserves lowercase leading letter on second chun
 
   assert.equal(duringTransform.length >= 1, true);
   assert.equal(allPhrases.length, 2);
-  assert.equal(allPhrases[0], 'Te busco pisos luminosos en Madrid,');
+  assert.equal(
+    allPhrases[0],
+    'Te busco pisos luminosos con terraza amplia y buena orientación en el centro histórico de Madrid,',
+  );
   assert.equal(allPhrases[1], 'dos habitaciones y dos baños.');
 });
 
@@ -321,4 +356,49 @@ test('sanitizeForSpeech strips orphan opening ¡ without ! while preserving bala
     sanitizeForSpeech('¡Qué alegría verte por aquí! Ya tengo todo listo.', 'es'),
     '¡Qué alegría verte por aquí! Ya tengo todo listo.',
   );
+});
+
+test('sanitizeForSpeech smooths leading vocative double-comma isolation around proper nouns', () => {
+  assert.equal(
+    sanitizeForSpeech('Hola, Carlos, ¿qué tal?', 'es'),
+    'Hola Carlos, ¿qué tal?',
+  );
+  assert.equal(
+    sanitizeForSpeech('Gracias, María, te busco pisos en Madrid.', 'es'),
+    'Gracias María, te busco pisos en Madrid.',
+  );
+  assert.equal(
+    sanitizeForSpeech('Hola, te busco pisos en Madrid.', 'es'),
+    'Hola, te busco pisos en Madrid.',
+  );
+});
+
+test('sanitizeForSpeech normalizes standalone ALL-CAPS words (>= 4 chars) to Title Case after unitRules', () => {
+  assert.equal(
+    sanitizeForSpeech('En IDEALISTA, FOTOCASA y AEDAS hay pisos del MIVAU.', 'es'),
+    'En Idealista, Fotocasa y Aedas hay pisos del Ministerio de Vivienda.',
+  );
+  assert.equal(
+    sanitizeForSpeech('El precio son 1200 EUR en ESPAÑA.', 'es'),
+    'El precio son 1200 EUR en España.',
+  );
+});
+
+test('bridgeLeadingMicroSentences skips bridging when next sentence starts with an isolated proper noun and comma', () => {
+  assert.equal(
+    sanitizeForSpeech('Hola. Carlos, ya tengo varias opciones listas.', 'es'),
+    'Hola. Carlos, ya tengo varias opciones listas.',
+  );
+  assert.equal(
+    sanitizeForSpeech('De acuerdo perfectamente. Ya tengo varias opciones listas.', 'es'),
+    'De acuerdo perfectamente. Ya tengo varias opciones listas.',
+  );
+});
+
+test('flush strips dangling trailing commas, colons, and dashes without emitting empty or punctuation-only chunks', async () => {
+  const dangling = await streamTokens(['Te busco pisos en Madrid, , — '], 'es');
+  assert.deepEqual(dangling.allPhrases, ['Te busco pisos en Madrid.']);
+
+  const punctuationOnly = await streamTokens([', ; — '], 'es');
+  assert.deepEqual(punctuationOnly.allPhrases, []);
 });

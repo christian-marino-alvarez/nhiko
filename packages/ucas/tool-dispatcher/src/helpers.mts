@@ -130,6 +130,7 @@ export interface StepConfirmationPolicy {
 }
 
 function isFormSubmitCall(
+  tool: string,
   args: Record<string, unknown>,
   desc: PublishedToolDescriptor,
 ): boolean {
@@ -137,7 +138,8 @@ function isFormSubmitCall(
   const argKey = desc.requiresConfirmationArg;
   const hasArg = Boolean(argKey && args[argKey]);
   const hasCategory = args.actionCategory === 'form_submit';
-  return hasFlag || hasArg || hasCategory;
+  const isSensitiveFill = tool === 'page.fill_at' && args.sensitive === true;
+  return hasFlag || hasArg || hasCategory || isSensitiveFill;
 }
 
 function isFilterActionCall(tool: string, args: Record<string, unknown>): boolean {
@@ -151,6 +153,7 @@ function isFormFillCall(tool: string, args: Record<string, unknown>): boolean {
   const isNonSubmitFill =
     tool === 'page.fill_at' &&
     !args.submit &&
+    args.sensitive !== true &&
     args.actionCategory !== 'filter' &&
     args.actionCategory !== 'form_submit';
   return isNonSubmitFill;
@@ -232,7 +235,7 @@ function resolveStepPolicyKind(params: {
   currentUrl?: string | null;
   knownSearchEngineOrigins: ReadonlyArray<string>;
 }): ConfirmationPolicyKind {
-  const isSubmit = isFormSubmitCall(params.args, params.desc);
+  const isSubmit = isFormSubmitCall(params.tool, params.args, params.desc);
   const isSiteAccess = requiresSiteAccessConfirmation({
     tool: params.tool,
     args: params.args,

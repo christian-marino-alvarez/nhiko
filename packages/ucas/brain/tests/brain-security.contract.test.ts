@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { z } from 'zod';
-import { LlmIntent, SignalType as LlmSignalType } from '@nhiko/uca-llm/constants';
+import { LlmIntent, LlmRoutingPolicy, SignalType as LlmSignalType } from '@nhiko/uca-llm/constants';
 import { SignalType as FrameWindowSignalType } from '@nhiko/capability-frame-window/constants';
-import { SignalType as PrefrontalSignalType } from '@nhiko/uca-prefrontal/constants';
+import { SignalType as ThalamusSignalType } from '@nhiko/uca-thalamus/constants';
 import { CINGULATE_ANALYST_SYSTEM_PROMPT } from '@nhiko/uca-cingulate/prompts';
 import { SignalType as StorageSignalType } from '@nhiko/capability-storage/constants';
 import { SignalType as ToolDispatcherSignalType } from '@nhiko/uca-tool-dispatcher/constants';
@@ -1961,11 +1961,11 @@ test('OffscreenAssistantUca syncCatalog projects taskAim, taskLimits, and contex
   assert.ok(brain.body?.toolsByName?.search);
   assert.equal(brain.body?.navigationSession?.currentTabId, 77);
 
-  // Trigger prefrontal.aim-updated on OffscreenAssistantUca (limits nested on activeTaskAim)
+  // Trigger thalamus.aim-updated on OffscreenAssistantUca (limits nested on activeTaskAim)
   const updatedAt = Date.now();
   emitSignal(
     assistant,
-    PrefrontalSignalType.AIM_UPDATED,
+    ThalamusSignalType.AIM_UPDATED,
     {
       aim: {
         description: 'Encontrar planos de la vivienda',
@@ -1978,7 +1978,7 @@ test('OffscreenAssistantUca syncCatalog projects taskAim, taskLimits, and contex
       },
       timestamp: updatedAt,
     },
-    'offscreen-assistant:offscreen-prefrontal',
+    'offscreen-assistant:offscreen-thalamus',
   );
 
   assert.equal(brain.body?.taskAim?.description, 'Encontrar planos de la vivienda');
@@ -1994,15 +1994,15 @@ test('OffscreenAssistantUca syncCatalog projects taskAim, taskLimits, and contex
   assert.ok(brain.body?.toolsByName?.search);
   assert.equal(brain.body?.navigationSession?.currentTabId, 77);
 
-  // Clear aim via prefrontal.aim-updated { aim: null } and confirm clean reset + preservation
+  // Clear aim via thalamus.aim-updated { aim: null } and confirm clean reset + preservation
   emitSignal(
     assistant,
-    PrefrontalSignalType.AIM_UPDATED,
+    ThalamusSignalType.AIM_UPDATED,
     {
       aim: null,
       timestamp: Date.now(),
     },
-    'offscreen-assistant:offscreen-prefrontal',
+    'offscreen-assistant:offscreen-thalamus',
   );
 
   assert.equal(brain.body?.taskAim, null);
@@ -8239,12 +8239,25 @@ test('OffscreenBrainUca skips CAPTURE_VISIBLE on frame-ready carrying viewportMa
     'offscreen-brain:offscreen-frame-window',
   );
 
-  assert.equal(captures.length, 0);
+  assert.equal(captures.length, 1);
+  assert.equal(captures[0].callId, 'frame_vmap_load_1');
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.VISUAL_CAPTURED,
+    {
+      callId: 'frame_vmap_load_1',
+      imageDataUrl: 'data:image/jpeg;base64,VMAP_IMG',
+      url: pageUrl,
+      title: 'Search homes',
+      timestamp: Date.now(),
+    },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
   assert.equal(llmInfers.length, 1);
-  assert.equal(llmInfers[0].imageDataUrl, undefined);
+  assert.equal(llmInfers[0].imageDataUrl, 'data:image/jpeg;base64,VMAP_IMG');
 
   const parsedFrame = JSON.parse((llmInfers[0].prompt ?? '').replace('[PAGE_EVENT_FRAME]\n', ''));
-  assert.equal(parsedFrame.hasScreenshot, false);
+  assert.equal(parsedFrame.hasScreenshot, true);
   assert.deepEqual(parsedFrame.pageMemory?.viewportMap, liveViewportMap);
 
   emitSignal(
@@ -8374,6 +8387,12 @@ test('OffscreenBrainUca resets liveViewportMap on trailing mutating click or map
   );
   emitSignal(
     brain,
+    ToolDispatcherSignalType.VISUAL_CAPTURED,
+    { callId: 'frame_seed_1', imageDataUrl: 'data:image/jpeg;base64,SEED1', timestamp: Date.now() },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+  emitSignal(
+    brain,
     LlmSignalType.FIELDS,
     {
         targetDescription: 'Initial load',
@@ -8420,8 +8439,8 @@ test('OffscreenBrainUca resets liveViewportMap on trailing mutating click or map
     'offscreen-brain:offscreen-frame-window',
   );
 
-  assert.equal(captures.length, 1);
-  assert.equal(captures[0].callId, 'frame_focus_click_1');
+  assert.equal(captures.length, 2);
+  assert.equal(captures[1].callId, 'frame_focus_click_1');
 
   emitSignal(
     brain,
@@ -8473,6 +8492,12 @@ test('OffscreenBrainUca resets liveViewportMap on trailing mutating click or map
   );
   emitSignal(
     brain,
+    ToolDispatcherSignalType.VISUAL_CAPTURED,
+    { callId: 'frame_seed_2', imageDataUrl: 'data:image/jpeg;base64,SEED2', timestamp: Date.now() },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+  emitSignal(
+    brain,
     LlmSignalType.FIELDS,
     {
         targetDescription: 'Reloaded',
@@ -8513,8 +8538,8 @@ test('OffscreenBrainUca resets liveViewportMap on trailing mutating click or map
     'offscreen-brain:offscreen-frame-window',
   );
 
-  assert.equal(captures.length, 2);
-  assert.equal(captures[1].callId, 'frame_load_scroll_1');
+  assert.equal(captures.length, 4);
+  assert.equal(captures[3].callId, 'frame_load_scroll_1');
 
   emitSignal(
     brain,
@@ -8671,6 +8696,12 @@ test('OffscreenBrainUca clears stale viewportMap on synthetic validate_* frames 
   );
   emitSignal(
     brain,
+    ToolDispatcherSignalType.VISUAL_CAPTURED,
+    { callId: 'frame_val_seed_1', imageDataUrl: 'data:image/jpeg;base64,VALSEED1', timestamp: Date.now() },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+  emitSignal(
+    brain,
     LlmSignalType.FIELDS,
     {
         targetDescription: 'Detail loaded',
@@ -8695,6 +8726,7 @@ test('OffscreenBrainUca clears stale viewportMap on synthetic validate_* frames 
     actionHashExpiresAt: Date.now() + 45_000,
     timestamp: Date.now(),
   });
+  settlePrePlanCapture(brain);
   emitPlanStream(brain, [{ tool: 'page.click_at', args: { x: 300, y: 180 } }]);
   emitSignal(
     brain,
@@ -8783,6 +8815,12 @@ test('OffscreenBrainUca clears stale viewportMap on synthetic validate_* frames 
   );
   emitSignal(
     brain,
+    ToolDispatcherSignalType.VISUAL_CAPTURED,
+    { callId: 'frame_val_seed_2', imageDataUrl: 'data:image/jpeg;base64,VALSEED2', timestamp: Date.now() },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+  emitSignal(
+    brain,
     LlmSignalType.FIELDS,
     {
         targetDescription: 'Reseeded',
@@ -8806,6 +8844,7 @@ test('OffscreenBrainUca clears stale viewportMap on synthetic validate_* frames 
     actionHashExpiresAt: Date.now() + 45_000,
     timestamp: Date.now(),
   });
+  settlePrePlanCapture(brain);
   emitPlanStream(brain, [{ tool: 'capture_visible', args: {} }]);
   emitSignal(
     brain,
@@ -8981,6 +9020,12 @@ test('OffscreenBrainUca skips pre-plan CAPTURE_VISIBLE when pageMemoryByUrl[curr
     },
     'offscreen-brain:offscreen-frame-window',
   );
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.VISUAL_CAPTURED,
+    { callId: 'frame_preplan_vmap_1', imageDataUrl: 'data:image/jpeg;base64,PREPLAN_SEED', timestamp: Date.now() },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
   // Empty visualContext leaves lastVisualContext === null while persisting viewportMap into pageMemoryByUrl
   emitSignal(
     brain,
@@ -8998,9 +9043,9 @@ test('OffscreenBrainUca skips pre-plan CAPTURE_VISIBLE when pageMemoryByUrl[curr
 
   assert.equal(brain.body?.lastVisualContext ?? null, null);
   assert.deepEqual(brain.body?.pageMemoryByUrl?.[pageUrl]?.viewportMap, viewportMap);
-  assert.equal(captures.length, 0);
+  assert.equal(captures.length, 1);
 
-  // Incoming brain.turn skips pre-plan CAPTURE_VISIBLE and injects pageMemory.viewportMap into [BRAIN_REQUEST]
+  // Incoming brain.turn triggers pre-plan CAPTURE_VISIBLE and injects pageMemory.viewportMap into [BRAIN_REQUEST]
   emitSignal(brain, BrainSignalType.TURN, {
     turnId: 'turn_preplan_vmap_1',
     language: 'es',
@@ -9011,10 +9056,12 @@ test('OffscreenBrainUca skips pre-plan CAPTURE_VISIBLE when pageMemoryByUrl[curr
     timestamp: Date.now(),
   });
 
-  assert.equal(captures.length, 0);
+  assert.equal(captures.length, 2);
+  assert.ok(brain.body?.activePrePlanCaptureCallId);
+  settlePrePlanCapture(brain, 'data:image/jpeg;base64,PREPLAN_TURN');
   assert.equal(brain.body?.activePrePlanCaptureCallId, null);
   assert.equal(llmInfers.length, 2);
-  assert.equal(llmInfers[1].imageDataUrl, undefined);
+  assert.equal(llmInfers[1].imageDataUrl, 'data:image/jpeg;base64,PREPLAN_TURN');
 
   const planRequest = JSON.parse((llmInfers[1].prompt ?? '').replace('[BRAIN_REQUEST]\n', ''));
   assert.deepEqual(planRequest.pageMemory?.viewportMap, viewportMap);
@@ -9184,12 +9231,18 @@ test('OffscreenBrainUca escalates text-only viewportMap validation to capture_vi
     'offscreen-brain:offscreen-frame-window',
   );
 
-  // Text-only viewportMap validation skips automatic CAPTURE_VISIBLE
-  assert.equal(captures.length, capturesBeforeFrame);
-  const textOnlyInfer = llmInfers[llmInfers.length - 1];
-  assert.equal(textOnlyInfer.imageDataUrl, undefined);
-  const textOnlyFrame = JSON.parse((textOnlyInfer.prompt ?? '').replace('[PAGE_EVENT_FRAME]\n', ''));
-  assert.equal(textOnlyFrame.hasScreenshot, false);
+  // Frame validation triggers CAPTURE_VISIBLE on attempt 1
+  assert.equal(captures.length, capturesBeforeFrame + 1);
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.VISUAL_CAPTURED,
+    { callId: 'frame_escalate_1', imageDataUrl: 'data:image/jpeg;base64,FIRST_SHOT', timestamp: Date.now() },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+  const firstInfer = llmInfers[llmInfers.length - 1];
+  assert.equal(firstInfer.imageDataUrl, 'data:image/jpeg;base64,FIRST_SHOT');
+  const firstFrame = JSON.parse((firstInfer.prompt ?? '').replace('[PAGE_EVENT_FRAME]\n', ''));
+  assert.equal(firstFrame.hasScreenshot, true);
 
   // LLM escalates via capture_visible in nextActions
   emitSignal(
@@ -9423,6 +9476,12 @@ test('OffscreenBrainUca emits enriched brain.page-knowledge with memoryKey, visi
     },
     'offscreen-brain:offscreen-frame-window',
   );
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.VISUAL_CAPTURED,
+    { callId: 'frame_pk_enriched_1', imageDataUrl: 'data:image/jpeg;base64,PK_IMG', timestamp: Date.now() },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
 
   emitSignal(
     brain,
@@ -9559,6 +9618,12 @@ test('OffscreenBrainUca emits brain.page-knowledge on substantive passive user f
   );
   emitSignal(
     brain,
+    ToolDispatcherSignalType.VISUAL_CAPTURED,
+    { callId: 'frame_u1', imageDataUrl: 'data:image/jpeg;base64,U1', timestamp: Date.now() },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+  emitSignal(
+    brain,
     LlmSignalType.FIELDS,
     {
         targetDescription: 'Listings loaded',
@@ -9600,6 +9665,12 @@ test('OffscreenBrainUca emits brain.page-knowledge on substantive passive user f
   );
   emitSignal(
     brain,
+    ToolDispatcherSignalType.VISUAL_CAPTURED,
+    { callId: 'frame_u2', imageDataUrl: 'data:image/jpeg;base64,U2', timestamp: Date.now() },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
+  emitSignal(
+    brain,
     LlmSignalType.FIELDS,
     {
         targetDescription: 'Listings reloaded',
@@ -9635,6 +9706,12 @@ test('OffscreenBrainUca emits brain.page-knowledge on substantive passive user f
       timestamp: Date.now(),
     },
     'offscreen-brain:offscreen-frame-window',
+  );
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.VISUAL_CAPTURED,
+    { callId: 'frame_u3', imageDataUrl: 'data:image/jpeg;base64,U3', timestamp: Date.now() },
+    'offscreen-brain:offscreen-tool-dispatcher',
   );
   emitSignal(
     brain,
@@ -9933,6 +10010,12 @@ test('OffscreenBrainUca resolves newest enriched outline from non-load/post-clic
     },
     'offscreen-brain:offscreen-frame-window',
   );
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.VISUAL_CAPTURED,
+    { callId: 'frame_post_click_outline_1', imageDataUrl: 'data:image/jpeg;base64,OUTLINE1', timestamp: Date.now() + 260 },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
 
   assert.equal(llmInfers.length, 1);
   const framePrompt1 = JSON.parse((llmInfers[0].prompt ?? '').replace('[PAGE_EVENT_FRAME]\n', ''));
@@ -10030,6 +10113,12 @@ test('OffscreenBrainUca resolves newest enriched outline from non-load/post-clic
       timestamp: Date.now() + 500,
     },
     'offscreen-brain:offscreen-frame-window',
+  );
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.VISUAL_CAPTURED,
+    { callId: 'frame_post_click_outline_2', imageDataUrl: 'data:image/jpeg;base64,OUTLINE2', timestamp: Date.now() + 500 },
+    'offscreen-brain:offscreen-tool-dispatcher',
   );
 
   assert.equal(llmInfers.length, 2);
@@ -12306,7 +12395,7 @@ test('Track 2B: Brain stores pageControls opaquely across scroll frames, clears 
   );
   assert.deepEqual(brain.body?.pageMemoryByUrl?.[pageUrl]?.pageControls, samplePageControls);
 
-  // 3) Pre-plan TURN skips redundant CAPTURE_VISIBLE when pageControls is present (even with lastVisualContext cleared & no viewportMap)
+  // 3) Pre-plan TURN triggers CAPTURE_VISIBLE when lastVisualContext is null and injects pageMemory.pageControls
   (brain as unknown as { updateDisposition: (p: Record<string, unknown>) => void }).updateDisposition({
     lastVisualContext: null,
   });
@@ -12321,7 +12410,9 @@ test('Track 2B: Brain stores pageControls opaquely across scroll frames, clears 
     timestamp: Date.now() + 200,
   });
 
-  assert.equal(captures.length, capturesBeforeTurn);
+  assert.equal(captures.length, capturesBeforeTurn + 1);
+  assert.ok(brain.body?.activePrePlanCaptureCallId);
+  settlePrePlanCapture(brain, 'data:image/jpeg;base64,PC_PREPLAN');
   assert.equal(brain.body?.activePrePlanCaptureCallId, null);
   assert.equal(brain.body?.llmMode, 'turn_plan');
   const planReq = JSON.parse(
@@ -13389,7 +13480,7 @@ test('OffscreenBrainUca uses BRAIN_DOM_EVENT_JSON_SCHEMA when hasScreenshot === 
     'offscreen-brain:offscreen-tool-dispatcher',
   );
 
-  // 1) hasScreenshot === false with viewportMap -> omits elements and observedControls in responseConstraint
+  // 1) capturable frame with viewportMap -> triggers CAPTURE_VISIBLE, still omits elements and observedControls in responseConstraint
   const vmapLoadEvt = {
     eventId: 'evt_schema_vmap_1',
     eventType: 'load' as const,
@@ -13426,9 +13517,15 @@ test('OffscreenBrainUca uses BRAIN_DOM_EVENT_JSON_SCHEMA when hasScreenshot === 
     },
     'offscreen-brain:offscreen-frame-window',
   );
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.VISUAL_CAPTURED,
+    { callId: 'frame_schema_vmap_1', imageDataUrl: 'data:image/jpeg;base64,SCHEMA1', timestamp: Date.now() },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
 
   const streamVmap = llmStreams[llmStreams.length - 1];
-  assert.equal(streamVmap.imageDataUrl, undefined);
+  assert.equal(streamVmap.imageDataUrl, 'data:image/jpeg;base64,SCHEMA1');
   const propsVmap = streamVmap.responseConstraint?.properties ?? {};
   assert.equal('elements' in propsVmap, false);
   assert.equal('observedControls' in propsVmap, false);
@@ -13468,14 +13565,14 @@ test('OffscreenBrainUca uses BRAIN_DOM_EVENT_JSON_SCHEMA when hasScreenshot === 
   );
   const pcOnlyEvt = {
     eventId: 'evt_schema_pc_1',
-    eventType: 'focus' as const,
+    eventType: 'load' as const,
     actionHash: 'ah_schema_pc_1',
     origin: 'user' as const,
     tabId: 0,
     url: urlDom,
     title: 'DOM Mapped',
     viewport: { width: 1280, height: 800, scrollX: 0, scrollY: 0 },
-    target: { eid: 'body', tag: 'body', elementType: 'focus', rect: { x: 0, y: 0, left: 0, top: 0, width: 1280, height: 800 } },
+    target: { eid: 'body', tag: 'body', elementType: 'load', rect: { x: 0, y: 0, left: 0, top: 0, width: 1280, height: 800 } },
     pageControls: {
       url: urlDom,
       totalControls: 1,
@@ -13813,15 +13910,21 @@ test('OffscreenBrainUca skips CAPTURE_VISIBLE on attempt 1 with liveViewportMap 
     'offscreen-brain:offscreen-frame-window',
   );
 
-  // Attempt 1 with liveViewportMap -> 0 screenshots, DOM-only + BRAIN_DOM_EVENT_JSON_SCHEMA
-  assert.equal(captures.length, 0);
+  // Attempt 1 with liveViewportMap -> triggers CAPTURE_VISIBLE + screenshot + viewportMap + BRAIN_DOM_EVENT_JSON_SCHEMA
+  assert.equal(captures.length, 1);
+  emitSignal(
+    brain,
+    ToolDispatcherSignalType.VISUAL_CAPTURED,
+    { callId: 'frame_hyb_1', imageDataUrl: 'data:image/jpeg;base64,HYB1', timestamp: Date.now() },
+    'offscreen-brain:offscreen-tool-dispatcher',
+  );
   const stream1 = llmStreams[llmStreams.length - 1];
-  assert.equal(stream1.imageDataUrl, undefined);
+  assert.equal(stream1.imageDataUrl, 'data:image/jpeg;base64,HYB1');
   const frame1 = JSON.parse((stream1.prompt ?? '').replace('[PAGE_EVENT_FRAME]\n', '')) as {
     hasScreenshot?: boolean;
     pageMemory?: { viewportMap?: unknown };
   };
-  assert.equal(frame1.hasScreenshot, false);
+  assert.equal(frame1.hasScreenshot, true);
   assert.deepEqual(frame1.pageMemory?.viewportMap, liveViewportMap1);
   assert.equal('elements' in (stream1.responseConstraint?.properties ?? {}), false);
   assert.equal('observedControls' in (stream1.responseConstraint?.properties ?? {}), false);
@@ -13906,12 +14009,12 @@ test('OffscreenBrainUca skips CAPTURE_VISIBLE on attempt 1 with liveViewportMap 
   );
 
   // Attempt 2 with liveViewportMap -> triggers CAPTURE_VISIBLE!
-  assert.equal(captures.length, 1);
+  assert.equal(captures.length, 2);
   emitSignal(
     brain,
     ToolDispatcherSignalType.VISUAL_CAPTURED,
     {
-      callId: captures[0].callId,
+      callId: captures[1].callId,
       imageDataUrl: 'data:image/jpeg;base64,HYBRID_RETRY_2',
       url: pageUrl,
       title: 'Hybrid Retry',
@@ -14129,5 +14232,33 @@ test('OffscreenBrainUca attaches preemptedGoal and emits aim-trace stage preempt
   });
 
   emitSignal(brain, BrainSignalType.CANCEL, { reason: 'test_cleanup' });
+  brain.denervate();
+});
+
+test('OffscreenBrainUca configures OffscreenLlmUca with LlmRoutingPolicy.REMOTE_FIRST on ready', () => {
+  const brain = new OffscreenBrainUca();
+  brain.innervate();
+
+  const llmChild = brain.registry?.get('offscreen-brain:offscreen-llm') as
+    | { body?: { policy?: string } }
+    | undefined;
+  assert.equal(llmChild?.body?.policy, LlmRoutingPolicy.REMOTE_FIRST);
+
+  const configurePayloads: Array<{ policy?: string; intent?: string; language?: string }> = [];
+  listenSignal<{ policy?: string; intent?: string; language?: string }>(
+    brain,
+    LlmSignalType.CONFIGURE,
+    (payload) => {
+      configurePayloads.push(payload);
+    },
+  );
+
+  brain.updateDisposition({ ready: false });
+  brain.updateDisposition({ ready: true });
+
+  assert.equal(configurePayloads.length, 1);
+  assert.equal(configurePayloads[0].policy, LlmRoutingPolicy.REMOTE_FIRST);
+  assert.equal(configurePayloads[0].intent, LlmIntent.TOOLING);
+
   brain.denervate();
 });

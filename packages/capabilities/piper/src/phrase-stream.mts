@@ -13,13 +13,13 @@ import {
   type LocaleTextRules,
 } from './constants.mts';
 
-export const FIRST_PHRASE_CLAUSE_MIN_CHARS = 36;
-export const FIRST_PHRASE_MAX_CHARS = 150;
+export const FIRST_PHRASE_CLAUSE_MIN_CHARS = 90;
+export const FIRST_PHRASE_MAX_CHARS = 170;
 export const MIN_PHRASE_LENGTH_CHARS = 110;
 export const MAX_PHRASE_LENGTH_CHARS = 200;
 export const MIN_SENTENCE_CHARS = 18;
-export const MAX_MICRO_OPENER_WORDS = 3;
-export const MAX_MICRO_OPENER_CHARS = 28;
+export const MAX_MICRO_OPENER_WORDS = 2;
+export const MAX_MICRO_OPENER_CHARS = 18;
 export const MIN_FIRST_PHRASE_TAIL_CHARS = 18;
 
 const SENTENCE_END = /[.!?]+["»)]?\s+|\n+/g;
@@ -64,27 +64,47 @@ export function resolveInterPhrasePauseSec(prevText: string | undefined, nextTex
 }
 const UNIVERSAL_TRAILING_NUMBER = /\b\d+(?:[.,]\d+)?\s*$/;
 const LEADING_MICRO_SENTENCE =
-  /^((?:[^.!?\n¿¡]+,\s+)*)¡?([\p{L}\p{N}][^.!?\n¿¡,;:]{0,27}?)[.!]+["»)]?\s+(?=[¡¿\p{L}\p{N}])/u;
+  /^((?:[^.!?\n¿¡]+,\s+)*)¡?([\p{L}\p{N}][^.!?\n¿¡,;:]{0,17}?)[.!]+["»)]?\s+(?=[¡¿\p{L}\p{N}])/u;
+const LEADING_ISOLATED_PROPER_NOUN = /^\p{Lu}[\p{L}'-]{1,20},\s+/u;
+const VOCATIVE_DOUBLE_COMMA = /^([\p{L}]{1,16}),\s+(\p{Lu}[\p{L}'-]{1,20}),\s+/u;
+const STANDALONE_ALL_CAPS_WORD = /(?<![\p{L}\p{N}])(\p{Lu}{4,})(?![\p{L}\p{N}])/gu;
 
 /**
- * Enlaza micro-oraciones declarativas o exclamativas iniciales (1–3 palabras y <= 28 caracteres,
+ * Enlaza micro-oraciones declarativas o exclamativas iniciales (1–2 palabras y <= 18 caracteres,
  * sin interrogación) con la oración siguiente mediante coma prosódica, evitando tensores VITS
- * huérfanos de 1 palabra sin recurrir a listas fijas de vocabulario.
+ * huérfanos de 1 palabra sin crear ritmos de doble coma ante nombres propios aislados.
  */
 function bridgeLeadingMicroSentences(text: string): string {
   let current = text;
   for (let pass = 0; pass < 3; pass += 1) {
     const match = LEADING_MICRO_SENTENCE.exec(current);
-    if (!match) break;
-    const prefix = match[1] ?? '';
-    const clause = match[2].trim();
-    const wordCount = clause.split(/\s+/).length;
-    if (wordCount > MAX_MICRO_OPENER_WORDS || clause.length > MAX_MICRO_OPENER_CHARS) {
+    if (!match) {
       break;
     }
-    current = `${prefix}${clause}, ${current.slice(match[0].length)}`;
+    const prefix = match[1] ?? '';
+    const clause = match[2].trim();
+    const rest = current.slice(match[0].length);
+    const wordCount = clause.split(/\s+/).length;
+    const exceedsLimit = wordCount > MAX_MICRO_OPENER_WORDS || clause.length > MAX_MICRO_OPENER_CHARS;
+    if (exceedsLimit || LEADING_ISOLATED_PROPER_NOUN.test(rest)) {
+      break;
+    }
+    current = `${prefix}${clause}, ${rest}`;
   }
   return current;
+}
+
+function smoothVocativeDoubleComma(text: string): string {
+  const smoothed = text.replace(VOCATIVE_DOUBLE_COMMA, '$1 $2, ');
+  return smoothed;
+}
+
+function normalizeUppercaseWords(text: string): string {
+  const normalized = text.replace(
+    STANDALONE_ALL_CAPS_WORD,
+    (word: string) => `${word.slice(0, 1)}${word.slice(1).toLowerCase()}`,
+  );
+  return normalized;
 }
 
 /** Comprueba si el fragmento tiene signos de interrogación o exclamación abiertos sin cerrar. */
@@ -182,7 +202,9 @@ export function sanitizeForSpeech(
     .replace(/[«»“”"']/g, '')
     .replace(/\bNhiko\b/gi, 'Niko');
 
+  cleaned = smoothVocativeDoubleComma(cleaned);
   cleaned = applyLocaleTextRules(cleaned, rules);
+  cleaned = normalizeUppercaseWords(cleaned);
 
   cleaned = cleaned
     // Normalizar espacios antes de signos de puntuación y colapsar signos duplicados (ej. ', ,')
@@ -366,6 +388,15 @@ export interface PhraseStreamCallbacks {
   readonly onFirstPhrase?: () => void;
 }
 
+function cleanFlushTail(raw: string): string {
+  let result = '';
+  const stripped = raw.replace(/[,;:—–\s]+$/u, '').trim();
+  if (/[\p{L}\p{N}]/u.test(stripped)) {
+    result = /[.!?]["»)]?$/.test(stripped) ? stripped : `${stripped}.`;
+  }
+  return result;
+}
+
 export function createPhraseTransformStream(
   lang?: string,
   callbacks?: PhraseStreamCallbacks,
@@ -412,15 +443,9 @@ export function createPhraseTransformStream(
       }
     },
     flush(controller) {
-      const remaining = buffer.trim();
-      if (remaining) {
-        let normalizedTail = remaining.replace(/[,;:—–]+\s*$/, '').trim();
-        if (normalizedTail && !/[.!?]["»)]?$/.test(normalizedTail)) {
-          normalizedTail = `${normalizedTail}.`;
-        }
-        if (normalizedTail) {
-          emit(normalizedTail, controller, false);
-        }
+      const normalizedTail = cleanFlushTail(buffer);
+      if (normalizedTail) {
+        emit(normalizedTail, controller, false);
       }
       buffer = '';
     },

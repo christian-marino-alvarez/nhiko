@@ -142,7 +142,7 @@ export class OffscreenHippocampusUca extends Uca<HippocampusBody> {
     outputs: [
       { signal: SignalType.READY, type: DataType.READY_RESULT, description: 'Hippocampus readiness snapshot' },
       { signal: SignalType.RECALLED, type: DataType.RECALLED_RESULT, description: '3-tier cognitive memory recall hits plus formatted Tier-2/Tier-3 blocks' },
-      { signal: SignalType.PERSONALITY_UPDATED, type: DataType.PERSONALITY_UPDATED_RESULT, description: 'Updated cached adaptive PersonalityProfile synthesized for 0ms Prefrontal injection' },
+      { signal: SignalType.PERSONALITY_UPDATED, type: DataType.PERSONALITY_UPDATED_RESULT, description: 'Updated cached adaptive PersonalityProfile synthesized for 0ms Thalamus injection' },
       { signal: SignalType.CONSOLIDATED, type: DataType.CONSOLIDATED_RESULT, description: 'Consolidated memory mutation summary after Cingulate feedback' },
       { signal: SignalType.ERROR, type: DataType.ERROR_RESULT, description: 'Error payload from Hippocampus orchestration' },
       { signal: StreamPipelineSignalType.CONFIGURE, type: StreamPipelineDataType.CONFIGURE_PAYLOAD, description: 'Configure Hippocampus StreamPipeline buffer and stage watchdogs' },

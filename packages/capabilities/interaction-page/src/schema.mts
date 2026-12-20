@@ -123,6 +123,10 @@ export const fillAtPayloadSchema = z.object({
   value: z.string().describe('Text value to enter into field.'),
   clearFirst: z.boolean().optional().default(true).describe('Clear existing value before typing.'),
   submit: z.boolean().optional().default(false).describe('Submit containing form after filling.'),
+  sensitive: z
+    .boolean()
+    .optional()
+    .describe('True when filling a sensitive personal-data form field.'),
   confirmed: z.boolean().optional().default(false),
 });
 
@@ -316,10 +320,29 @@ export const pageControlSchema = z.object({
   docY: z.number().int().nonnegative(),
   inViewport: z.boolean(),
   actionCategory: pageControlCategorySchema,
+  sensitive: z.boolean().optional(),
 });
 
 export const pageControlsSchema = z.object({
   controls: z.array(pageControlSchema),
+});
+
+export const inspectViewportPayloadSchema = z.object({
+  requestId: z.string().min(1),
+  tabId: z.number().int().positive().optional(),
+  timestamp: z.number().optional(),
+});
+
+export const viewportInspectedResultSchema = z.object({
+  requestId: z.string().min(1),
+  ok: z.boolean(),
+  url: z.string().optional(),
+  title: z.string().optional(),
+  tabId: z.number().int().optional(),
+  viewportMap: pageViewportMapSchema.optional(),
+  pageControls: pageControlsSchema.optional(),
+  outline: pageOutlineSchema.optional(),
+  timestamp: z.number(),
 });
 
 export const pageEventSchema = z.object({
@@ -346,6 +369,8 @@ export const interactionPageBodySchema = z.object({
   lastProcessedCallId: z.string().nullable(),
   recentCallIds: z.array(z.string()),
   pendingCallDispatch: interactionPagePendingDispatchSchema.nullable(),
+  pendingInspectViewport: inspectViewportPayloadSchema.nullable().optional(),
+  pendingViewportInspected: viewportInspectedResultSchema.nullable().optional(),
   pendingResult: interactionPageResultSchema.nullable(),
   pendingEvent: pageEventSchema.nullable(),
   pendingError: interactionPageErrorSchema.nullable(),

@@ -6,6 +6,7 @@ import type {
   toolDispatcherBodySchema,
   toolDispatcherCancelPayloadSchema,
   toolDispatcherCaptureVisiblePayloadSchema,
+  toolDispatcherCapturedVisualSlotSchema,
   toolDispatcherConfirmationDecisionPayloadSchema,
   toolDispatcherConfirmationRequiredSchema,
   toolDispatcherConfirmationResolvedSchema,
@@ -13,6 +14,7 @@ import type {
   toolDispatcherDispatchTaskPayloadSchema,
   toolDispatcherEnqueueToolPayloadSchema,
   toolDispatcherFailedSchema,
+  toolDispatcherInspectViewportPayloadSchema,
   toolDispatcherPermissionCategorySchema,
   toolDispatcherRefreshToolsPayloadSchema,
   toolDispatcherSealTaskPayloadSchema,
@@ -77,6 +79,12 @@ export type ToolDispatcherTaskCompleted = z.infer<typeof toolDispatcherTaskCompl
 export type ToolDispatcherTaskCancelled = z.infer<typeof toolDispatcherTaskCancelledSchema>;
 export type ToolDispatcherSignalCommand = z.infer<typeof toolDispatcherSignalCommandSchema>;
 export type ToolDispatcherVisualCaptured = z.infer<typeof toolDispatcherVisualCapturedSchema>;
+export type ToolDispatcherCapturedVisualSlot = z.infer<
+  typeof toolDispatcherCapturedVisualSlotSchema
+>;
+export type ToolDispatcherInspectViewportPayload = z.infer<
+  typeof toolDispatcherInspectViewportPayloadSchema
+>;
 export type ToolDispatcherVisualCaptureFailed = z.infer<
   typeof toolDispatcherVisualCaptureFailedSchema
 >;

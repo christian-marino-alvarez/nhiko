@@ -365,7 +365,7 @@ test('gate({ key: "speech" }) projects only speech deltas with { text, fields },
     completedEvents.push((event as CustomEvent).detail.value);
   });
 
-  const capA = new OffscreenStreamTransformer('offscreen-prefrontal:offscreen-stream-transformer');
+  const capA = new OffscreenStreamTransformer('offscreen-thalamus:offscreen-stream-transformer');
   const capB = new OffscreenStreamTransformer('offscreen-llm:offscreen-stream-transformer');
   capA.innervate(bus);
   capB.innervate(bus);
@@ -375,12 +375,12 @@ test('gate({ key: "speech" }) projects only speech deltas with { text, fields },
     '{"title": "Ignored", "speech": "Buenas ',
     'tardes", "brain": true}',
   ]);
-  dispatchSignal(bus, 'offscreen-prefrontal', SignalType.TRANSFORM, {
+  dispatchSignal(bus, 'offscreen-thalamus', SignalType.TRANSFORM, {
     stream: s1,
     streamId: 't-clean',
   });
   await new Promise((resolve) => setTimeout(resolve, 10));
-  dispatchSignal(bus, 'offscreen-prefrontal', SignalType.GATE, {
+  dispatchSignal(bus, 'offscreen-thalamus', SignalType.GATE, {
     stream: transformedEvents[0].stream,
     key: 'speech',
     streamId: 'g-clean',
@@ -406,12 +406,12 @@ test('gate({ key: "speech" }) projects only speech deltas with { text, fields },
       ctrl2 = ctrl;
     },
   });
-  dispatchSignal(bus, 'offscreen-prefrontal', SignalType.TRANSFORM, {
+  dispatchSignal(bus, 'offscreen-thalamus', SignalType.TRANSFORM, {
     stream: s2,
     streamId: 't-drop',
   });
   await new Promise((resolve) => setTimeout(resolve, 10));
-  dispatchSignal(bus, 'offscreen-prefrontal', SignalType.GATE, {
+  dispatchSignal(bus, 'offscreen-thalamus', SignalType.GATE, {
     stream: transformedEvents[1].stream,
     key: 'speech',
     streamId: 'g-drop',
@@ -424,7 +424,7 @@ test('gate({ key: "speech" }) projects only speech deltas with { text, fields },
   assert.equal(first.done, false);
   assert.equal(first.value, 'Primera parte');
   dispatchSignal(bus, 'offscreen-llm', SignalType.DROP, { streamId: 'g-drop' }); // wrong owner
-  dispatchSignal(bus, 'offscreen-prefrontal', SignalType.DROP, { streamId: 'g-drop' }); // matching owner
+  dispatchSignal(bus, 'offscreen-thalamus', SignalType.DROP, { streamId: 'g-drop' }); // matching owner
   ctrl2.enqueue(' segunda parte"}');
   ctrl2.close();
 

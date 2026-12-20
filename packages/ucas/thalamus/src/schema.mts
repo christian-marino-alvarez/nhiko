@@ -7,7 +7,7 @@ import {
 import { brainActionProgressResultSchema } from '@nhiko/uca-brain/schema';
 import { LlmIntent, LlmRoutingPolicy } from '@nhiko/uca-llm/constants';
 
-export const prefrontalStatusSchema = z.enum([
+export const thalamusStatusSchema = z.enum([
   'downloading',
   'downloaded',
   'preparing',
@@ -18,12 +18,12 @@ export const prefrontalStatusSchema = z.enum([
   'listening',
 ]);
 
-export const prefrontalInitialPromptMessageSchema = z.object({
+export const thalamusInitialPromptMessageSchema = z.object({
   role: z.enum(['system', 'user', 'assistant']),
   content: z.string(),
 });
 
-export const prefrontalSetupResponseSchema = z.object({
+export const thalamusSetupResponseSchema = z.object({
   speech: z
     .string()
     .describe(
@@ -31,7 +31,7 @@ export const prefrontalSetupResponseSchema = z.object({
     ),
 });
 
-export const prefrontalTaskAimSchema = z.object({
+export const thalamusTaskAimSchema = z.object({
   description: z.string().min(1),
   context: z.string().optional(),
   limits: z
@@ -43,12 +43,12 @@ export const prefrontalTaskAimSchema = z.object({
   updatedAt: z.number(),
 });
 
-export const prefrontalAimUpdatedResultSchema = z.object({
-  aim: prefrontalTaskAimSchema.nullable(),
+export const thalamusAimUpdatedResultSchema = z.object({
+  aim: thalamusTaskAimSchema.nullable(),
   timestamp: z.number(),
 });
 
-export const prefrontalTurnResponseSchema = z.object({
+export const thalamusTurnResponseSchema = z.object({
   brainAim: z
     .string()
     .nullable()
@@ -86,7 +86,7 @@ export const pendingBrainReactionItemSchema = z.object({
   timestamp: z.number(),
 });
 
-export const prefrontalConfigurePayloadSchema = z.object({
+export const thalamusConfigurePayloadSchema = z.object({
   language: z.string().optional(),
   systemInstruction: z.string().optional(),
   policy: z.nativeEnum(LlmRoutingPolicy).optional(),
@@ -95,54 +95,54 @@ export const prefrontalConfigurePayloadSchema = z.object({
   requirements: z.record(z.string(), z.unknown()).optional(),
 });
 
-export const prefrontalCheckSuitabilityPayloadSchema = z.object({
+export const thalamusCheckSuitabilityPayloadSchema = z.object({
   language: z.string().optional(),
 });
 
-export const prefrontalDownloadPayloadSchema = z.object({
+export const thalamusDownloadPayloadSchema = z.object({
   language: z.string().optional(),
 });
 
-export const prefrontalPreparePayloadSchema = z.object({
+export const thalamusPreparePayloadSchema = z.object({
   language: z.string().optional(),
   systemInstruction: z.string().optional(),
   isExploring: z.boolean().optional(),
-  initialPrompts: z.array(prefrontalInitialPromptMessageSchema).optional(),
+  initialPrompts: z.array(thalamusInitialPromptMessageSchema).optional(),
 });
 
-export const prefrontalThinkPayloadSchema = z.object({
+export const thalamusThinkPayloadSchema = z.object({
   prompt: z.string(),
   priorSpoken: z.string().optional(),
   emitFields: z.boolean().optional(),
 });
 
-export const prefrontalAppendPayloadSchema = z.object({
+export const thalamusAppendPayloadSchema = z.object({
   content: z.string(),
   role: z.enum(['user', 'assistant']).optional(),
 });
 
-export const prefrontalUserStreamPayloadSchema = z.object({
+export const thalamusUserStreamPayloadSchema = z.object({
   stream: z.unknown(),
   lang: z.string().optional(),
 });
 
-export const prefrontalUserSpeechEventSchema = z.object({
+export const thalamusUserSpeechEventSchema = z.object({
   timestamp: z.number().optional(),
 });
 
-export const prefrontalSpeechEventPayloadSchema = z.object({
+export const thalamusSpeechEventPayloadSchema = z.object({
   text: z.string().optional(),
   reason: z.string().optional(),
   error: z.string().optional(),
   timestamp: z.number().optional(),
 });
 
-export const prefrontalRequirementsSyncedPayloadSchema = z.object({
+export const thalamusRequirementsSyncedPayloadSchema = z.object({
   requirements: z.record(z.string(), z.unknown()).nullable().optional(),
   userName: z.string().optional(),
 });
 
-export const prefrontalPersonalityProfileSchema = z.object({
+export const thalamusPersonalityProfileSchema = z.object({
   overridePersonality: z.string().nullable().optional(),
   overrideTone: z.string().nullable().optional(),
   overrideBehavior: z.string().nullable().optional(),
@@ -151,68 +151,68 @@ export const prefrontalPersonalityProfileSchema = z.object({
   updatedAt: z.number().optional(),
 });
 
-export const prefrontalPersonalitySyncedPayloadSchema = z.object({
-  profile: prefrontalPersonalityProfileSchema.optional(),
+export const thalamusPersonalitySyncedPayloadSchema = z.object({
+  profile: thalamusPersonalityProfileSchema.optional(),
   episodicMemory: z.string().optional(),
   learnedMemory: z.string().optional(),
   timestamp: z.number().optional(),
 });
 
-export const prefrontalLifecyclePayloadSchema = z.object({
+export const thalamusLifecyclePayloadSchema = z.object({
   muted: z.boolean().optional(),
   language: z.string().optional(),
   timestamp: z.number().optional(),
 });
 
-export const prefrontalCancelPayloadSchema = z.object({
+export const thalamusCancelPayloadSchema = z.object({
   reason: z.string().optional(),
   clearBrainQueue: z.boolean().optional(),
   includeBargeInDirective: z.boolean().optional(),
 });
 
-export const prefrontalStatusChangedResultSchema = z.object({
-  status: prefrontalStatusSchema,
+export const thalamusStatusChangedResultSchema = z.object({
+  status: thalamusStatusSchema,
   timestamp: z.number(),
 });
 
-export const prefrontalSpeechStreamResultSchema = z.object({
+export const thalamusSpeechStreamResultSchema = z.object({
   stream: z.unknown(),
   timestamp: z.number(),
 });
 
-export const prefrontalSpeakResultSchema = z.object({
+export const thalamusSpeakResultSchema = z.object({
   text: z.string(),
   reason: z.string().optional(),
   timestamp: z.number(),
 });
 
-export const prefrontalErrorResultSchema = z.object({
+export const thalamusErrorResultSchema = z.object({
   operation: z.string(),
   message: z.string(),
   timestamp: z.number(),
 });
 
-export const prefrontalPipModeResultSchema = z.object({
+export const thalamusPipModeResultSchema = z.object({
   mode: z.enum(['compact', 'expand']),
   reason: z.enum(['voice', 'navigation']).optional(),
   timestamp: z.number(),
 });
 
-export const prefrontalSignalCommandSchema = z.object({
+export const thalamusSignalCommandSchema = z.object({
   signal: z.string().min(1),
   payload: z.record(z.string(), z.unknown()),
 });
 
-export const prefrontalCreateSessionCommandSchema = z.object({
+export const thalamusCreateSessionCommandSchema = z.object({
   policy: z.nativeEnum(LlmRoutingPolicy).optional(),
   recreateMode: z.enum(['reset', 'clone']).optional(),
-  seedPrompts: z.array(prefrontalInitialPromptMessageSchema).optional(),
+  seedPrompts: z.array(thalamusInitialPromptMessageSchema).optional(),
   timestamp: z.number(),
 });
 
-export const prefrontalActionProgressPayloadSchema = brainActionProgressResultSchema;
+export const thalamusActionProgressPayloadSchema = brainActionProgressResultSchema;
 
-export const prefrontalConfirmationRequiredSchema = z.object({
+export const thalamusConfirmationRequiredSchema = z.object({
   taskId: z.string().min(1),
   confirmationId: z.string().min(1),
   title: z.string().min(1),
@@ -229,7 +229,7 @@ export const prefrontalConfirmationRequiredSchema = z.object({
   timestamp: z.number(),
 });
 
-export const prefrontalConfirmationResolvedSchema = z.object({
+export const thalamusConfirmationResolvedSchema = z.object({
   taskId: z.string().min(1),
   confirmationId: z.string().min(1),
   status: z.enum(['approved', 'rejected', 'expired', 'cancelled']),
@@ -237,7 +237,7 @@ export const prefrontalConfirmationResolvedSchema = z.object({
   timestamp: z.number(),
 });
 
-export const prefrontalConfirmationDecisionSchema = z.object({
+export const thalamusConfirmationDecisionSchema = z.object({
   taskId: z.string().min(1),
   confirmationId: z.string().min(1),
   approved: z.boolean(),
@@ -246,11 +246,11 @@ export const prefrontalConfirmationDecisionSchema = z.object({
   timestamp: z.number(),
 });
 
-export const prefrontalBodySchema = z.object({
-  status: prefrontalStatusSchema.optional(),
+export const thalamusBodySchema = z.object({
+  status: thalamusStatusSchema.optional(),
   listenLanguage: z.string().optional(),
   systemInstruction: z.string().optional(),
-  initialPrompts: z.array(prefrontalInitialPromptMessageSchema).optional(),
+  initialPrompts: z.array(thalamusInitialPromptMessageSchema).optional(),
   configuredPolicy: z.nativeEnum(LlmRoutingPolicy).optional(),
   configuredIntent: z.nativeEnum(LlmIntent).optional(),
   isExploring: z.boolean().optional(),
@@ -263,13 +263,13 @@ export const prefrontalBodySchema = z.object({
   hasInitializedExploreSession: z.boolean().optional(),
   hasNavigated: z.boolean().optional(),
   userName: z.string().optional(),
-  personalityProfile: prefrontalPersonalityProfileSchema.optional(),
+  personalityProfile: thalamusPersonalityProfileSchema.optional(),
   episodicMemory: z.string().optional(),
   learnedMemory: z.string().optional(),
   activePageTitle: z.string().optional(),
   activeEmitFields: z.boolean().optional(),
-  activeTaskAim: prefrontalTaskAimSchema.nullable().optional(),
-  activePendingConfirmation: prefrontalConfirmationRequiredSchema.nullable().default(null).optional(),
+  activeTaskAim: thalamusTaskAimSchema.nullable().optional(),
+  activePendingConfirmation: thalamusConfirmationRequiredSchema.nullable().default(null).optional(),
   needsConfirmationAnnouncement: z.boolean().default(false).optional(),
   pausedFlowGoal: z.string().nullable().optional(),
   requirements: z.record(z.string(), z.unknown()).optional(),
@@ -299,8 +299,8 @@ export const prefrontalBodySchema = z.object({
     .optional(),
   pendingQuotaRotation: sessionMemoryRotationReadyResultSchema.nullable().optional(),
   pendingQuotaRotationOverflow: z.boolean().optional(),
-  pendingSeedPrompts: z.array(prefrontalInitialPromptMessageSchema).optional(),
-  pendingAppendPayload: prefrontalAppendPayloadSchema.nullable().optional(),
+  pendingSeedPrompts: z.array(thalamusInitialPromptMessageSchema).optional(),
+  pendingAppendPayload: thalamusAppendPayloadSchema.nullable().optional(),
   pendingLlmStream: z.object({ stream: z.unknown(), token: z.string() }).nullable().optional(),
   pendingSpeechStream: z.object({ stream: z.custom<unknown>(), streamId: z.string() }).nullable().optional(),
   pendingBrainTurnPayload: z.unknown().nullable().optional(),
@@ -313,10 +313,10 @@ export const prefrontalBodySchema = z.object({
   progressResult: z.unknown().nullable().optional(),
   lastError: z.object({ operation: z.string(), message: z.string() }).nullable().optional(),
   ready: z.boolean().optional(),
-  pendingLlmControlCommand: prefrontalSignalCommandSchema.nullable().optional(),
-  pendingStreamGateCommand: prefrontalSignalCommandSchema.nullable().optional(),
-  pendingLlmSessionPayload: prefrontalCreateSessionCommandSchema.nullable().optional(),
-  pendingSessionMemoryCommand: prefrontalSignalCommandSchema.nullable().optional(),
+  pendingLlmControlCommand: thalamusSignalCommandSchema.nullable().optional(),
+  pendingStreamGateCommand: thalamusSignalCommandSchema.nullable().optional(),
+  pendingLlmSessionPayload: thalamusCreateSessionCommandSchema.nullable().optional(),
+  pendingSessionMemoryCommand: thalamusSignalCommandSchema.nullable().optional(),
   pendingThinkPromptPayload: z
     .object({
       prompt: z.string(),
@@ -328,7 +328,7 @@ export const prefrontalBodySchema = z.object({
     .nullable()
     .optional(),
   pendingSpeakPayload: z.object({ text: z.string(), timestamp: z.number() }).nullable().optional(),
-  pendingPipModePayload: prefrontalPipModeResultSchema.nullable().optional(),
-  pendingConfirmationDecision: prefrontalConfirmationDecisionSchema.nullable().default(null).optional(),
+  pendingPipModePayload: thalamusPipModeResultSchema.nullable().optional(),
+  pendingConfirmationDecision: thalamusConfirmationDecisionSchema.nullable().default(null).optional(),
   pendingReadyPayload: z.object({ timestamp: z.number() }).nullable().optional(),
 });

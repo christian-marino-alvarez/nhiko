@@ -6,7 +6,7 @@
 - **Source Files**: `src/constants.mts`, `src/schema.mts`, `src/types.mts`, `src/helpers.mts`, `src/engine/offscreen.mts`
 - **Scopes**: Offscreen (`./engine/offscreen`, `./constants`, `./schema`, `./types`)
 - **Catalogs**: `OffscreenStreamPipeline` (`@nhiko/capability-stream-pipeline`), `OffscreenEmbeddings`, `OffscreenEmbeddingSearch`, `OffscreenLlmUca` (dedicated `local-only` / `prompt-api` synthesizer)
-- **AIM**: Orchestrate 3-tier long-term cognitive memory (`tier1` identity/personality/preferences/constraints, `tier2` errors/learnings/lessons, `tier3` session/episodic context) sequentially over `@nhiko/capability-stream-pipeline` and shared IndexedDB embeddings, while maintaining an asynchronously synthesized Gemini Nano `PersonalityProfile` (`{ overridePersonality, overrideTone, overrideBehavior, activeDirectives }`) with deterministic fallback for 0ms turn injection into `Prefrontal`.
+- **AIM**: Orchestrate 3-tier long-term cognitive memory (`tier1` identity/personality/preferences/constraints, `tier2` errors/learnings/lessons, `tier3` session/episodic context) sequentially over `@nhiko/capability-stream-pipeline` and shared IndexedDB embeddings, while maintaining an asynchronously synthesized Gemini Nano `PersonalityProfile` (`{ overridePersonality, overrideTone, overrideBehavior, activeDirectives }`) with deterministic fallback for 0ms turn injection into `Thalamus`.
 
 ## Signal Contract (`SignalType`)
 ### Inputs:

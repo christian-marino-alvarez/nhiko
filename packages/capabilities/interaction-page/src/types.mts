@@ -3,6 +3,7 @@ import type {
   clickAtPayloadSchema,
   dragDropPayloadSchema,
   fillAtPayloadSchema,
+  inspectViewportPayloadSchema,
   interactionPageBodySchema,
   interactionPageCallEnvelopeSchema,
   interactionPageErrorSchema,
@@ -26,6 +27,7 @@ import type {
   pressKeyPayloadSchema,
   rawShardPageEventSchema,
   scrollPayloadSchema,
+  viewportInspectedResultSchema,
 } from './schema.mjs';
 
 export type InteractionPageToolName = z.infer<typeof interactionPageToolNameSchema>;
@@ -37,6 +39,8 @@ export type DragDropPayload = z.infer<typeof dragDropPayloadSchema>;
 export type FillAtPayload = z.infer<typeof fillAtPayloadSchema>;
 export type ScrollPayload = z.infer<typeof scrollPayloadSchema>;
 export type PressKeyPayload = z.infer<typeof pressKeyPayloadSchema>;
+export type InspectViewportPayload = z.infer<typeof inspectViewportPayloadSchema>;
+export type ViewportInspectedResult = z.infer<typeof viewportInspectedResultSchema>;
 export type PageEventType = z.infer<typeof pageEventTypeSchema>;
 export type PageEventOrigin = z.infer<typeof pageEventOriginSchema>;
 export type PageEventRect = z.infer<typeof pageEventRectSchema>;

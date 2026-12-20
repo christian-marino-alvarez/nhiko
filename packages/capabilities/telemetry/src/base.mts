@@ -431,6 +431,98 @@ export abstract class BaseTelemetry extends Capability<Body> {
     return this.compactInlineText(joined);
   }
 
+  private toRecordOrNull(value: unknown): Record<string, unknown> | null {
+    const isObject = Boolean(value && typeof value === 'object' && !Array.isArray(value));
+    return isObject ? (value as Record<string, unknown>) : null;
+  }
+
+  private readArrayLength(rec: Record<string, unknown>, key: string): number {
+    const value = rec[key];
+    return Array.isArray(value) ? value.length : 0;
+  }
+
+  private formatEmbeddingsReadyInlinePreview(rec: Record<string, unknown>): string {
+    const parts: string[] = [];
+    const backend = typeof rec.backend === 'string' ? rec.backend.trim() : '';
+    if (backend) {
+      parts.push(`backend=${backend}`);
+    }
+    const modelId = typeof rec.modelId === 'string' ? rec.modelId.trim() : '';
+    if (modelId) {
+      parts.push(`model=${modelId}`);
+    }
+    if (typeof rec.dim === 'number' && Number.isFinite(rec.dim)) {
+      parts.push(`dim=${rec.dim}`);
+    }
+    const fallbackReason =
+      typeof rec.fallbackReason === 'string' ? rec.fallbackReason.trim() : '';
+    if (fallbackReason) {
+      parts.push(`fallback="${fallbackReason}"`);
+    }
+    const joined = parts.join(' ');
+    return this.compactInlineText(joined);
+  }
+
+  private formatEmbeddingsEmbeddedInlinePreview(rec: Record<string, unknown>): string {
+    const parts: string[] = [];
+    const strategy = this.toRecordOrNull(rec.strategy);
+    const backend = typeof strategy?.backend === 'string' ? strategy.backend.trim() : '';
+    if (backend) {
+      parts.push(`backend=${backend}`);
+    }
+    if (typeof strategy?.dim === 'number' && Number.isFinite(strategy.dim)) {
+      parts.push(`dim=${strategy.dim}`);
+    }
+    const role = typeof rec.role === 'string' ? rec.role.trim() : '';
+    if (role) {
+      parts.push(`role=${role}`);
+    }
+    const vecLen = Array.isArray(rec.vector) ? rec.vector.length : 'null';
+    parts.push(`vec=${vecLen}`);
+    const joined = parts.join(' ');
+    return this.compactInlineText(joined);
+  }
+
+  private formatHippocampusReadyInlinePreview(rec: Record<string, unknown>): string {
+    const parts: string[] = [];
+    if (typeof rec.embeddingsReady === 'boolean') {
+      parts.push(`embeddingsReady=${rec.embeddingsReady}`);
+    }
+    const backend =
+      typeof rec.embeddingsBackend === 'string' ? rec.embeddingsBackend.trim() : '';
+    if (backend) {
+      parts.push(`backend=${backend}`);
+    }
+    if (typeof rec.llmAvailable === 'boolean') {
+      parts.push(`llm=${rec.llmAvailable}`);
+    }
+    const joined = parts.join(' ');
+    return this.compactInlineText(joined);
+  }
+
+  private formatHippocampusRecalledInlinePreview(rec: Record<string, unknown>): string {
+    const parts: string[] = [];
+    const purpose = typeof rec.purpose === 'string' ? rec.purpose.trim() : '';
+    if (purpose) {
+      parts.push(`purpose=${purpose}`);
+    }
+    const t1 = this.readArrayLength(rec, 'tier1');
+    const t2 = this.readArrayLength(rec, 'tier2');
+    const t3 = this.readArrayLength(rec, 'tier3');
+    parts.push(`t1=${t1} t2=${t2} t3=${t3}`);
+    const strategy = this.toRecordOrNull(rec.strategy);
+    const backend = typeof strategy?.backend === 'string' ? strategy.backend.trim() : '';
+    if (backend) {
+      parts.push(`backend=${backend}`);
+    }
+    if (typeof rec.estimatedTokens === 'number' && Number.isFinite(rec.estimatedTokens)) {
+      const tokens = Math.round(rec.estimatedTokens);
+      parts.push(`tok=${tokens}`);
+    }
+    const joined = parts.join(' ');
+    return this.compactInlineText(joined);
+  }
+
   private formatErrorInlinePreview(rec: Record<string, unknown>): string {
     const raw =
       typeof rec.message === 'string'
@@ -480,13 +572,25 @@ export abstract class BaseTelemetry extends Capability<Body> {
           preview = this.formatBrainCompletedInlinePreview(rec);
           break;
         case 'voice.spoken':
-        case 'prefrontal.speak': {
+        case 'thalamus.speak': {
           const raw = typeof rec.text === 'string' ? rec.text : '';
           preview = raw ? this.compactInlineText(raw) : '';
           break;
         }
-        case 'prefrontal.aim-updated':
+        case 'thalamus.aim-updated':
           preview = this.formatAimUpdatedInlinePreview(rec);
+          break;
+        case 'embeddings.ready':
+          preview = this.formatEmbeddingsReadyInlinePreview(rec);
+          break;
+        case 'embeddings.embedded':
+          preview = this.formatEmbeddingsEmbeddedInlinePreview(rec);
+          break;
+        case 'hippocampus.ready':
+          preview = this.formatHippocampusReadyInlinePreview(rec);
+          break;
+        case 'hippocampus.recalled':
+          preview = this.formatHippocampusRecalledInlinePreview(rec);
           break;
         default:
           preview = type === 'error' ? this.formatErrorInlinePreview(rec) : '';

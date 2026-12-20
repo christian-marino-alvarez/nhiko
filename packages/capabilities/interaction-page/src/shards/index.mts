@@ -21,7 +21,10 @@ import {
   INTERACTION_PAGE_PAGE_CONTROLS_SELECTOR,
   INTERACTION_PAGE_POST_CLICK_SETTLE_MS,
   INTERACTION_PAGE_RUNTIME_EVENT_CHANNEL,
+  INTERACTION_PAGE_RUNTIME_INSPECT_VIEWPORT_CHANNEL,
   INTERACTION_PAGE_SCROLL_DEBOUNCE_MS,
+  INTERACTION_PAGE_SENSITIVE_AUTOCOMPLETE_TOKENS,
+  INTERACTION_PAGE_SENSITIVE_INPUT_TYPES,
   INTERACTION_PAGE_USER_FOCUS_BAND_PX,
   INTERACTION_PAGE_USER_FOCUS_DEDUPE_MS,
   INTERACTION_PAGE_USER_FOCUS_THROTTLE_MS,
@@ -153,6 +156,13 @@ const TEXT_INPUT_TYPE_SET = new Set([
   'time',
 ]);
 const STRUCTURAL_FILTER_HINT_PATTERN = /filter|sort|facet|search|refine/i;
+const SENSITIVE_INPUT_TYPE_SET: ReadonlySet<string> = new Set(
+  INTERACTION_PAGE_SENSITIVE_INPUT_TYPES,
+);
+const SENSITIVE_AUTOCOMPLETE_TOKEN_SET: ReadonlySet<string> = new Set(
+  INTERACTION_PAGE_SENSITIVE_AUTOCOMPLETE_TOKENS,
+);
+let runtimeInspectViewportListenerRegistered = false;
 
 function getShardGlobal(): ShardGlobalState {
   return window as unknown as ShardGlobalState;
@@ -193,6 +203,23 @@ function isSensitiveInput(el: Element): boolean {
     autoComplete === 'new-password' ||
     autoComplete === 'one-time-code'
   );
+}
+
+function hasSensitiveAutocompleteToken(autoComplete: string): boolean {
+  const tokens = autoComplete.trim().toLowerCase().split(/\s+/);
+  const matched = tokens.some(
+    (token) => token.startsWith('cc-') || SENSITIVE_AUTOCOMPLETE_TOKEN_SET.has(token),
+  );
+  return matched;
+}
+
+export function isSensitiveFormField(el: Element): boolean {
+  const inputType = (el.getAttribute('type') ?? '').trim().toLowerCase();
+  const autoComplete = el.getAttribute('autocomplete') ?? '';
+  const isSensitiveType = SENSITIVE_INPUT_TYPE_SET.has(inputType);
+  const isSensitiveAutoComplete = autoComplete ? hasSensitiveAutocompleteToken(autoComplete) : false;
+  const result = isSensitiveType || isSensitiveAutoComplete;
+  return result;
 }
 
 function readSafeAttr(el: Element, attr: string): string | undefined {
@@ -1497,6 +1524,7 @@ function toPageControl(el: Element, bounds: ViewportBounds): PageControl | null 
     const docY = Math.max(0, rawDocY);
     const inViewport = rectIntersectsViewport(rect, bounds);
     const actionCategory = classifyPageControlCategory(el, tag, inputType, role);
+    const sensitive = isSensitiveFormField(el);
     control = {
       eid,
       kind,
@@ -1508,6 +1536,7 @@ function toPageControl(el: Element, bounds: ViewportBounds): PageControl | null 
       docY,
       inViewport,
       actionCategory,
+      ...(sensitive ? { sensitive: true } : {}),
     };
   }
   return control;
@@ -2003,6 +2032,55 @@ function registerInteractionListeners(): void {
   });
 }
 
+export interface LiveViewportSnapshot {
+  ok: true;
+  url: string;
+  title: string;
+  viewportMap?: PageViewportMap;
+  pageControls?: PageControls;
+  outline?: PageOutline;
+}
+
+export function inspectLiveViewportSnapshot(): LiveViewportSnapshot {
+  const url = typeof window !== 'undefined' ? (window.location?.href ?? '') : '';
+  const title = typeof document !== 'undefined' ? document.title || '' : '';
+  const outline = resolveOutlineForEvent('focus', url);
+  const { pageControls, indexedElements } = resolvePageControlsForEvent('focus', url);
+  const excludedElements = pageControls ? indexedElements : undefined;
+  const viewportMap = buildPageViewportMap(excludedElements);
+  return {
+    ok: true,
+    url,
+    title,
+    ...(viewportMap ? { viewportMap } : {}),
+    ...(pageControls ? { pageControls } : {}),
+    ...(outline ? { outline } : {}),
+  };
+}
+
+function handleInspectViewportRuntimeMessage(
+  message: unknown,
+  _sender: chrome.runtime.MessageSender,
+  sendResponse: (response?: unknown) => void,
+): boolean {
+  const envelope =
+    message && typeof message === 'object' ? (message as Record<string, unknown>) : null;
+  if (envelope?.channel === INTERACTION_PAGE_RUNTIME_INSPECT_VIEWPORT_CHANNEL) {
+    const snapshot = inspectLiveViewportSnapshot();
+    sendResponse(snapshot);
+  }
+  return false;
+}
+
+export function registerRuntimeInspectViewportListener(): void {
+  const hasOnMessage =
+    typeof chrome !== 'undefined' && typeof chrome.runtime?.onMessage?.addListener === 'function';
+  if (!runtimeInspectViewportListenerRegistered && hasOnMessage) {
+    runtimeInspectViewportListenerRegistered = true;
+    chrome.runtime.onMessage.addListener(handleInspectViewportRuntimeMessage);
+  }
+}
+
 export function installPageEventObserver(): void {
   const globalRef = getShardGlobal();
   const isHttpPage =
@@ -2011,5 +2089,6 @@ export function installPageEventObserver(): void {
     globalRef.__nhikoPageEventsInstalled = true;
     registerLifecycleListeners();
     registerInteractionListeners();
+    registerRuntimeInspectViewportListener();
   }
 }

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { BaseTelemetry } from '../src/base.mts';
+import { EngineTelemetry } from '../src/engine/index.mts';
 import {
   TELEMETRY_LOG_CLEARED_AT_STORAGE_KEY,
   TELEMETRY_LOG_EVENT_PREFIX,
@@ -293,6 +294,155 @@ test('BaseTelemetry suppresses telemetry.logs.* communication signals even when 
     await Promise.resolve();
   } finally {
     console.log = originalConsoleLog;
+    telemetry.denervate();
+  }
+});
+
+test('EngineTelemetry and formatPlainLogLine record inline previews for embeddings.{ready,embedded} and hippocampus.{ready,recalled}', async () => {
+  const sessionStore: Record<string, unknown> = {};
+  const globalObj = globalThis as { chrome?: unknown };
+  const originalChrome = globalObj.chrome;
+  globalObj.chrome = {
+    storage: {
+      session: {
+        set: async (entries: Record<string, unknown>): Promise<void> => {
+          Object.assign(sessionStore, entries);
+        },
+      },
+    },
+  };
+
+  const loggedHeaders: string[] = [];
+  const originalConsoleLog = console.log;
+  console.log = (...args: unknown[]) => {
+    loggedHeaders.push(String(args[0] ?? ''));
+  };
+
+  const telemetry = new EngineTelemetry('test-engine-telemetry');
+
+  try {
+    const directPlainLine = formatPlainLogLine(
+      makeEvent({
+        scope: 'offscreen',
+        source: 'offscreen-embeddings',
+        sourceKind: 'CAPABILITY',
+        property: 'embeddings.ready',
+      }),
+      '📡',
+      'embeddings.ready → backend=webgpu model=embeddinggemma-300m dim=256',
+    );
+    assert.equal(
+      directPlainLine.includes(
+        '[offscreen] CAPABILITY: offscreen-embeddings 📡 embeddings.ready → backend=webgpu model=embeddinggemma-300m dim=256',
+      ),
+      true,
+    );
+
+    telemetry.innervate();
+    const emit = (source: string, sourceKind: 'UCA' | 'CAPABILITY', property: string, value: unknown): void => {
+      telemetry.target?.dispatchEvent(
+        new CustomEvent('*', {
+          detail: {
+            source,
+            sourceKind,
+            property,
+            value,
+            timestamp: new Date(2026, 11, 14, 10, 15, 30, 50).getTime(),
+          },
+          bubbles: true,
+        }),
+      );
+    };
+
+    emit('offscreen-embeddings', 'CAPABILITY', 'embeddings.ready', {
+      backend: 'webgpu',
+      modelId: 'onnx-community/embeddinggemma-300m-ONNX',
+      dim: 256,
+      timestamp: 1_000,
+    });
+    emit('offscreen-embeddings', 'CAPABILITY', 'embeddings.ready', {
+      backend: 'lexical',
+      modelId: 'lexical-bm25',
+      dim: 0,
+      fallbackReason: 'WebGPU adapter unavailable',
+      timestamp: 1_001,
+    });
+    emit('offscreen-embeddings', 'CAPABILITY', 'embeddings.embedded', {
+      role: 'query',
+      vector: [0.1, 0.2, 0.3, 0.4],
+      strategy: {
+        backend: 'webgpu',
+        modelId: 'onnx-community/embeddinggemma-300m-ONNX',
+        dim: 256,
+      },
+      timestamp: 1_002,
+    });
+    emit('offscreen-embeddings', 'CAPABILITY', 'embeddings.embedded', {
+      role: 'document',
+      vector: null,
+      strategy: {
+        backend: 'lexical',
+        modelId: 'lexical-bm25',
+        dim: 0,
+      },
+      timestamp: 1_003,
+    });
+    emit('offscreen-hippocampus', 'UCA', 'hippocampus.ready', {
+      embeddingsReady: true,
+      embeddingsBackend: 'wasm',
+      llmAvailable: false,
+      timestamp: 1_004,
+    });
+    emit('offscreen-hippocampus', 'UCA', 'hippocampus.recalled', {
+      purpose: 'turn',
+      query: 'SECRET_RAW_QUERY_SHOULD_NOT_APPEAR',
+      tier1: [{ id: 'm1', content: 'SECRET_TIER1_MEMORY' }],
+      tier2: [{ id: 'm2', content: 'SECRET_TIER2_MEMORY' }, { id: 'm3', content: 'SECRET_TIER2_B' }],
+      tier3: [],
+      tier2Formatted: 'SECRET_FORMATTED_TEXT',
+      strategy: { backend: 'wasm', modelId: 'Xenova/multilingual-e5-small', dim: 384 },
+      estimatedTokens: 148,
+      timestamp: 1_005,
+    });
+
+    telemetry.denervate();
+    await Promise.resolve();
+
+    const collected = collectPlainTelemetryLogs(sessionStore, 0);
+    const plainLines = collected.text.split('\n');
+
+    const expectedPreviews = [
+      'embeddings.ready → backend=webgpu model=onnx-community/embeddinggemma-300m-ONNX dim=256',
+      'embeddings.ready → backend=lexical model=lexical-bm25 dim=0 fallback="WebGPU adapter unavailable"',
+      'embeddings.embedded → backend=webgpu dim=256 role=query vec=4',
+      'embeddings.embedded → backend=lexical dim=0 role=document vec=null',
+      'hippocampus.ready → embeddingsReady=true backend=wasm llm=false',
+      'hippocampus.recalled → purpose=turn t1=1 t2=2 t3=0 backend=wasm tok=148',
+    ];
+
+    for (const expected of expectedPreviews) {
+      assert.equal(
+        loggedHeaders.some((h) => h.includes(expected)),
+        true,
+        `Expected console header to include: ${expected}`,
+      );
+      assert.equal(
+        plainLines.some((line) => line.includes(expected)),
+        true,
+        `Expected plain log line to include: ${expected}`,
+      );
+    }
+
+    const webgpuHeader = loggedHeaders.find((h) => h.includes('backend=webgpu model=onnx-community'));
+    assert.equal(webgpuHeader?.includes('fallback='), false);
+
+    assert.equal(collected.text.includes('SECRET_RAW_QUERY_SHOULD_NOT_APPEAR'), false);
+    assert.equal(collected.text.includes('SECRET_TIER1_MEMORY'), false);
+    assert.equal(collected.text.includes('SECRET_TIER2_MEMORY'), false);
+    assert.equal(collected.text.includes('SECRET_FORMATTED_TEXT'), false);
+  } finally {
+    console.log = originalConsoleLog;
+    globalObj.chrome = originalChrome;
     telemetry.denervate();
   }
 });

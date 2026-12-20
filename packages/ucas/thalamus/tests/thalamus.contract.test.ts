@@ -18,7 +18,7 @@ import type { StreamFieldChunk } from '@nhiko/capability-stream-transformer/type
 import {
   ACTION_PROGRESS_COOLDOWN_MS,
   ACTION_PROGRESS_RECENT_SPEECH_SUPPRESS_MS,
-  SignalType as PrefrontalSignalType,
+  SignalType as ThalamusSignalType,
 } from '../src/constants.mjs';
 import {
   ACTION_PROGRESS_DIRECTIVE,
@@ -27,13 +27,13 @@ import {
   EXPLORE_TURN_DIRECTIVE_WITH_NAV,
   EXPLORE_TURN_DIRECTIVE_WITHOUT_NAV,
   PIP_OPEN_GREETING_DIRECTIVE,
-  PREFRONTAL_CONFIRMATION_BLOCKED_DIRECTIVE,
-  PREFRONTAL_CONFIRMATION_REQUIRED_DIRECTIVE,
-  PREFRONTAL_CONFIRMATION_RESOLVED_DIRECTIVE,
-  PREFRONTAL_EXPLORE_RULES,
-  PREFRONTAL_REACTION_DIRECTIVES,
-  PREFRONTAL_REACTION_GROUND_RULE,
-  PREFRONTAL_SETUP_RULES,
+  THALAMUS_CONFIRMATION_BLOCKED_DIRECTIVE,
+  THALAMUS_CONFIRMATION_REQUIRED_DIRECTIVE,
+  THALAMUS_CONFIRMATION_RESOLVED_DIRECTIVE,
+  THALAMUS_EXPLORE_RULES,
+  THALAMUS_REACTION_DIRECTIVES,
+  THALAMUS_REACTION_GROUND_RULE,
+  THALAMUS_SETUP_RULES,
 } from '../src/prompts.mjs';
 import { SignalType as AssistantSignalType } from '../../assistant/src/constants.mjs';
 import { OffscreenAssistantUca } from '../../assistant/src/engine/offscreen.mjs';
@@ -44,16 +44,16 @@ import { SignalType as VoiceSignalType } from '../../voice/src/constants.mjs';
 import { SignalType as SemanticTurnSignalType } from '../../../capabilities/semantic-turn/src/constants.mjs';
 import { SignalType as SileroVadSignalType } from '../../../capabilities/silero-vad/src/constants.mjs';
 import { SignalType as SpeechRecognitionSignalType } from '../../../capabilities/speech-recognition/src/constants.mjs';
-import { OffscreenPrefrontalUca } from '../src/engine/offscreen.mjs';
+import { OffscreenThalamusUca } from '../src/engine/offscreen.mjs';
 import { createHearingLlmPromptTransform } from '../src/engine/transforms/hearing-llm-prompt.mjs';
-import { prefrontalSetupResponseSchema, prefrontalTurnResponseSchema } from '../src/schema.mjs';
-import type { PrefrontalBody } from '../src/types.mjs';
+import { thalamusSetupResponseSchema, thalamusTurnResponseSchema } from '../src/schema.mjs';
+import type { ThalamusBody } from '../src/types.mjs';
 
 function emitBusSignal(
   bus: EventTarget,
   property: string,
   value: unknown,
-  source = 'offscreen-prefrontal:offscreen-llm',
+  source = 'offscreen-thalamus:offscreen-llm',
 ): void {
   bus.dispatchEvent(
     new CustomEvent(property, {
@@ -76,12 +76,12 @@ function listenBusSignal<T = unknown>(
   });
 }
 
-function createTestPrefrontal(initial: Partial<PrefrontalBody> = {}): {
-  uca: OffscreenPrefrontalUca;
-  getBody: () => PrefrontalBody;
+function createTestThalamus(initial: Partial<ThalamusBody> = {}): {
+  uca: OffscreenThalamusUca;
+  getBody: () => ThalamusBody;
 } {
-  const uca = new OffscreenPrefrontalUca();
-  let state: PrefrontalBody = {
+  const uca = new OffscreenThalamusUca();
+  let state: ThalamusBody = {
     status: 'listening',
     listenLanguage: 'es',
     isExploring: true,
@@ -95,7 +95,7 @@ function createTestPrefrontal(initial: Partial<PrefrontalBody> = {}): {
     get: () => state,
     configurable: true,
   });
-  (uca as unknown as { updateDisposition: (patch: Partial<PrefrontalBody>) => void }).updateDisposition = (
+  (uca as unknown as { updateDisposition: (patch: Partial<ThalamusBody>) => void }).updateDisposition = (
     patch,
   ) => {
     state = { ...state, ...patch };
@@ -106,7 +106,7 @@ function createTestPrefrontal(initial: Partial<PrefrontalBody> = {}): {
 
 test('handleLlmFields wakes Brain only when brainAim is non-empty and drops staged turn on chitchat', () => {
   const staged = { turnId: 'staged_1', language: 'es', userMessage: 'Hola', timestamp: 1 };
-  const { uca: chatUca, getBody: getChatBody } = createTestPrefrontal({
+  const { uca: chatUca, getBody: getChatBody } = createTestThalamus({
     stagedBrainTurnPayload: staged,
   });
   (chatUca as unknown as { handleLlmFields: (sig: { value: unknown }) => void }).handleLlmFields({
@@ -115,7 +115,7 @@ test('handleLlmFields wakes Brain only when brainAim is non-empty and drops stag
   assert.equal(getChatBody().stagedBrainTurnPayload, null);
   assert.equal(getChatBody().pendingBrainTurnPayload, null);
 
-  const { uca: emptyAimUca, getBody: getEmptyAimBody } = createTestPrefrontal({
+  const { uca: emptyAimUca, getBody: getEmptyAimBody } = createTestThalamus({
     stagedBrainTurnPayload: staged,
   });
   (emptyAimUca as unknown as { handleLlmFields: (sig: { value: unknown }) => void }).handleLlmFields({
@@ -124,7 +124,7 @@ test('handleLlmFields wakes Brain only when brainAim is non-empty and drops stag
   assert.equal(getEmptyAimBody().stagedBrainTurnPayload, null);
   assert.equal(getEmptyAimBody().pendingBrainTurnPayload, null);
 
-  const { uca: actionUca, getBody: getActionBody } = createTestPrefrontal({
+  const { uca: actionUca, getBody: getActionBody } = createTestThalamus({
     stagedBrainTurnPayload: { ...staged, userMessage: 'Busca pisos en Madrid' },
   });
   (actionUca as unknown as { handleLlmFields: (sig: { value: unknown }) => void }).handleLlmFields({
@@ -140,7 +140,7 @@ test('handleLlmFields wakes Brain only when brainAim is non-empty and drops stag
 });
 
 test('isTrailingSttEcho filters duplicates within 2000ms only while thinking', () => {
-  const { uca } = createTestPrefrontal({
+  const { uca } = createTestThalamus({
     status: 'thinking',
     lastFinalizedUserText: 'Busca pisos en Madrid',
     lastFinalizedUserAt: 1000,
@@ -156,7 +156,7 @@ test('isTrailingSttEcho filters duplicates within 2000ms only while thinking', (
   assert.equal(check('quiero ver otra zona distinta ahora', 1800), false);
   assert.equal(check('busca pisos en madrid', 4000), false);
 
-  const { uca: listeningUca } = createTestPrefrontal({
+  const { uca: listeningUca } = createTestThalamus({
     status: 'listening',
     lastFinalizedUserText: 'sí',
     lastFinalizedUserAt: 1000,
@@ -169,7 +169,7 @@ test('isTrailingSttEcho filters duplicates within 2000ms only while thinking', (
 });
 
 test('handleBrainCompleted delivers unified page summary reaction or queues when busy', () => {
-  const { uca, getBody } = createTestPrefrontal({ status: 'listening', isExploring: true });
+  const { uca, getBody } = createTestThalamus({ status: 'listening', isExploring: true });
   (uca as unknown as { handleBrainCompleted: (sig: { value: unknown }) => void }).handleBrainCompleted({
     value: {
       purpose: BRAIN_VISUAL_EVENT_PURPOSE,
@@ -191,7 +191,7 @@ test('handleBrainCompleted delivers unified page summary reaction or queues when
   assert.equal(getBody().activePageTitle, 'Idealista Madrid');
   assert.ok(getBody().pendingThinkPromptPayload?.prompt.includes('[VISUAL_EVENT_CONTEXT]'));
 
-  const { uca: busyUca, getBody: getBusyBody } = createTestPrefrontal({
+  const { uca: busyUca, getBody: getBusyBody } = createTestThalamus({
     status: 'speaking',
     isExploring: true,
   });
@@ -216,7 +216,7 @@ test('handleBrainCompleted delivers unified page summary reaction or queues when
   assert.equal(getBusyBody().pendingBrainQueue?.length, 1);
   assert.equal(getBusyBody().pendingThinkPromptPayload, null);
 
-  const { uca: userDataUca, getBody: getUserDataBody } = createTestPrefrontal({
+  const { uca: userDataUca, getBody: getUserDataBody } = createTestThalamus({
     status: 'listening',
     isExploring: true,
     isUserSpeaking: false,
@@ -240,7 +240,7 @@ test('handleBrainCompleted delivers unified page summary reaction or queues when
   assert.ok(getUserDataBody().pendingThinkPromptPayload?.prompt.includes('[TOOL_EXECUTION_SUCCESS]'));
   assert.equal(getUserDataBody().pendingAppendPayload, null);
 
-  const { uca: speakingUserUca, getBody: getSpeakingUserBody } = createTestPrefrontal({
+  const { uca: speakingUserUca, getBody: getSpeakingUserBody } = createTestThalamus({
     status: 'listening',
     isExploring: true,
     isUserSpeaking: true,
@@ -270,7 +270,7 @@ test('handleBrainCompleted delivers unified page summary reaction or queues when
 });
 
 test('handleRequirementsSynced merges defined fields without wiping existing values', () => {
-  const { uca, getBody } = createTestPrefrontal({
+  const { uca, getBody } = createTestThalamus({
     requirements: { operation: 'buy', zones: ['Madrid'], budgetMax: 300000 },
   });
   (
@@ -289,7 +289,7 @@ test('handleRequirementsSynced merges defined fields without wiping existing val
 });
 
 test('handlePipClosed transitions cleanly to dormant waiting state without hardcoded farewell speech', () => {
-  const { uca, getBody } = createTestPrefrontal({ listenLanguage: 'en', isMuted: false });
+  const { uca, getBody } = createTestThalamus({ listenLanguage: 'en', isMuted: false });
   (uca as unknown as { handlePipClosed: (sig: { value: unknown }) => void }).handlePipClosed({
     value: { language: 'en', muted: false },
   });
@@ -298,7 +298,7 @@ test('handlePipClosed transitions cleanly to dormant waiting state without hardc
   assert.equal(getBody().status, 'waiting');
   assert.equal(getBody().pendingSpeakPayload, null);
 
-  const { uca: mutedUca, getBody: getMutedBody } = createTestPrefrontal({
+  const { uca: mutedUca, getBody: getMutedBody } = createTestThalamus({
     listenLanguage: 'es',
     isMuted: true,
   });
@@ -311,7 +311,7 @@ test('handlePipClosed transitions cleanly to dormant waiting state without hardc
 });
 
 test('handleBrainCancelled stores pausedFlowGoal into <context> and clears it after handleLlmFields', () => {
-  const { uca, getBody } = createTestPrefrontal({ status: 'listening', isExploring: true });
+  const { uca, getBody } = createTestThalamus({ status: 'listening', isExploring: true });
   (uca as unknown as { handleBrainCancelled: (sig: { value: unknown }) => void }).handleBrainCancelled({
     value: { reason: 'barge-in-paused', pausedGoal: 'Centra las imágenes del piso' },
   });
@@ -329,14 +329,14 @@ test('handleBrainCancelled stores pausedFlowGoal into <context> and clears it af
 
 test('handleLlmStatus available does not prewarm local Nano session before explicit prepare', () => {
   const bus = new EventTarget();
-  const uca = new OffscreenPrefrontalUca();
+  const uca = new OffscreenThalamusUca();
   const createSessionCalls: unknown[] = [];
   const availableEvents: Array<{ status?: string; available?: boolean }> = [];
 
   listenBusSignal(bus, LlmSignalType.CREATE_SESSION, (val) => createSessionCalls.push(val));
   listenBusSignal<{ status?: string; available?: boolean }>(
     bus,
-    PrefrontalSignalType.AVAILABLE,
+    ThalamusSignalType.AVAILABLE,
     (val) => availableEvents.push(val),
   );
 
@@ -353,7 +353,7 @@ test('handleLlmStatus available does not prewarm local Nano session before expli
 
   emitBusSignal(
     bus,
-    PrefrontalSignalType.PREPARE,
+    ThalamusSignalType.PREPARE,
     { language: 'es', isExploring: true },
     'offscreen-assistant',
   );
@@ -362,15 +362,15 @@ test('handleLlmStatus available does not prewarm local Nano session before expli
   uca.denervate();
 });
 
-test('llm.status ready + llm.session-created burst never re-emits stale prefrontal.available', () => {
+test('llm.status ready + llm.session-created burst never re-emits stale thalamus.available', () => {
   const verifyBurst = (readyFirst: boolean): void => {
     const bus = new EventTarget();
-    const uca = new OffscreenPrefrontalUca();
+    const uca = new OffscreenThalamusUca();
     const availablePayloads: Array<{ status?: string; timestamp?: number }> = [];
 
     listenBusSignal<{ status?: string; timestamp?: number }>(
       bus,
-      PrefrontalSignalType.AVAILABLE,
+      ThalamusSignalType.AVAILABLE,
       (val) => {
         if (val?.status && val.status !== 'not-available') {
           availablePayloads.push(val);
@@ -384,7 +384,7 @@ test('llm.status ready + llm.session-created burst never re-emits stale prefront
 
     emitBusSignal(
       bus,
-      PrefrontalSignalType.PREPARE,
+      ThalamusSignalType.PREPARE,
       { language: 'es', isExploring: true },
       'offscreen-assistant',
     );
@@ -428,7 +428,7 @@ test('llm.status ready + llm.session-created burst never re-emits stale prefront
 
 test('handleSessionMemoryHydrated records only lastSessionAt and opens PiP cleanly with time-gap greeting and live page state', () => {
   const closedSessionTs = Date.now() - 12 * 60_000;
-  const { uca, getBody } = createTestPrefrontal({
+  const { uca, getBody } = createTestThalamus({
     listenLanguage: 'es',
     navigationSession: {
       currentWindowId: 1,
@@ -507,7 +507,7 @@ test('handleSessionMemoryHydrated records only lastSessionAt and opens PiP clean
   assert.equal(parsedEmptyCtx.openTabsCount, 0);
   assert.equal(parsedEmptyCtx.hasNavigated, false);
 
-  const { uca: liveUca } = createTestPrefrontal({
+  const { uca: liveUca } = createTestThalamus({
     listenLanguage: 'es',
     navigationSession: {
       currentWindowId: 1,
@@ -547,7 +547,7 @@ test('handleSessionMemoryHydrated records only lastSessionAt and opens PiP clean
 
 test('handlePipOpened immediately after Setup bridges seamlessly via justCompletedSetup and [PRIOR_ASSISTANT_UTTERANCE]', async () => {
   const bus = new EventTarget();
-  const uca = new OffscreenPrefrontalUca();
+  const uca = new OffscreenThalamusUca();
   const streamedRequests: Array<{ stream?: ReadableStream<{ isFinal: boolean; delta: string; prompt?: string }> }> = [];
   const origPulse = (uca as unknown as { pulse: (s: string, v: unknown) => void }).pulse.bind(uca);
   (uca as unknown as { pulse: (s: string, v: unknown) => void }).pulse = (signal, value) => {
@@ -566,14 +566,14 @@ test('handlePipOpened immediately after Setup bridges seamlessly via justComplet
     'Te escucho perfecto. Pulsa en Comenzar a explorar cuando quieras abrir la ventana flotante.';
   emitBusSignal(
     bus,
-    PrefrontalSignalType.SPEECH_FINISHED,
+    ThalamusSignalType.SPEECH_FINISHED,
     { text: priorSetupSpeech, timestamp: Date.now() },
     'offscreen-assistant',
   );
 
   emitBusSignal(
     bus,
-    PrefrontalSignalType.PIP_OPENED,
+    ThalamusSignalType.PIP_OPENED,
     { language: 'es', timestamp: Date.now() },
     'offscreen-assistant',
   );
@@ -605,7 +605,7 @@ test('handlePipOpened immediately after Setup bridges seamlessly via justComplet
 
 test('handlePipOpened on returning or reload session omits justCompletedSetup and includes elapsed gap context', () => {
   const lastSessionTs = Date.now() - 25 * 60_000;
-  const { uca } = createTestPrefrontal({
+  const { uca } = createTestThalamus({
     listenLanguage: 'es',
     lastSessionAt: lastSessionTs,
   });
@@ -628,29 +628,29 @@ test('handlePipOpened on returning or reload session omits justCompletedSetup an
 
 test('handleLlmFields updates activeTaskAim, emits aim-updated before brain-turn, and clears on null', () => {
   const bus = new EventTarget();
-  const uca = new OffscreenPrefrontalUca();
+  const uca = new OffscreenThalamusUca();
   const emittedOrder: string[] = [];
   let emittedAimValue: { aim: { description: string; context?: string } | null } | undefined;
   let emittedTurnValue: { aim?: { description: string }; limits?: { maxAttempts?: number } } | undefined;
   listenBusSignal<{ aim: { description: string; context?: string } | null }>(
     bus,
-    PrefrontalSignalType.AIM_UPDATED,
+    ThalamusSignalType.AIM_UPDATED,
     (value) => {
-      emittedOrder.push(PrefrontalSignalType.AIM_UPDATED);
+      emittedOrder.push(ThalamusSignalType.AIM_UPDATED);
       emittedAimValue = value;
     },
   );
   listenBusSignal<{ aim?: { description: string }; limits?: { maxAttempts?: number } }>(
     bus,
-    PrefrontalSignalType.BRAIN_TURN,
+    ThalamusSignalType.BRAIN_TURN,
     (value) => {
-      emittedOrder.push(PrefrontalSignalType.BRAIN_TURN);
+      emittedOrder.push(ThalamusSignalType.BRAIN_TURN);
       emittedTurnValue = value;
     },
   );
   uca.innervate(bus);
 
-  (uca as unknown as { updateDisposition: (p: Partial<PrefrontalBody>) => void }).updateDisposition({
+  (uca as unknown as { updateDisposition: (p: Partial<ThalamusBody>) => void }).updateDisposition({
     isExploring: true,
     isPipClosed: false,
     isMuted: false,
@@ -670,8 +670,8 @@ test('handleLlmFields updates activeTaskAim, emits aim-updated before brain-turn
   });
 
   assert.deepEqual(emittedOrder, [
-    PrefrontalSignalType.AIM_UPDATED,
-    PrefrontalSignalType.BRAIN_TURN,
+    ThalamusSignalType.AIM_UPDATED,
+    ThalamusSignalType.BRAIN_TURN,
   ]);
   assert.equal(emittedAimValue?.aim?.description, 'Abrir la ficha del primer anuncio visible');
   assert.equal(emittedAimValue?.aim?.context, 'Idealista Madrid');
@@ -684,14 +684,14 @@ test('handleLlmFields updates activeTaskAim, emits aim-updated before brain-turn
   });
   assert.equal(emittedAimValue?.aim, null);
   assert.equal(
-    (uca as unknown as { body?: PrefrontalBody }).body?.activeTaskAim,
+    (uca as unknown as { body?: ThalamusBody }).body?.activeTaskAim,
     null,
   );
   uca.denervate();
 });
 
 test('finalizeUserTurn clears isUserSpeaking and drains pendingBrainQueue on empty final turns', () => {
-  const { uca, getBody } = createTestPrefrontal({
+  const { uca, getBody } = createTestThalamus({
     status: 'listening',
     isExploring: true,
     isUserSpeaking: true,
@@ -716,11 +716,11 @@ test('finalizeUserTurn clears isUserSpeaking and drains pendingBrainQueue on emp
 });
 
 test('buildPipOpenedExplorePatch omits <episodic_memory> while explore turns include all three Hippocampus memory blocks', () => {
-  assert.ok(PREFRONTAL_EXPLORE_RULES.context.includes('<personality_memory>'));
-  assert.ok(PREFRONTAL_EXPLORE_RULES.context.includes('<learned_memory>'));
-  assert.ok(PREFRONTAL_EXPLORE_RULES.context.includes('<episodic_memory>'));
+  assert.ok(THALAMUS_EXPLORE_RULES.context.includes('<personality_memory>'));
+  assert.ok(THALAMUS_EXPLORE_RULES.context.includes('<learned_memory>'));
+  assert.ok(THALAMUS_EXPLORE_RULES.context.includes('<episodic_memory>'));
 
-  const { uca } = createTestPrefrontal({
+  const { uca } = createTestThalamus({
     listenLanguage: 'es',
     personalityProfile: {
       overrideTone: 'directo',
@@ -750,9 +750,9 @@ test('buildPipOpenedExplorePatch omits <episodic_memory> while explore turns inc
   assert.ok(regularCtx.includes('<episodic_memory>\nVio pisos en Retiro ayer\n</episodic_memory>'));
 });
 
-test('back-to-back synchronous prefrontal.prepare and prefrontal.personality-synced emits llm.create-session only once', () => {
+test('back-to-back synchronous thalamus.prepare and thalamus.personality-synced emits llm.create-session only once', () => {
   const bus = new EventTarget();
-  const uca = new OffscreenPrefrontalUca();
+  const uca = new OffscreenThalamusUca();
   let createSessionCount = 0;
   listenBusSignal(bus, LlmSignalType.CREATE_SESSION, () => {
     createSessionCount += 1;
@@ -761,13 +761,13 @@ test('back-to-back synchronous prefrontal.prepare and prefrontal.personality-syn
 
   emitBusSignal(
     bus,
-    PrefrontalSignalType.PREPARE,
+    ThalamusSignalType.PREPARE,
     { isExploring: true, language: 'es', timestamp: 100 },
     'offscreen-assistant',
   );
   emitBusSignal(
     bus,
-    PrefrontalSignalType.PERSONALITY_SYNCED,
+    ThalamusSignalType.PERSONALITY_SYNCED,
     {
       profile: { overrideTone: 'cercano', activeDirectives: ['Ir al grano'] },
       episodicMemory: 'Buscaba en Chamberí',
@@ -778,7 +778,7 @@ test('back-to-back synchronous prefrontal.prepare and prefrontal.personality-syn
   );
 
   assert.equal(createSessionCount, 1);
-  const body = (uca as unknown as { body?: PrefrontalBody }).body;
+  const body = (uca as unknown as { body?: ThalamusBody }).body;
   assert.equal(body?.personalityProfile?.overrideTone, 'cercano');
   assert.equal(body?.episodicMemory, 'Buscaba en Chamberí');
   assert.equal(body?.learnedMemory, 'No repetir preguntas de presupuesto');
@@ -816,19 +816,19 @@ test('OffscreenAssistantUca delivers both recalled memories and profile on synch
     const bus = new EventTarget();
     const assistant = new OffscreenAssistantUca();
     const personalitySyncedPayloads: Array<Record<string, unknown>> = [];
-    let prefrontalPrepareCount = 0;
+    let thalamusPrepareCount = 0;
     let hippocampusHydrateCount = 0;
     let cingulateConfigureCount = 0;
 
     listenBusSignal<Record<string, unknown>>(
       bus,
-      PrefrontalSignalType.PERSONALITY_SYNCED,
+      ThalamusSignalType.PERSONALITY_SYNCED,
       (value) => {
         personalitySyncedPayloads.push(value);
       },
     );
-    listenBusSignal(bus, PrefrontalSignalType.PREPARE, () => {
-      prefrontalPrepareCount += 1;
+    listenBusSignal(bus, ThalamusSignalType.PREPARE, () => {
+      thalamusPrepareCount += 1;
     });
     listenBusSignal(bus, HippocampusSignalType.HYDRATE, () => {
       hippocampusHydrateCount += 1;
@@ -850,7 +850,7 @@ test('OffscreenAssistantUca delivers both recalled memories and profile on synch
       },
       'offscreen-assistant:communication',
     );
-    const baselinePrepare = prefrontalPrepareCount;
+    const baselinePrepare = thalamusPrepareCount;
     const baselineHydrate = hippocampusHydrateCount;
     const baselineConfigure = cingulateConfigureCount;
     assert.equal(baselinePrepare, 1);
@@ -893,7 +893,7 @@ test('OffscreenAssistantUca delivers both recalled memories and profile on synch
       profile: { overrideTone: 'natural', activeDirectives: ['Directo al punto'] },
       timestamp: 11,
     });
-    assert.equal(prefrontalPrepareCount, baselinePrepare);
+    assert.equal(thalamusPrepareCount, baselinePrepare);
     assert.equal(hippocampusHydrateCount, baselineHydrate);
     assert.equal(cingulateConfigureCount, baselineConfigure);
 
@@ -908,7 +908,7 @@ test('OffscreenAssistantUca delivers both recalled memories and profile on synch
 });
 
 test('navigationSession with isCurrentTabVisible=false and background openTabs sets hasOpenWebPage=false, omits activePageTitle, and exposes backgroundPageTitle', () => {
-  const { uca } = createTestPrefrontal({
+  const { uca } = createTestThalamus({
     listenLanguage: 'es',
     navigationSession: {
       currentWindowId: 1,
@@ -952,7 +952,7 @@ test('navigationSession with isCurrentTabVisible=false and background openTabs s
 });
 
 test('sanitizeUserName rejects numeric-only values like "27" while preserving Unicode alphabetic names', () => {
-  const { uca: invalidUca, getBody: getInvalidBody } = createTestPrefrontal({
+  const { uca: invalidUca, getBody: getInvalidBody } = createTestThalamus({
     userName: '27',
   });
   (
@@ -967,7 +967,7 @@ test('sanitizeUserName rejects numeric-only values like "27" while preserving Un
   const invalidCtx = JSON.parse(invalidCtxRaw.split('\n')[1] ?? '{}') as Record<string, unknown>;
   assert.equal('userName' in invalidCtx, false);
 
-  const { uca: cleanUca, getBody: getCleanBody } = createTestPrefrontal({});
+  const { uca: cleanUca, getBody: getCleanBody } = createTestThalamus({});
   (
     cleanUca as unknown as { handleRequirementsSynced: (sig: { value: unknown }) => void }
   ).handleRequirementsSynced({
@@ -1032,7 +1032,7 @@ test('OffscreenAssistantUca deduplicates cognitive warmup between configure and 
     });
     listenBusSignal<Record<string, unknown>>(
       bus,
-      PrefrontalSignalType.REQUIREMENTS_SYNCED,
+      ThalamusSignalType.REQUIREMENTS_SYNCED,
       (value) => {
         syncedRequirements.push(value);
       },
@@ -1112,9 +1112,9 @@ test('OffscreenAssistantUca deduplicates cognitive warmup between configure and 
   }
 });
 
-test('prefrontal.pip-closed emits llm.configure before llm.create-session and emits session-memory.reset-rotation via consolidated slots', () => {
+test('thalamus.pip-closed emits llm.configure before llm.create-session and emits session-memory.reset-rotation via consolidated slots', () => {
   const bus = new EventTarget();
-  const uca = new OffscreenPrefrontalUca();
+  const uca = new OffscreenThalamusUca();
   const emittedOrder: string[] = [];
   let configurePayload: Record<string, unknown> | undefined;
   let createSessionPayload: Record<string, unknown> | undefined;
@@ -1135,7 +1135,7 @@ test('prefrontal.pip-closed emits llm.configure before llm.create-session and em
 
   emitBusSignal(
     bus,
-    PrefrontalSignalType.PIP_CLOSED,
+    ThalamusSignalType.PIP_CLOSED,
     { language: 'es', timestamp: 100 },
     'offscreen-assistant',
   );
@@ -1155,7 +1155,7 @@ test('prefrontal.pip-closed emits llm.configure before llm.create-session and em
 
 test('llm.session-created with pendingSummaryInject emits llm.append and session-memory.confirm-rotated via unified slots', () => {
   const bus = new EventTarget();
-  const uca = new OffscreenPrefrontalUca();
+  const uca = new OffscreenThalamusUca();
   let appendedPayload: { content?: string; role?: string } | undefined;
   let confirmRotatedCount = 0;
 
@@ -1168,7 +1168,7 @@ test('llm.session-created with pendingSummaryInject emits llm.append and session
 
   uca.innervate(bus);
 
-  (uca as unknown as { updateDisposition: (p: Partial<PrefrontalBody>) => void }).updateDisposition({
+  (uca as unknown as { updateDisposition: (p: Partial<ThalamusBody>) => void }).updateDisposition({
     isExploring: true,
     isPipClosed: false,
     status: 'listening',
@@ -1189,7 +1189,7 @@ test('llm.session-created with pendingSummaryInject emits llm.append and session
     '[SESSION_SUMMARY]: Usuario busca ático luminoso en Chamberí.',
   );
   assert.equal(
-    (uca as unknown as { body?: PrefrontalBody }).body?.pendingSummaryInject,
+    (uca as unknown as { body?: ThalamusBody }).body?.pendingSummaryInject,
     false,
   );
 
@@ -1198,15 +1198,15 @@ test('llm.session-created with pendingSummaryInject emits llm.append and session
 
 test('handleLlmProgress, handleAppend, and handleSessionMemoryHydrated clear prior transient slots without replaying or dropping repeats', () => {
   const bus = new EventTarget();
-  const uca = new OffscreenPrefrontalUca();
+  const uca = new OffscreenThalamusUca();
   let availableCount = 0;
   let progressCount = 0;
   let appendCount = 0;
 
-  listenBusSignal(bus, PrefrontalSignalType.AVAILABLE, () => {
+  listenBusSignal(bus, ThalamusSignalType.AVAILABLE, () => {
     availableCount += 1;
   });
-  listenBusSignal(bus, PrefrontalSignalType.PROGRESS, () => {
+  listenBusSignal(bus, ThalamusSignalType.PROGRESS, () => {
     progressCount += 1;
   });
   listenBusSignal(bus, LlmSignalType.APPEND, () => {
@@ -1227,7 +1227,7 @@ test('handleLlmProgress, handleAppend, and handleSessionMemoryHydrated clear pri
 
   emitBusSignal(
     bus,
-    PrefrontalSignalType.APPEND,
+    ThalamusSignalType.APPEND,
     { content: 'Nota de contexto', role: 'user' },
     'offscreen-assistant',
   );
@@ -1243,13 +1243,13 @@ test('handleLlmProgress, handleAppend, and handleSessionMemoryHydrated clear pri
     bus,
     SessionMemorySignalType.HYDRATED,
     { id: 'sess_1', goal: '', status: 'active', dialogs: [], initialPrompts: [], timestamp: 500 },
-    'offscreen-prefrontal:session-memory',
+    'offscreen-thalamus:session-memory',
   );
   assert.equal(progressCount, 2);
   assert.equal(availableCount, afterStatusAvailable);
   assert.equal(appendCount, 1);
 
-  const body = (uca as unknown as { body?: PrefrontalBody }).body;
+  const body = (uca as unknown as { body?: ThalamusBody }).body;
   assert.equal(body?.availableResult, null);
   assert.equal(body?.progressResult, null);
   assert.equal(body?.pendingAppendPayload, null);
@@ -1257,7 +1257,7 @@ test('handleLlmProgress, handleAppend, and handleSessionMemoryHydrated clear pri
   uca.denervate();
 });
 
-test('OffscreenAssistantUca synchronous prefrontal.aim-updated + prefrontal.brain-turn burst does not replay prior voice, hearing, barge-in, or brain-completed slots', () => {
+test('OffscreenAssistantUca synchronous thalamus.aim-updated + thalamus.brain-turn burst does not replay prior voice, hearing, barge-in, or brain-completed slots', () => {
   const g = globalThis as unknown as { chrome?: unknown };
   const hadChrome = 'chrome' in g;
   const previousChrome = g.chrome;
@@ -1290,11 +1290,11 @@ test('OffscreenAssistantUca synchronous prefrontal.aim-updated + prefrontal.brai
     const counts: Record<string, number> = {
       voiceStream: 0,
       hearingStart: 0,
-      prefrontalUserStream: 0,
+      thalamusUserStream: 0,
       hearingFeedStream: 0,
-      prefrontalCancel: 0,
+      thalamusCancel: 0,
       brainCancel: 0,
-      prefrontalBrainCompleted: 0,
+      thalamusBrainCompleted: 0,
       hippocampusRecall: 0,
       brainTurn: 0,
     };
@@ -1305,20 +1305,20 @@ test('OffscreenAssistantUca synchronous prefrontal.aim-updated + prefrontal.brai
     listenBusSignal(bus, HearingSignalType.START, () => {
       counts.hearingStart += 1;
     });
-    listenBusSignal(bus, PrefrontalSignalType.USER_STREAM, () => {
-      counts.prefrontalUserStream += 1;
+    listenBusSignal(bus, ThalamusSignalType.USER_STREAM, () => {
+      counts.thalamusUserStream += 1;
     });
     listenBusSignal(bus, HearingSignalType.FEED_STREAM, () => {
       counts.hearingFeedStream += 1;
     });
-    listenBusSignal(bus, PrefrontalSignalType.CANCEL, () => {
-      counts.prefrontalCancel += 1;
+    listenBusSignal(bus, ThalamusSignalType.CANCEL, () => {
+      counts.thalamusCancel += 1;
     });
     listenBusSignal(bus, BrainSignalType.CANCEL, () => {
       counts.brainCancel += 1;
     });
-    listenBusSignal(bus, PrefrontalSignalType.BRAIN_COMPLETED, () => {
-      counts.prefrontalBrainCompleted += 1;
+    listenBusSignal(bus, ThalamusSignalType.BRAIN_COMPLETED, () => {
+      counts.thalamusBrainCompleted += 1;
     });
     listenBusSignal(bus, HippocampusSignalType.RECALL, () => {
       counts.hippocampusRecall += 1;
@@ -1365,7 +1365,7 @@ test('OffscreenAssistantUca synchronous prefrontal.aim-updated + prefrontal.brai
     );
     emitBusSignal(
       bus,
-      PrefrontalSignalType.SPEECH_STREAM,
+      ThalamusSignalType.SPEECH_STREAM,
       {
         stream: new ReadableStream<string>({
           start(c) {
@@ -1375,7 +1375,7 @@ test('OffscreenAssistantUca synchronous prefrontal.aim-updated + prefrontal.brai
         }),
         timestamp: 3,
       },
-      'offscreen-assistant:offscreen-prefrontal',
+      'offscreen-assistant:offscreen-thalamus',
     );
     emitBusSignal(bus, VoiceSignalType.SPEAKING, { timestamp: 4 }, 'offscreen-assistant:voice');
     emitBusSignal(
@@ -1396,32 +1396,32 @@ test('OffscreenAssistantUca synchronous prefrontal.aim-updated + prefrontal.brai
 
     emitBusSignal(
       bus,
-      PrefrontalSignalType.AIM_UPDATED,
+      ThalamusSignalType.AIM_UPDATED,
       {
         aim: { description: 'Filtrar por 3 habitaciones', updatedAt: 10 },
         timestamp: 10,
       },
-      'offscreen-assistant:offscreen-prefrontal',
+      'offscreen-assistant:offscreen-thalamus',
     );
     emitBusSignal(
       bus,
-      PrefrontalSignalType.BRAIN_TURN,
+      ThalamusSignalType.BRAIN_TURN,
       {
         turnId: 'turn_burst_1',
         language: 'es',
         userMessage: 'Pon filtro de tres habitaciones',
         timestamp: 11,
       },
-      'offscreen-assistant:offscreen-prefrontal',
+      'offscreen-assistant:offscreen-thalamus',
     );
 
     assert.equal(counts.voiceStream, beforeBurst.voiceStream);
     assert.equal(counts.hearingStart, beforeBurst.hearingStart);
-    assert.equal(counts.prefrontalUserStream, beforeBurst.prefrontalUserStream);
+    assert.equal(counts.thalamusUserStream, beforeBurst.thalamusUserStream);
     assert.equal(counts.hearingFeedStream, beforeBurst.hearingFeedStream);
-    assert.equal(counts.prefrontalCancel, beforeBurst.prefrontalCancel);
+    assert.equal(counts.thalamusCancel, beforeBurst.thalamusCancel);
     assert.equal(counts.brainCancel, beforeBurst.brainCancel);
-    assert.equal(counts.prefrontalBrainCompleted, beforeBurst.prefrontalBrainCompleted);
+    assert.equal(counts.thalamusBrainCompleted, beforeBurst.thalamusBrainCompleted);
     const recallDelta = counts.hippocampusRecall - beforeBurst.hippocampusRecall;
     const turnDelta = counts.brainTurn - beforeBurst.brainTurn;
     assert.ok(recallDelta <= 1);
@@ -1438,7 +1438,7 @@ test('OffscreenAssistantUca synchronous prefrontal.aim-updated + prefrontal.brai
   }
 });
 
-test('OffscreenAssistantUca synchronous prefrontal.aim-updated(null) + prefrontal.status-changed after brain.completed emits prefrontal.brain-completed only once', () => {
+test('OffscreenAssistantUca synchronous thalamus.aim-updated(null) + thalamus.status-changed after brain.completed emits thalamus.brain-completed only once', () => {
   const g = globalThis as unknown as { chrome?: unknown };
   const hadChrome = 'chrome' in g;
   const previousChrome = g.chrome;
@@ -1470,7 +1470,7 @@ test('OffscreenAssistantUca synchronous prefrontal.aim-updated(null) + prefronta
     const assistant = new OffscreenAssistantUca();
     let brainCompletedCount = 0;
 
-    listenBusSignal(bus, PrefrontalSignalType.BRAIN_COMPLETED, () => {
+    listenBusSignal(bus, ThalamusSignalType.BRAIN_COMPLETED, () => {
       brainCompletedCount += 1;
     });
 
@@ -1493,15 +1493,15 @@ test('OffscreenAssistantUca synchronous prefrontal.aim-updated(null) + prefronta
 
     emitBusSignal(
       bus,
-      PrefrontalSignalType.AIM_UPDATED,
+      ThalamusSignalType.AIM_UPDATED,
       { aim: null, timestamp: 101 },
-      'offscreen-assistant:offscreen-prefrontal',
+      'offscreen-assistant:offscreen-thalamus',
     );
     emitBusSignal(
       bus,
-      PrefrontalSignalType.STATUS_CHANGED,
+      ThalamusSignalType.STATUS_CHANGED,
       { status: 'thinking', timestamp: 102 },
-      'offscreen-assistant:offscreen-prefrontal',
+      'offscreen-assistant:offscreen-thalamus',
     );
 
     assert.equal(brainCompletedCount, 1);
@@ -1516,13 +1516,13 @@ test('OffscreenAssistantUca synchronous prefrontal.aim-updated(null) + prefronta
   }
 });
 
-test('OffscreenPrefrontalUca.handleUserStream ignores an already-locked ReadableStream without throwing or emitting prefrontal.error', () => {
+test('OffscreenThalamusUca.handleUserStream ignores an already-locked ReadableStream without throwing or emitting thalamus.error', () => {
   const bus = new EventTarget();
-  const uca = new OffscreenPrefrontalUca();
+  const uca = new OffscreenThalamusUca();
   let errorCount = 0;
   let llmStreamCount = 0;
 
-  listenBusSignal(bus, PrefrontalSignalType.ERROR, () => {
+  listenBusSignal(bus, ThalamusSignalType.ERROR, () => {
     errorCount += 1;
   });
   listenBusSignal(bus, LlmSignalType.STREAM, () => {
@@ -1542,7 +1542,7 @@ test('OffscreenPrefrontalUca.handleUserStream ignores an already-locked Readable
   assert.doesNotThrow(() => {
     emitBusSignal(
       bus,
-      PrefrontalSignalType.USER_STREAM,
+      ThalamusSignalType.USER_STREAM,
       { stream: lockedStream },
       'offscreen-assistant',
     );
@@ -1661,9 +1661,9 @@ test('OffscreenAssistantUca + OffscreenHearingUca resume SpeechRecognition uncon
     emitBusSignal(bus, VoiceSignalType.SPEAKING, { timestamp: 20 }, 'offscreen-assistant:voice');
     emitBusSignal(
       bus,
-      PrefrontalSignalType.STATUS_CHANGED,
+      ThalamusSignalType.STATUS_CHANGED,
       { status: 'speaking', timestamp: 21 },
-      'offscreen-assistant:offscreen-prefrontal',
+      'offscreen-assistant:offscreen-thalamus',
     );
     emitBusSignal(
       bus,
@@ -1675,9 +1675,9 @@ test('OffscreenAssistantUca + OffscreenHearingUca resume SpeechRecognition uncon
     // Simulate parent updateDisposition triggering syncCatalog() while VAD mode transition is in flight
     emitBusSignal(
       bus,
-      PrefrontalSignalType.AIM_UPDATED,
+      ThalamusSignalType.AIM_UPDATED,
       { aim: { description: 'Buscar pisos', updatedAt: 23 }, timestamp: 23 },
-      'offscreen-assistant:offscreen-prefrontal',
+      'offscreen-assistant:offscreen-thalamus',
     );
 
     emitBusSignal(
@@ -1705,17 +1705,17 @@ test('OffscreenAssistantUca + OffscreenHearingUca resume SpeechRecognition uncon
     const beforeListeningTransition = listeningSyncCount;
     emitBusSignal(
       bus,
-      PrefrontalSignalType.STATUS_CHANGED,
+      ThalamusSignalType.STATUS_CHANGED,
       { status: 'listening', timestamp: 40 },
-      'offscreen-assistant:offscreen-prefrontal',
+      'offscreen-assistant:offscreen-thalamus',
     );
     assert.equal(listeningSyncCount, beforeListeningTransition + 1);
 
     emitBusSignal(
       bus,
-      PrefrontalSignalType.STATUS_CHANGED,
+      ThalamusSignalType.STATUS_CHANGED,
       { status: 'listening', timestamp: 41 },
-      'offscreen-assistant:offscreen-prefrontal',
+      'offscreen-assistant:offscreen-thalamus',
     );
     assert.equal(listeningSyncCount, beforeListeningTransition + 1);
 
@@ -1740,7 +1740,7 @@ test('OffscreenAssistantUca + OffscreenHearingUca resume SpeechRecognition uncon
 });
 
 test('handleLlmFields drops stale pendingBrainQueue only when non-empty brainAim wakes Brain, and preserves queue on brainAim=null', () => {
-  const { uca, getBody } = createTestPrefrontal({
+  const { uca, getBody } = createTestThalamus({
     isExploring: true,
     isPipClosed: false,
     isMuted: false,
@@ -1777,7 +1777,7 @@ test('handleLlmFields drops stale pendingBrainQueue only when non-empty brainAim
   });
   assert.equal(getBody().pendingThinkPromptPayload, null);
 
-  const { uca: chatUca, getBody: getChatBody } = createTestPrefrontal({
+  const { uca: chatUca, getBody: getChatBody } = createTestThalamus({
     isExploring: true,
     isPipClosed: false,
     isMuted: false,
@@ -1807,65 +1807,65 @@ test('handleLlmFields drops stale pendingBrainQueue only when non-empty brainAim
   assert.equal(getChatBody().pendingBrainTurnPayload, null);
 });
 
-test('PREFRONTAL_EXPLORE_RULES.style and PREFRONTAL_REACTION_DIRECTIVES allow rich jargon-free property exposition without clipping page/visual reactions', () => {
-  assert.ok(PREFRONTAL_EXPLORE_RULES.style.includes('1 to 2 natural spoken sentences'));
-  assert.ok(PREFRONTAL_EXPLORE_RULES.style.includes('2 to 4 concise, breathable spoken sentences'));
-  assert.ok(PREFRONTAL_EXPLORE_RULES.style.includes('plain everyday user language'));
+test('THALAMUS_EXPLORE_RULES.style and THALAMUS_REACTION_DIRECTIVES allow rich jargon-free property exposition without clipping page/visual reactions', () => {
+  assert.ok(THALAMUS_EXPLORE_RULES.style.includes('1 to 2 natural spoken sentences'));
+  assert.ok(THALAMUS_EXPLORE_RULES.style.includes('2 to 4 concise, breathable spoken sentences'));
+  assert.ok(THALAMUS_EXPLORE_RULES.style.includes('plain everyday user language'));
 
-  assert.ok(PREFRONTAL_REACTION_DIRECTIVES.visual_event.includes('2 to 4 warm, clear spoken sentences'));
-  assert.ok(PREFRONTAL_REACTION_DIRECTIVES.visual_event.includes('verdict-first everyday synthesis'));
-  assert.ok(PREFRONTAL_REACTION_DIRECTIVES.visual_event.includes('zero UI-control play-by-play'));
-  assert.equal(PREFRONTAL_REACTION_DIRECTIVES.visual_event.includes('1 to 2'), false);
+  assert.ok(THALAMUS_REACTION_DIRECTIVES.visual_event.includes('2 to 4 warm, clear spoken sentences'));
+  assert.ok(THALAMUS_REACTION_DIRECTIVES.visual_event.includes('verdict-first everyday synthesis'));
+  assert.ok(THALAMUS_REACTION_DIRECTIVES.visual_event.includes('zero UI-control play-by-play'));
+  assert.equal(THALAMUS_REACTION_DIRECTIVES.visual_event.includes('1 to 2'), false);
   assert.ok(ACTION_PROGRESS_DIRECTIVE.includes('zero UI or browser-action narration'));
-  assert.ok(PREFRONTAL_CONFIRMATION_REQUIRED_DIRECTIVE.includes('Category'));
-  assert.ok(PREFRONTAL_CONFIRMATION_REQUIRED_DIRECTIVE.includes('Origin'));
-  assert.ok(PREFRONTAL_CONFIRMATION_REQUIRED_DIRECTIVE.includes('Rememberable'));
-  assert.ok(PREFRONTAL_CONFIRMATION_REQUIRED_DIRECTIVE.includes('RememberVoiceCommand'));
-  assert.ok(PREFRONTAL_CONFIRMATION_REQUIRED_DIRECTIVE.includes('will not ask again'));
-  assert.ok(PREFRONTAL_CONFIRMATION_REQUIRED_DIRECTIVE.includes('Sensitive Data / Privacy'));
+  assert.ok(THALAMUS_CONFIRMATION_REQUIRED_DIRECTIVE.includes('Category'));
+  assert.ok(THALAMUS_CONFIRMATION_REQUIRED_DIRECTIVE.includes('Origin'));
+  assert.ok(THALAMUS_CONFIRMATION_REQUIRED_DIRECTIVE.includes('Rememberable'));
+  assert.ok(THALAMUS_CONFIRMATION_REQUIRED_DIRECTIVE.includes('RememberVoiceCommand'));
+  assert.ok(THALAMUS_CONFIRMATION_REQUIRED_DIRECTIVE.includes('will not ask again'));
+  assert.ok(THALAMUS_CONFIRMATION_REQUIRED_DIRECTIVE.includes('Sensitive Data / Privacy'));
   assert.ok(
-    PREFRONTAL_CONFIRMATION_REQUIRED_DIRECTIVE.includes(
+    THALAMUS_CONFIRMATION_REQUIRED_DIRECTIVE.includes(
       'requires explicit confirmation each time',
     ),
   );
   assert.ok(
-    PREFRONTAL_CONFIRMATION_REQUIRED_DIRECTIVE.includes(
+    THALAMUS_CONFIRMATION_REQUIRED_DIRECTIVE.includes(
       'without ever speaking raw internal category identifiers aloud',
     ),
   );
 
-  assert.ok(PREFRONTAL_REACTION_DIRECTIVES.tool.includes('1 to 2 crisp spoken sentences'));
-  assert.ok(PREFRONTAL_REACTION_DIRECTIVES.tool.includes('completed outcome'));
-  assert.ok(PREFRONTAL_REACTION_DIRECTIVES.tool.includes('NEVER promise'));
-  assert.ok(PREFRONTAL_REACTION_DIRECTIVES.error.includes('ONE short spoken sentence'));
+  assert.ok(THALAMUS_REACTION_DIRECTIVES.tool.includes('1 to 2 crisp spoken sentences'));
+  assert.ok(THALAMUS_REACTION_DIRECTIVES.tool.includes('completed outcome'));
+  assert.ok(THALAMUS_REACTION_DIRECTIVES.tool.includes('NEVER promise'));
+  assert.ok(THALAMUS_REACTION_DIRECTIVES.error.includes('ONE short spoken sentence'));
   assert.ok(
-    PREFRONTAL_REACTION_DIRECTIVES.error.includes(
+    THALAMUS_REACTION_DIRECTIVES.error.includes(
       'NEVER claim, promise, or imply retrying, re-running, or executing any further action automatically',
     ),
   );
 
-  assert.ok(PREFRONTAL_EXPLORE_RULES.persona.includes('fulfills their requirements'));
-  assert.ok(PREFRONTAL_EXPLORE_RULES.persona.includes('polite'));
-  assert.ok(PREFRONTAL_EXPLORE_RULES.language.includes('polite'));
-  assert.ok(PREFRONTAL_EXPLORE_RULES.style.includes('polite'));
-  assert.ok(PREFRONTAL_SETUP_RULES.persona.includes('polite'));
-  assert.ok(PREFRONTAL_EXPLORE_RULES.continuity.includes('requirementsSaved'));
-  assert.ok(PREFRONTAL_EXPLORE_RULES.continuity.includes('one or two high-impact clarifying questions'));
-  assert.ok(PREFRONTAL_EXPLORE_RULES.continuity.includes('never re-suggest a previously rejected listing'));
-  assert.ok(PREFRONTAL_EXPLORE_RULES.continuity.includes('personal Nhiko saved list'));
-  assert.ok(PREFRONTAL_EXPLORE_RULES.language.includes('inclusive plural verbs'));
-  assert.ok(PREFRONTAL_REACTION_DIRECTIVES.visual_event.includes('already discarded'));
-  assert.ok(PREFRONTAL_EXPLORE_RULES.limits.includes('vocative addressing the assistant'));
+  assert.ok(THALAMUS_EXPLORE_RULES.persona.includes('fulfills their requirements'));
+  assert.ok(THALAMUS_EXPLORE_RULES.persona.includes('polite'));
+  assert.ok(THALAMUS_EXPLORE_RULES.language.includes('polite'));
+  assert.ok(THALAMUS_EXPLORE_RULES.style.includes('polite'));
+  assert.ok(THALAMUS_SETUP_RULES.persona.includes('polite'));
+  assert.ok(THALAMUS_EXPLORE_RULES.continuity.includes('requirementsSaved'));
+  assert.ok(THALAMUS_EXPLORE_RULES.continuity.includes('one or two high-impact clarifying questions'));
+  assert.ok(THALAMUS_EXPLORE_RULES.continuity.includes('never re-suggest a previously rejected listing'));
+  assert.ok(THALAMUS_EXPLORE_RULES.continuity.includes('personal Nhiko saved list'));
+  assert.ok(THALAMUS_EXPLORE_RULES.language.includes('inclusive plural verbs'));
+  assert.ok(THALAMUS_REACTION_DIRECTIVES.visual_event.includes('already discarded'));
+  assert.ok(THALAMUS_EXPLORE_RULES.limits.includes('vocative addressing the assistant'));
   assert.ok(
-    PREFRONTAL_EXPLORE_RULES.limits.includes('NEVER set a non-empty brainAim to save or overwrite userName'),
+    THALAMUS_EXPLORE_RULES.limits.includes('NEVER set a non-empty brainAim to save or overwrite userName'),
   );
   assert.ok(
-    PREFRONTAL_EXPLORE_RULES.limits.includes(
+    THALAMUS_EXPLORE_RULES.limits.includes(
       'saved preferences, criteria, filters, or profile data were cleared, deleted, or updated while returning brainAim=null',
     ),
   );
   assert.ok(
-    PREFRONTAL_EXPLORE_RULES.limits.includes(
+    THALAMUS_EXPLORE_RULES.limits.includes(
       'any state mutation MUST set brainAim to a concrete non-empty objective',
     ),
   );
@@ -1894,33 +1894,33 @@ test('PREFRONTAL_EXPLORE_RULES.style and PREFRONTAL_REACTION_DIRECTIVES allow ri
   assert.ok(PIP_OPEN_GREETING_DIRECTIVE.includes('without assuming an unseen web page is on screen'));
   assert.equal(PIP_OPEN_GREETING_DIRECTIVE.includes('briefly ask for their name'), false);
   assert.equal(PIP_OPEN_GREETING_DIRECTIVE.includes('briefly asking for their name'), false);
-  assert.ok(PREFRONTAL_EXPLORE_RULES.language.includes('natural userName sparsity'));
-  assert.ok(PREFRONTAL_EXPLORE_RULES.language.includes('never in consecutive turns'));
+  assert.ok(THALAMUS_EXPLORE_RULES.language.includes('natural userName sparsity'));
+  assert.ok(THALAMUS_EXPLORE_RULES.language.includes('never in consecutive turns'));
   assert.ok(
-    PREFRONTAL_EXPLORE_RULES.language.includes('Never narrate internal bookkeeping or screen perception'),
+    THALAMUS_EXPLORE_RULES.language.includes('Never narrate internal bookkeeping or screen perception'),
   );
   assert.ok(
-    PREFRONTAL_EXPLORE_RULES.language.includes(
+    THALAMUS_EXPLORE_RULES.language.includes(
       'Never narrate browser mechanics, scrolling gestures, clicking controls',
     ),
   );
-  assert.ok(PREFRONTAL_SETUP_RULES.language.includes('strict first-person singular'));
-  assert.ok(PREFRONTAL_SETUP_RULES.language.includes('complete natural spoken sentences'));
-  assert.ok(PREFRONTAL_REACTION_DIRECTIVES.visual_event.includes('requirementsSaved'));
-  assert.ok(PREFRONTAL_REACTION_DIRECTIVES.visual_event.includes('highlighting what fits and what clashes'));
-  assert.ok(PREFRONTAL_REACTION_DIRECTIVES.visual_event.includes('internal trigger tag'));
-  assert.ok(PREFRONTAL_REACTION_DIRECTIVES.visual_event.includes('loading page'));
-  assert.ok(PREFRONTAL_REACTION_DIRECTIVES.visual_event.includes('VisualContext'));
+  assert.ok(THALAMUS_SETUP_RULES.language.includes('strict first-person singular'));
+  assert.ok(THALAMUS_SETUP_RULES.language.includes('complete natural spoken sentences'));
+  assert.ok(THALAMUS_REACTION_DIRECTIVES.visual_event.includes('requirementsSaved'));
+  assert.ok(THALAMUS_REACTION_DIRECTIVES.visual_event.includes('highlighting what fits and what clashes'));
+  assert.ok(THALAMUS_REACTION_DIRECTIVES.visual_event.includes('internal trigger tag'));
+  assert.ok(THALAMUS_REACTION_DIRECTIVES.visual_event.includes('loading page'));
+  assert.ok(THALAMUS_REACTION_DIRECTIVES.visual_event.includes('VisualContext'));
 
   const inlineExamplePattern = /\b(?:such as|e\.g\.|for example|i\.e\.)\b/i;
   const quotedSamplePhrasePattern = /["'][^"'\n]+\s+[^"'\n]+["']/;
   const overlyCasualPattern = /\b(?:colloquial|casually|casual\s+voice|casual\s+everyday|friend)\b/i;
-  assert.ok(PREFRONTAL_EXPLORE_RULES.language.includes('vague trailing fillers'));
-  assert.ok(PREFRONTAL_EXPLORE_RULES.language.includes('repetitive sentence-final confirmation tags'));
-  assert.ok(PREFRONTAL_SETUP_RULES.language.includes('vague trailing fillers'));
-  assert.ok(PREFRONTAL_SETUP_RULES.language.includes('repetitive sentence-final confirmation tags'));
+  assert.ok(THALAMUS_EXPLORE_RULES.language.includes('vague trailing fillers'));
+  assert.ok(THALAMUS_EXPLORE_RULES.language.includes('repetitive sentence-final confirmation tags'));
+  assert.ok(THALAMUS_SETUP_RULES.language.includes('vague trailing fillers'));
+  assert.ok(THALAMUS_SETUP_RULES.language.includes('repetitive sentence-final confirmation tags'));
   assert.ok(
-    PREFRONTAL_EXPLORE_RULES.style.includes(
+    THALAMUS_EXPLORE_RULES.style.includes(
       'never padding endings with vague conversational trailing fillers or habitual tag questions',
     ),
   );
@@ -1931,13 +1931,13 @@ test('PREFRONTAL_EXPLORE_RULES.style and PREFRONTAL_REACTION_DIRECTIVES allow ri
     EXPLORE_TURN_DIRECTIVE_WITHOUT_NAV,
     ACTION_WAITING_DIRECTIVE,
     ACTION_PROGRESS_DIRECTIVE,
-    PREFRONTAL_CONFIRMATION_REQUIRED_DIRECTIVE,
-    PREFRONTAL_CONFIRMATION_BLOCKED_DIRECTIVE,
-    PREFRONTAL_CONFIRMATION_RESOLVED_DIRECTIVE,
-    PREFRONTAL_REACTION_GROUND_RULE,
-    ...Object.values(PREFRONTAL_EXPLORE_RULES),
-    ...Object.values(PREFRONTAL_SETUP_RULES),
-    ...Object.values(PREFRONTAL_REACTION_DIRECTIVES),
+    THALAMUS_CONFIRMATION_REQUIRED_DIRECTIVE,
+    THALAMUS_CONFIRMATION_BLOCKED_DIRECTIVE,
+    THALAMUS_CONFIRMATION_RESOLVED_DIRECTIVE,
+    THALAMUS_REACTION_GROUND_RULE,
+    ...Object.values(THALAMUS_EXPLORE_RULES),
+    ...Object.values(THALAMUS_SETUP_RULES),
+    ...Object.values(THALAMUS_REACTION_DIRECTIVES),
   ];
   for (const promptText of allPromptStrings) {
     assert.equal(inlineExamplePattern.test(promptText), false);
@@ -1947,38 +1947,38 @@ test('PREFRONTAL_EXPLORE_RULES.style and PREFRONTAL_REACTION_DIRECTIVES allow ri
     assert.equal(overlyCasualPattern.test(promptText), false);
   }
   assert.equal(
-    overlyCasualPattern.test(prefrontalSetupResponseSchema.shape.speech.description ?? ''),
+    overlyCasualPattern.test(thalamusSetupResponseSchema.shape.speech.description ?? ''),
     false,
   );
   assert.equal(
-    overlyCasualPattern.test(prefrontalTurnResponseSchema.shape.speech.description ?? ''),
+    overlyCasualPattern.test(thalamusTurnResponseSchema.shape.speech.description ?? ''),
     false,
   );
 });
 
-test('PREFRONTAL_EXPLORE_RULES.limits and PREFRONTAL_REACTION_DIRECTIVES enforce explicit MUST user confirmation before entering search engine results', () => {
-  assert.ok(PREFRONTAL_EXPLORE_RULES.limits.includes('default search engine results'));
-  assert.ok(PREFRONTAL_EXPLORE_RULES.limits.includes('MUST always require explicit user confirmation first'));
-  assert.ok(PREFRONTAL_EXPLORE_RULES.limits.includes('scope brainAim strictly to searching in the default search engine'));
-  assert.ok(PREFRONTAL_EXPLORE_RULES.limits.includes('without commanding autonomous entry into a result'));
-  assert.ok(PREFRONTAL_EXPLORE_RULES.limits.includes('returning brainAim=null'));
+test('THALAMUS_EXPLORE_RULES.limits and THALAMUS_REACTION_DIRECTIVES enforce explicit MUST user confirmation before entering search engine results', () => {
+  assert.ok(THALAMUS_EXPLORE_RULES.limits.includes('default search engine results'));
+  assert.ok(THALAMUS_EXPLORE_RULES.limits.includes('MUST always require explicit user confirmation first'));
+  assert.ok(THALAMUS_EXPLORE_RULES.limits.includes('scope brainAim strictly to searching in the default search engine'));
+  assert.ok(THALAMUS_EXPLORE_RULES.limits.includes('without commanding autonomous entry into a result'));
+  assert.ok(THALAMUS_EXPLORE_RULES.limits.includes('returning brainAim=null'));
   assert.ok(
-    PREFRONTAL_EXPLORE_RULES.limits.includes(
+    THALAMUS_EXPLORE_RULES.limits.includes(
       'ONLY set brainAim to a concrete objective to enter or open a page once the user explicitly chooses or confirms it',
     ),
   );
 
-  assert.ok(PREFRONTAL_REACTION_DIRECTIVES.visual_event.includes('[VISUAL_EVENT_CONTEXT] shows search engine results'));
+  assert.ok(THALAMUS_REACTION_DIRECTIVES.visual_event.includes('[VISUAL_EVENT_CONTEXT] shows search engine results'));
   assert.ok(
-    PREFRONTAL_REACTION_DIRECTIVES.visual_event.includes(
+    THALAMUS_REACTION_DIRECTIVES.visual_event.includes(
       'MUST explicitly ask the user which page or site they want to enter before opening any result',
     ),
   );
-  assert.equal(PREFRONTAL_REACTION_DIRECTIVES.visual_event.includes('1 to 2'), false);
+  assert.equal(THALAMUS_REACTION_DIRECTIVES.visual_event.includes('1 to 2'), false);
 });
 
-test('OffscreenPrefrontalUca emits abstract action-waiting anti-silence speech only when idle listening, and handles action-pending non-blockingly via Assistant', async () => {
-  const { uca: p, getBody } = createTestPrefrontal({
+test('OffscreenThalamusUca emits abstract action-waiting anti-silence speech only when idle listening, and handles action-pending non-blockingly via Assistant', async () => {
+  const { uca: p, getBody } = createTestThalamus({
     isExploring: true,
     isPipClosed: false,
     isMuted: false,
@@ -2045,17 +2045,17 @@ test('OffscreenPrefrontalUca emits abstract action-waiting anti-silence speech o
   assert.ok(pendingPrompt.includes('[PENDING_ACTION_CONTEXT]'));
   assert.ok(pendingPrompt.includes('Abrir el primer piso del listado'));
   assert.equal(getBody().activeTaskAim, null);
-  assert.ok(PREFRONTAL_REACTION_DIRECTIVES.action_pending.includes('[PENDING_ACTION_CONTEXT]'));
+  assert.ok(THALAMUS_REACTION_DIRECTIVES.action_pending.includes('[PENDING_ACTION_CONTEXT]'));
 
-  // 4) Assistant routes brain.action-waiting and brain.action-pending -> Prefrontal
+  // 4) Assistant routes brain.action-waiting and brain.action-pending -> Thalamus
   const assistant = new OffscreenAssistantUca();
   const bus = new EventTarget();
   const forwardedWaiting: unknown[] = [];
   const forwardedPending: unknown[] = [];
-  listenBusSignal(bus, PrefrontalSignalType.ACTION_WAITING, (v) =>
+  listenBusSignal(bus, ThalamusSignalType.ACTION_WAITING, (v) =>
     forwardedWaiting.push(v),
   );
-  listenBusSignal(bus, PrefrontalSignalType.ACTION_PENDING, (v) =>
+  listenBusSignal(bus, ThalamusSignalType.ACTION_PENDING, (v) =>
     forwardedPending.push(v),
   );
   assistant.innervate(bus);
@@ -2094,8 +2094,8 @@ test('OffscreenPrefrontalUca emits abstract action-waiting anti-silence speech o
   assistant.denervate();
 });
 
-test('OffscreenPrefrontalUca narrates prefrontal.action-progress only when idle listening and outside ACTION_PROGRESS_COOLDOWN_MS', async () => {
-  const { uca: p, getBody } = createTestPrefrontal({
+test('OffscreenThalamusUca narrates thalamus.action-progress only when idle listening and outside ACTION_PROGRESS_COOLDOWN_MS', async () => {
+  const { uca: p, getBody } = createTestThalamus({
     isExploring: true,
     isPipClosed: false,
     isMuted: false,
@@ -2319,7 +2319,7 @@ test('OffscreenPrefrontalUca narrates prefrontal.action-progress only when idle 
   assert.equal(getBody().pendingThinkPromptPayload?.prompt, secondPrompt);
 });
 
-test('OffscreenAssistantUca synchronous prefrontal burst (aim-updated + brain-turn + pip-mode) emits pip.compact-prompt, preserves taskAim, recalls Hippocampus, and emits brain.turn', () => {
+test('OffscreenAssistantUca synchronous thalamus burst (aim-updated + brain-turn + pip-mode) emits pip.compact-prompt, preserves taskAim, recalls Hippocampus, and emits brain.turn', () => {
   const g = globalThis as unknown as { chrome?: unknown };
   const hadChrome = 'chrome' in g;
   const previousChrome = g.chrome;
@@ -2381,17 +2381,17 @@ test('OffscreenAssistantUca synchronous prefrontal burst (aim-updated + brain-tu
       };
     };
 
-    class PrefrontalBurstStub extends Capability<BurstBody> {
-      static readonly __ID__ = 'prefrontal-burst-stub';
-      static readonly AIM = 'Emit synchronous Prefrontal burst in single dispatchQueue cycle';
+    class ThalamusBurstStub extends Capability<BurstBody> {
+      static readonly __ID__ = 'thalamus-burst-stub';
+      static readonly AIM = 'Emit synchronous Thalamus burst in single dispatchQueue cycle';
       static override disposition: Disposition<BurstBody> = {
-        aim: { description: PrefrontalBurstStub.AIM, body: {} },
+        aim: { description: ThalamusBurstStub.AIM, body: {} },
         reactTo: [],
         inputs: [],
         outputs: [
-          { signal: PrefrontalSignalType.AIM_UPDATED, type: 'aim', description: 'aim' },
-          { signal: PrefrontalSignalType.BRAIN_TURN, type: 'turn', description: 'turn' },
-          { signal: PrefrontalSignalType.PIP_MODE, type: 'pip', description: 'pip' },
+          { signal: ThalamusSignalType.AIM_UPDATED, type: 'aim', description: 'aim' },
+          { signal: ThalamusSignalType.BRAIN_TURN, type: 'turn', description: 'turn' },
+          { signal: ThalamusSignalType.PIP_MODE, type: 'pip', description: 'pip' },
         ],
       };
 
@@ -2401,21 +2401,21 @@ test('OffscreenAssistantUca synchronous prefrontal burst (aim-updated + brain-tu
 
       @onDispositionPresent<NonNullable<BurstBody['burst']>>('burst')
       private onBurstAim(burst: NonNullable<BurstBody['burst']>): void {
-        this.pulse(PrefrontalSignalType.AIM_UPDATED, burst.aim);
+        this.pulse(ThalamusSignalType.AIM_UPDATED, burst.aim);
       }
 
       @onDispositionPresent<NonNullable<BurstBody['burst']>>('burst')
       private onBurstTurn(burst: NonNullable<BurstBody['burst']>): void {
-        this.pulse(PrefrontalSignalType.BRAIN_TURN, burst.turn);
+        this.pulse(ThalamusSignalType.BRAIN_TURN, burst.turn);
       }
 
       @onDispositionPresent<NonNullable<BurstBody['burst']>>('burst')
       private onBurstPip(burst: NonNullable<BurstBody['burst']>): void {
-        this.pulse(PrefrontalSignalType.PIP_MODE, burst.pipMode);
+        this.pulse(ThalamusSignalType.PIP_MODE, burst.pipMode);
       }
     }
 
-    const burstStub = new PrefrontalBurstStub('offscreen-assistant:offscreen-prefrontal');
+    const burstStub = new ThalamusBurstStub('offscreen-assistant:offscreen-thalamus');
     assistant.innervate(bus);
     burstStub.innervate(bus);
 
@@ -2512,7 +2512,7 @@ test('OffscreenAssistantUca synchronous prefrontal burst (aim-updated + brain-tu
 
 test('handleUserSpeechStart aborts in-flight action-waiting/action-progress narration and speech-turn pipe drops racing ambient streams while user is speaking', async () => {
   const bus = new EventTarget();
-  const uca = new OffscreenPrefrontalUca();
+  const uca = new OffscreenThalamusUca();
   const llmCancelCalls: Array<Record<string, unknown>> = [];
   const speechStreams: Array<{ stream?: ReadableStream<string> }> = [];
 
@@ -2521,7 +2521,7 @@ test('handleUserSpeechStart aborts in-flight action-waiting/action-progress narr
   });
   listenBusSignal<{ stream?: ReadableStream<string> }>(
     bus,
-    PrefrontalSignalType.SPEECH_STREAM,
+    ThalamusSignalType.SPEECH_STREAM,
     (value) => {
       speechStreams.push(value);
     },
@@ -2529,7 +2529,7 @@ test('handleUserSpeechStart aborts in-flight action-waiting/action-progress narr
 
   uca.innervate(bus);
 
-  (uca as unknown as { updateDisposition: (p: Partial<PrefrontalBody>) => void }).updateDisposition({
+  (uca as unknown as { updateDisposition: (p: Partial<ThalamusBody>) => void }).updateDisposition({
     isExploring: true,
     isPipClosed: false,
     isMuted: false,
@@ -2542,7 +2542,7 @@ test('handleUserSpeechStart aborts in-flight action-waiting/action-progress narr
 
   emitBusSignal(
     bus,
-    PrefrontalSignalType.ACTION_WAITING,
+    ThalamusSignalType.ACTION_WAITING,
     {
       turnId: 't_amb_wait',
       actionHash: 'ah_amb_wait',
@@ -2552,12 +2552,12 @@ test('handleUserSpeechStart aborts in-flight action-waiting/action-progress narr
     },
     'offscreen-assistant',
   );
-  let body = (uca as unknown as { body?: PrefrontalBody }).body;
+  let body = (uca as unknown as { body?: ThalamusBody }).body;
   assert.equal(body?.isAmbientNarrationInFlight, true);
   assert.equal(body?.status, 'thinking');
 
-  emitBusSignal(bus, PrefrontalSignalType.USER_SPEECH_START, { timestamp: 110 }, 'offscreen-assistant');
-  body = (uca as unknown as { body?: PrefrontalBody }).body;
+  emitBusSignal(bus, ThalamusSignalType.USER_SPEECH_START, { timestamp: 110 }, 'offscreen-assistant');
+  body = (uca as unknown as { body?: ThalamusBody }).body;
   assert.equal(body?.isUserSpeaking, true);
   assert.equal(body?.isAmbientNarrationInFlight, false);
   assert.equal(body?.status, 'listening');
@@ -2566,13 +2566,13 @@ test('handleUserSpeechStart aborts in-flight action-waiting/action-progress narr
 
   emitBusSignal(
     bus,
-    PrefrontalSignalType.USER_SPEECH_END,
+    ThalamusSignalType.USER_SPEECH_END,
     { timestamp: 120 },
     'offscreen-assistant',
   );
   emitBusSignal(
     bus,
-    PrefrontalSignalType.ACTION_PROGRESS,
+    ThalamusSignalType.ACTION_PROGRESS,
     {
       turnId: 't_amb_prog',
       rootActionHash: 'ah_amb_prog',
@@ -2585,11 +2585,11 @@ test('handleUserSpeechStart aborts in-flight action-waiting/action-progress narr
     },
     'offscreen-assistant',
   );
-  body = (uca as unknown as { body?: PrefrontalBody }).body;
+  body = (uca as unknown as { body?: ThalamusBody }).body;
   assert.equal(body?.isAmbientNarrationInFlight, true);
   assert.equal(body?.status, 'thinking');
 
-  emitBusSignal(bus, PrefrontalSignalType.USER_SPEECH_START, { timestamp: 5010 }, 'offscreen-assistant');
+  emitBusSignal(bus, ThalamusSignalType.USER_SPEECH_START, { timestamp: 5010 }, 'offscreen-assistant');
   assert.equal(llmCancelCalls.length, 2);
   assert.equal(llmCancelCalls[1]?.reason, 'user-speech-started');
 
@@ -2624,7 +2624,7 @@ test('handleUserSpeechStart aborts in-flight action-waiting/action-progress narr
 
 test('brain.completed with goalStatus=blocked and brain.failed clear matching activeTaskAim without wiping newer aims', () => {
   // 1) goalStatus: 'blocked' clears matching activeTaskAim
-  const { uca: blockedUca, getBody: getBlockedBody } = createTestPrefrontal({
+  const { uca: blockedUca, getBody: getBlockedBody } = createTestThalamus({
     status: 'listening',
     isExploring: true,
     brainPendingCount: 1,
@@ -2652,7 +2652,7 @@ test('brain.completed with goalStatus=blocked and brain.failed clear matching ac
   assert.equal(getBlockedBody().brainPendingCount, 0);
 
   // 2) Mismatched older result.goal does NOT wipe a newer activeTaskAim
-  const { uca: mismatchUca, getBody: getMismatchBody } = createTestPrefrontal({
+  const { uca: mismatchUca, getBody: getMismatchBody } = createTestThalamus({
     status: 'listening',
     isExploring: true,
     brainPendingCount: 2,
@@ -2679,7 +2679,7 @@ test('brain.completed with goalStatus=blocked and brain.failed clear matching ac
   assert.equal(getMismatchBody().activeTaskAim?.description, 'Ordenar por precio más bajo');
 
   // 3) brain.failed clears matching activeTaskAim (and empty failed.aim), while preserving mismatched newer aim
-  const { uca: failedMatchUca, getBody: getFailedMatchBody } = createTestPrefrontal({
+  const { uca: failedMatchUca, getBody: getFailedMatchBody } = createTestThalamus({
     status: 'listening',
     isExploring: true,
     brainPendingCount: 1,
@@ -2697,7 +2697,7 @@ test('brain.completed with goalStatus=blocked and brain.failed clear matching ac
   assert.equal(getFailedMatchBody().activeTaskAim, null);
   assert.equal(getFailedMatchBody().brainPendingCount, 0);
 
-  const { uca: failedMismatchUca, getBody: getFailedMismatchBody } = createTestPrefrontal({
+  const { uca: failedMismatchUca, getBody: getFailedMismatchBody } = createTestThalamus({
     status: 'listening',
     isExploring: true,
     brainPendingCount: 1,
@@ -2718,7 +2718,7 @@ test('brain.completed with goalStatus=blocked and brain.failed clear matching ac
 });
 
 test('assisted BRAIN_VISUAL_EVENT_PURPOSE decrements brainPendingCount and keeps hasNavigated=false when result.url is empty', () => {
-  const { uca, getBody } = createTestPrefrontal({
+  const { uca, getBody } = createTestThalamus({
     status: 'listening',
     isExploring: true,
     hasNavigated: false,
@@ -2747,7 +2747,7 @@ test('assisted BRAIN_VISUAL_EVENT_PURPOSE decrements brainPendingCount and keeps
   assert.equal(getBody().status, 'thinking');
 
   // Passive user visual event still leaves brainPendingCount untouched and sets hasNavigated when http(s) url is present
-  const { uca: passiveUca, getBody: getPassiveBody } = createTestPrefrontal({
+  const { uca: passiveUca, getBody: getPassiveBody } = createTestThalamus({
     status: 'listening',
     isExploring: true,
     hasNavigated: false,
@@ -2775,9 +2775,9 @@ test('assisted BRAIN_VISUAL_EVENT_PURPOSE decrements brainPendingCount and keeps
   assert.equal(getPassiveBody().activePageTitle, 'Idealista Chamberí');
 });
 
-test('handleLlmStatus deduplicates identical prefrontal.available signatures across turns and resets on explicit check-suitability', () => {
+test('handleLlmStatus deduplicates identical thalamus.available signatures across turns and resets on explicit check-suitability', () => {
   const bus = new EventTarget();
-  const uca = new OffscreenPrefrontalUca();
+  const uca = new OffscreenThalamusUca();
   const availablePayloads: Array<{
     status?: string;
     available?: boolean;
@@ -2786,7 +2786,7 @@ test('handleLlmStatus deduplicates identical prefrontal.available signatures acr
 
   listenBusSignal<{ status?: string; available?: boolean; isLocalFeasible?: boolean }>(
     bus,
-    PrefrontalSignalType.AVAILABLE,
+    ThalamusSignalType.AVAILABLE,
     (val) => {
       availablePayloads.push(val);
     },
@@ -2803,18 +2803,18 @@ test('handleLlmStatus deduplicates identical prefrontal.available signatures acr
   });
   assert.equal(availablePayloads.length, startupCount + 1);
   assert.equal(availablePayloads[availablePayloads.length - 1]?.status, 'ready');
-  const bodyAfterFirstReady = (uca as unknown as { body?: PrefrontalBody }).body;
+  const bodyAfterFirstReady = (uca as unknown as { body?: ThalamusBody }).body;
   assert.equal(bodyAfterFirstReady?.lastAvailableSignature, 'ready|true|true');
 
   // Intervening turn handler calling buildClearedPendingSlotsPatch preserves lastAvailableSignature
   emitBusSignal(
     bus,
-    PrefrontalSignalType.APPEND,
+    ThalamusSignalType.APPEND,
     { content: 'Contexto de turno', role: 'user' },
     'offscreen-assistant',
   );
   assert.equal(
-    (uca as unknown as { body?: PrefrontalBody }).body?.lastAvailableSignature,
+    (uca as unknown as { body?: ThalamusBody }).body?.lastAvailableSignature,
     'ready|true|true',
   );
 
@@ -2832,7 +2832,7 @@ test('handleLlmStatus deduplicates identical prefrontal.available signatures acr
   });
   assert.equal(availablePayloads.length, startupCount + 2);
   assert.equal(
-    (uca as unknown as { body?: PrefrontalBody }).body?.lastAvailableSignature,
+    (uca as unknown as { body?: ThalamusBody }).body?.lastAvailableSignature,
     'ready|true|false',
   );
 
@@ -2840,11 +2840,11 @@ test('handleLlmStatus deduplicates identical prefrontal.available signatures acr
   const countBeforeProbe = availablePayloads.length;
   emitBusSignal(
     bus,
-    PrefrontalSignalType.CHECK_SUITABILITY,
+    ThalamusSignalType.CHECK_SUITABILITY,
     { language: 'es' },
     'offscreen-assistant',
   );
-  assert.equal((uca as unknown as { body?: PrefrontalBody }).body?.lastAvailableSignature, null);
+  assert.equal((uca as unknown as { body?: ThalamusBody }).body?.lastAvailableSignature, null);
 
   // Re-sending identical status after probe re-emits once and deduplicates subsequent duplicates
   emitBusSignal(bus, LlmSignalType.STATUS, {
@@ -2853,7 +2853,7 @@ test('handleLlmStatus deduplicates identical prefrontal.available signatures acr
   });
   assert.equal(availablePayloads.length, countBeforeProbe + 1);
   assert.equal(
-    (uca as unknown as { body?: PrefrontalBody }).body?.lastAvailableSignature,
+    (uca as unknown as { body?: ThalamusBody }).body?.lastAvailableSignature,
     'ready|true|false',
   );
   emitBusSignal(bus, LlmSignalType.STATUS, {
@@ -2866,13 +2866,13 @@ test('handleLlmStatus deduplicates identical prefrontal.available signatures acr
   const countBeforeConfigure = availablePayloads.length;
   emitBusSignal(
     bus,
-    PrefrontalSignalType.CONFIGURE,
+    ThalamusSignalType.CONFIGURE,
     { language: 'es' },
     'offscreen-assistant',
   );
   assert.equal(availablePayloads.length, countBeforeConfigure + 1);
   assert.equal(
-    (uca as unknown as { body?: PrefrontalBody }).body?.lastAvailableSignature,
+    (uca as unknown as { body?: ThalamusBody }).body?.lastAvailableSignature,
     'available|true|true',
   );
   emitBusSignal(bus, LlmSignalType.STATUS, {
@@ -2929,16 +2929,16 @@ test('Workstream 1.1: muted hearing-llm-prompt drops partial/final chunks, keeps
   assert.ok(received[0]?.delta.includes('busca pisos'));
   assert.equal(received[0]?.delta.includes('hola mundo'), false);
 
-  // 2) OffscreenPrefrontalUca mute guards: handleMuted increments reset token, handleUserSpeechStart & finalizeUserTurn & handleLlmStreamed stay silent
+  // 2) OffscreenThalamusUca mute guards: handleMuted increments reset token, handleUserSpeechStart & finalizeUserTurn & handleLlmStreamed stay silent
   const bus = new EventTarget();
-  const uca = new OffscreenPrefrontalUca();
+  const uca = new OffscreenThalamusUca();
   const speechStreams: unknown[] = [];
   const llmStreams: unknown[] = [];
-  listenBusSignal(bus, PrefrontalSignalType.SPEECH_STREAM, (val) => speechStreams.push(val));
+  listenBusSignal(bus, ThalamusSignalType.SPEECH_STREAM, (val) => speechStreams.push(val));
   listenBusSignal(bus, LlmSignalType.STREAM, (val) => llmStreams.push(val));
 
   uca.innervate(bus);
-  (uca as unknown as { updateDisposition: (p: Partial<PrefrontalBody>) => void }).updateDisposition({
+  (uca as unknown as { updateDisposition: (p: Partial<ThalamusBody>) => void }).updateDisposition({
     isExploring: true,
     isMuted: false,
     isPipClosed: false,
@@ -2949,8 +2949,8 @@ test('Workstream 1.1: muted hearing-llm-prompt drops partial/final chunks, keeps
     ],
   });
 
-  emitBusSignal(bus, PrefrontalSignalType.MUTED, { timestamp: 20 }, 'offscreen-assistant');
-  const bodyAfterMute = (uca as unknown as { body?: PrefrontalBody }).body;
+  emitBusSignal(bus, ThalamusSignalType.MUTED, { timestamp: 20 }, 'offscreen-assistant');
+  const bodyAfterMute = (uca as unknown as { body?: ThalamusBody }).body;
   assert.equal(bodyAfterMute?.isMuted, true);
   assert.equal(bodyAfterMute?.status, 'waiting');
   assert.equal(bodyAfterMute?.hearingTurnResetToken, 3);
@@ -2958,12 +2958,12 @@ test('Workstream 1.1: muted hearing-llm-prompt drops partial/final chunks, keeps
   // handleUserStream MUST remain bindable while muted (unmute race safety)
   const rawStream = new ReadableStream({ start() {} });
   const llmStreamsBeforeBind = llmStreams.length;
-  emitBusSignal(bus, PrefrontalSignalType.USER_STREAM, { stream: rawStream }, 'offscreen-assistant');
+  emitBusSignal(bus, ThalamusSignalType.USER_STREAM, { stream: rawStream }, 'offscreen-assistant');
   assert.equal(llmStreams.length, llmStreamsBeforeBind + 1);
 
   // handleUserSpeechStart ignored while muted
-  emitBusSignal(bus, PrefrontalSignalType.USER_SPEECH_START, { timestamp: 21 }, 'offscreen-assistant');
-  assert.equal((uca as unknown as { body?: PrefrontalBody }).body?.isUserSpeaking, false);
+  emitBusSignal(bus, ThalamusSignalType.USER_SPEECH_START, { timestamp: 21 }, 'offscreen-assistant');
+  assert.equal((uca as unknown as { body?: ThalamusBody }).body?.isUserSpeaking, false);
 
   // finalizeUserTurn while muted returns true (skip) and launches 0 llm.stream
   const llmStreamsBeforeFinalize = llmStreams.length;
@@ -2977,16 +2977,16 @@ test('Workstream 1.1: muted hearing-llm-prompt drops partial/final chunks, keeps
   const dummySpeech = new ReadableStream<string>({ start() {} });
   emitBusSignal(bus, LlmSignalType.STREAMED, { stream: dummySpeech });
   assert.equal(speechStreams.length, 0);
-  assert.equal((uca as unknown as { body?: PrefrontalBody }).body?.status, 'waiting');
+  assert.equal((uca as unknown as { body?: ThalamusBody }).body?.status, 'waiting');
 
   // handlePipClosed also increments hearingTurnResetToken
-  emitBusSignal(bus, PrefrontalSignalType.PIP_CLOSED, { language: 'es' }, 'offscreen-assistant');
-  assert.equal((uca as unknown as { body?: PrefrontalBody }).body?.hearingTurnResetToken, 4);
+  emitBusSignal(bus, ThalamusSignalType.PIP_CLOSED, { language: 'es' }, 'offscreen-assistant');
+  assert.equal((uca as unknown as { body?: ThalamusBody }).body?.hearingTurnResetToken, 4);
 
   uca.denervate();
 });
 
-test('Workstream 2: prefrontal.confirmation-required announces immediately when idle and queues until handleSpeechFinished when speaking', () => {
+test('Workstream 2: thalamus.confirmation-required announces immediately when idle and queues until handleSpeechFinished when speaking', () => {
   const pendingPayload = {
     taskId: 'task_del_1',
     confirmationId: 'conf_1',
@@ -2998,7 +2998,7 @@ test('Workstream 2: prefrontal.confirmation-required announces immediately when 
   };
 
   // Idle explore -> announces immediately with emitFields: false
-  const { uca: idleUca, getBody: getIdleBody } = createTestPrefrontal({
+  const { uca: idleUca, getBody: getIdleBody } = createTestThalamus({
     status: 'listening',
     isExploring: true,
     stagedBrainTurnPayload: { turnId: 'stale' },
@@ -3017,7 +3017,7 @@ test('Workstream 2: prefrontal.confirmation-required announces immediately when 
   const idlePrompt = getIdleBody().pendingThinkPromptPayload?.prompt ?? '';
   assert.ok(idlePrompt.includes('Eliminar piso guardado'));
   assert.ok(idlePrompt.includes('Confirmo eliminar piso'));
-  assert.ok(idlePrompt.includes(PREFRONTAL_CONFIRMATION_REQUIRED_DIRECTIVE));
+  assert.ok(idlePrompt.includes(THALAMUS_CONFIRMATION_REQUIRED_DIRECTIVE));
 
   // <context> includes pendingConfirmation { title, voiceCommand }
   const ctx = (
@@ -3027,7 +3027,7 @@ test('Workstream 2: prefrontal.confirmation-required announces immediately when 
   assert.ok(ctx.includes('Confirmo eliminar piso'));
 
   // Busy speaking -> queues needsConfirmationAnnouncement and announces on handleSpeechFinished BEFORE pendingBrainQueue
-  const { uca: busyUca, getBody: getBusyBody } = createTestPrefrontal({
+  const { uca: busyUca, getBody: getBusyBody } = createTestThalamus({
     status: 'speaking',
     isExploring: true,
     isUserSpeaking: false,
@@ -3049,13 +3049,13 @@ test('Workstream 2: prefrontal.confirmation-required announces immediately when 
   assert.equal(getBusyBody().pendingThinkPromptPayload?.emitFields, false);
   assert.ok(
     getBusyBody().pendingThinkPromptPayload?.prompt.includes(
-      PREFRONTAL_CONFIRMATION_REQUIRED_DIRECTIVE,
+      THALAMUS_CONFIRMATION_REQUIRED_DIRECTIVE,
     ),
   );
 
   // Ambient narration in flight (e.g. action-progress) while !isUserSpeaking -> preempts immediately
   const ambientBus = new EventTarget();
-  const ambientUca = new OffscreenPrefrontalUca();
+  const ambientUca = new OffscreenThalamusUca();
   try {
     const emittedSignals: string[] = [];
     listenBusSignal(ambientBus, StreamTransformerSignalType.DROP, () =>
@@ -3065,7 +3065,7 @@ test('Workstream 2: prefrontal.confirmation-required announces immediately when 
     listenBusSignal(ambientBus, LlmSignalType.STREAM, () => emittedSignals.push('llm.stream'));
     ambientUca.innervate(ambientBus);
     (
-      ambientUca as unknown as { updateDisposition: (p: Partial<PrefrontalBody>) => void }
+      ambientUca as unknown as { updateDisposition: (p: Partial<ThalamusBody>) => void }
     ).updateDisposition({
       status: 'thinking',
       isExploring: true,
@@ -3074,7 +3074,7 @@ test('Workstream 2: prefrontal.confirmation-required announces immediately when 
     });
     emitBusSignal(
       ambientBus,
-      PrefrontalSignalType.CONFIRMATION_REQUIRED,
+      ThalamusSignalType.CONFIRMATION_REQUIRED,
       pendingPayload,
       'offscreen-assistant',
     );
@@ -3089,7 +3089,7 @@ test('Workstream 2: prefrontal.confirmation-required announces immediately when 
 
 test('Workstream 2: rememberable confirmation exposes RememberVoiceCommand/Origin/grouped summaries and sets rememberForSite strictly on rememberVoiceCommand match', () => {
   const bus = new EventTarget();
-  const uca = new OffscreenPrefrontalUca();
+  const uca = new OffscreenThalamusUca();
   const decisions: Array<{
     taskId: string;
     confirmationId: string;
@@ -3100,12 +3100,12 @@ test('Workstream 2: rememberable confirmation exposes RememberVoiceCommand/Origi
 
   listenBusSignal<(typeof decisions)[number]>(
     bus,
-    PrefrontalSignalType.CONFIRMATION_DECISION,
+    ThalamusSignalType.CONFIRMATION_DECISION,
     (val) => decisions.push(val),
   );
 
   uca.innervate(bus);
-  (uca as unknown as { updateDisposition: (p: Partial<PrefrontalBody>) => void }).updateDisposition({
+  (uca as unknown as { updateDisposition: (p: Partial<ThalamusBody>) => void }).updateDisposition({
     isExploring: true,
     isMuted: false,
     isPipClosed: false,
@@ -3115,7 +3115,7 @@ test('Workstream 2: rememberable confirmation exposes RememberVoiceCommand/Origi
   // 1) Rememberable confirmation -> prompt includes grouped summaries, RememberVoiceCommand, Origin
   emitBusSignal(
     bus,
-    PrefrontalSignalType.CONFIRMATION_REQUIRED,
+    ThalamusSignalType.CONFIRMATION_REQUIRED,
     {
       taskId: 'task_rem_1',
       confirmationId: 'conf_rem_1',
@@ -3152,7 +3152,7 @@ test('Workstream 2: rememberable confirmation exposes RememberVoiceCommand/Origi
   // 2) Rememberable page_interaction with standard voiceCommand -> exposes Category/Origin/Rememberable:true and sets rememberForSite: false
   emitBusSignal(
     bus,
-    PrefrontalSignalType.CONFIRMATION_REQUIRED,
+    ThalamusSignalType.CONFIRMATION_REQUIRED,
     {
       taskId: 'task_rem_2',
       confirmationId: 'conf_rem_2',
@@ -3184,7 +3184,7 @@ test('Workstream 2: rememberable confirmation exposes RememberVoiceCommand/Origi
   // 3) Non-rememberable form_submit -> includes Category/Origin/Rememberable:false, omits RememberVoiceCommand, and never sets rememberForSite: true
   emitBusSignal(
     bus,
-    PrefrontalSignalType.CONFIRMATION_REQUIRED,
+    ThalamusSignalType.CONFIRMATION_REQUIRED,
     {
       taskId: 'task_submit_1',
       confirmationId: 'conf_submit_1',
@@ -3223,7 +3223,7 @@ test('Workstream 2: rememberable confirmation exposes RememberVoiceCommand/Origi
 
 test('Workstream 2: strict 0-LLM verbatim voice gate approves exact normalized match with 0 llm.stream/brain.turn and blocks non-matches + hard locks handleLlmFields', async () => {
   const bus = new EventTarget();
-  const uca = new OffscreenPrefrontalUca();
+  const uca = new OffscreenThalamusUca();
   const decisions: Array<{
     taskId: string;
     confirmationId: string;
@@ -3246,11 +3246,11 @@ test('Workstream 2: strict 0-LLM verbatim voice gate approves exact normalized m
     confirmationId: string;
     approved: boolean;
     source: string;
-  }>(bus, PrefrontalSignalType.CONFIRMATION_DECISION, (val) => decisions.push(val));
-  listenBusSignal(bus, PrefrontalSignalType.BRAIN_TURN, (val) => brainTurns.push(val));
+  }>(bus, ThalamusSignalType.CONFIRMATION_DECISION, (val) => decisions.push(val));
+  listenBusSignal(bus, ThalamusSignalType.BRAIN_TURN, (val) => brainTurns.push(val));
 
   uca.innervate(bus);
-  (uca as unknown as { updateDisposition: (p: Partial<PrefrontalBody>) => void }).updateDisposition({
+  (uca as unknown as { updateDisposition: (p: Partial<ThalamusBody>) => void }).updateDisposition({
     isExploring: true,
     isMuted: false,
     isPipClosed: false,
@@ -3270,7 +3270,7 @@ test('Workstream 2: strict 0-LLM verbatim voice gate approves exact normalized m
   // Arm confirmation (emits 1 announcement llm.stream)
   emitBusSignal(
     bus,
-    PrefrontalSignalType.CONFIRMATION_REQUIRED,
+    ThalamusSignalType.CONFIRMATION_REQUIRED,
     pendingPayload,
     'offscreen-assistant',
   );
@@ -3278,7 +3278,7 @@ test('Workstream 2: strict 0-LLM verbatim voice gate approves exact normalized m
   assert.equal(streamsAfterAnnounce, 1);
 
   // Hard lock in handleLlmFields: even with staged turn + concrete brainAim, 0 brain.turn while pending
-  (uca as unknown as { updateDisposition: (p: Partial<PrefrontalBody>) => void }).updateDisposition({
+  (uca as unknown as { updateDisposition: (p: Partial<ThalamusBody>) => void }).updateDisposition({
     stagedBrainTurnPayload: { turnId: 'race_1', language: 'es', userMessage: 'abre piso', timestamp: 1 },
   });
   emitBusSignal(bus, LlmSignalType.FIELDS, {
@@ -3294,11 +3294,11 @@ test('Workstream 2: strict 0-LLM verbatim voice gate approves exact normalized m
       uca as unknown as { finalizeUserTurn: (t: string, exploring: boolean) => boolean }
     ).finalizeUserTurn(utterance, true);
     assert.equal(skipped, true);
-    const body = (uca as unknown as { body?: PrefrontalBody }).body;
+    const body = (uca as unknown as { body?: ThalamusBody }).body;
     assert.equal(body?.activePendingConfirmation?.confirmationId, 'conf_2');
     assert.equal(body?.pendingThinkPromptPayload?.emitFields, false);
     assert.ok(
-      body?.pendingThinkPromptPayload?.prompt.includes(PREFRONTAL_CONFIRMATION_BLOCKED_DIRECTIVE),
+      body?.pendingThinkPromptPayload?.prompt.includes(THALAMUS_CONFIRMATION_BLOCKED_DIRECTIVE),
     );
     assert.equal(decisions.length, 0);
     assert.equal(brainTurns.length, 0);
@@ -3306,18 +3306,18 @@ test('Workstream 2: strict 0-LLM verbatim voice gate approves exact normalized m
 
   // Empty utterance clears isUserSpeaking without launching llm.stream
   const streamsBeforeEmpty = llmStreams.length;
-  (uca as unknown as { updateDisposition: (p: Partial<PrefrontalBody>) => void }).updateDisposition({
+  (uca as unknown as { updateDisposition: (p: Partial<ThalamusBody>) => void }).updateDisposition({
     isUserSpeaking: true,
   });
   const emptySkipped = (
     uca as unknown as { finalizeUserTurn: (t: string, exploring: boolean) => boolean }
   ).finalizeUserTurn('   ', true);
   assert.equal(emptySkipped, true);
-  assert.equal((uca as unknown as { body?: PrefrontalBody }).body?.isUserSpeaking, false);
+  assert.equal((uca as unknown as { body?: ThalamusBody }).body?.isUserSpeaking, false);
   assert.equal(llmStreams.length, streamsBeforeEmpty);
 
   // Exact normalized match through hearing-llm-prompt (partial + final with punctuation/accents/case variance)
-  // emits prefrontal.confirmation-decision with 0 new llm.stream chunks and 0 brain.turn
+  // emits thalamus.confirmation-decision with 0 new llm.stream chunks and 0 brain.turn
   const streamsBeforeMatch = llmStreams.length;
   const promptTransform = (
     uca as unknown as {
@@ -3356,7 +3356,7 @@ test('Workstream 2: strict 0-LLM verbatim voice gate approves exact normalized m
   assert.equal(decisions[0]?.confirmationId, 'conf_2');
   assert.equal(decisions[0]?.approved, true);
   assert.equal(decisions[0]?.source, 'voice');
-  assert.equal((uca as unknown as { body?: PrefrontalBody }).body?.activePendingConfirmation, null);
+  assert.equal((uca as unknown as { body?: ThalamusBody }).body?.activePendingConfirmation, null);
 
   // CJK space-less exact match + expired guard check
   const cjkPayload = {
@@ -3368,7 +3368,7 @@ test('Workstream 2: strict 0-LLM verbatim voice gate approves exact normalized m
     expiresAt: Date.now() + 60_000,
     timestamp: Date.now(),
   };
-  emitBusSignal(bus, PrefrontalSignalType.CONFIRMATION_REQUIRED, cjkPayload, 'offscreen-assistant');
+  emitBusSignal(bus, ThalamusSignalType.CONFIRMATION_REQUIRED, cjkPayload, 'offscreen-assistant');
   const cjkSkipped = (
     uca as unknown as { finalizeUserTurn: (t: string, exploring: boolean) => boolean }
   ).finalizeUserTurn('削除 を 確認します。', true);
@@ -3389,7 +3389,7 @@ test('Workstream 2: strict 0-LLM verbatim voice gate approves exact normalized m
   };
   emitBusSignal(
     bus,
-    PrefrontalSignalType.CONFIRMATION_REQUIRED,
+    ThalamusSignalType.CONFIRMATION_REQUIRED,
     expiredPayload,
     'offscreen-assistant',
   );
@@ -3399,14 +3399,14 @@ test('Workstream 2: strict 0-LLM verbatim voice gate approves exact normalized m
   assert.equal(expSkipped, true);
   assert.equal(decisions.length, 2);
   assert.equal(
-    (uca as unknown as { body?: PrefrontalBody }).body?.activePendingConfirmation?.confirmationId,
+    (uca as unknown as { body?: ThalamusBody }).body?.activePendingConfirmation?.confirmationId,
     'conf_exp_1',
   );
 
   uca.denervate();
 });
 
-test('Workstream 2: prefrontal.confirmation-resolved cleans up silently on approved/cancelled and notifies + clears aim on rejected/expired', () => {
+test('Workstream 2: thalamus.confirmation-resolved cleans up silently on approved/cancelled and notifies + clears aim on rejected/expired', () => {
   const basePending = {
     taskId: 'task_res_1',
     confirmationId: 'conf_res_1',
@@ -3418,7 +3418,7 @@ test('Workstream 2: prefrontal.confirmation-resolved cleans up silently on appro
   };
 
   // Approved -> silent cleanup
-  const { uca: approvedUca, getBody: getApprovedBody } = createTestPrefrontal({
+  const { uca: approvedUca, getBody: getApprovedBody } = createTestThalamus({
     status: 'listening',
     isExploring: true,
     brainPendingCount: 1,
@@ -3442,7 +3442,7 @@ test('Workstream 2: prefrontal.confirmation-resolved cleans up silently on appro
   assert.equal(getApprovedBody().brainPendingCount, 1);
 
   // Rejected -> clears confirmation + activeTaskAim, decrements brainPendingCount, emits brief notification
-  const { uca: rejectedUca, getBody: getRejectedBody } = createTestPrefrontal({
+  const { uca: rejectedUca, getBody: getRejectedBody } = createTestThalamus({
     status: 'listening',
     isExploring: true,
     brainPendingCount: 1,
@@ -3467,12 +3467,12 @@ test('Workstream 2: prefrontal.confirmation-resolved cleans up silently on appro
   assert.equal(getRejectedBody().pendingThinkPromptPayload?.emitFields, false);
   assert.ok(
     getRejectedBody().pendingThinkPromptPayload?.prompt.includes(
-      PREFRONTAL_CONFIRMATION_RESOLVED_DIRECTIVE,
+      THALAMUS_CONFIRMATION_RESOLVED_DIRECTIVE,
     ),
   );
 
   // Expired -> clears confirmation + activeTaskAim, decrements brainPendingCount, emits brief notification
-  const { uca: expiredUca, getBody: getExpiredBody } = createTestPrefrontal({
+  const { uca: expiredUca, getBody: getExpiredBody } = createTestThalamus({
     status: 'listening',
     isExploring: true,
     brainPendingCount: 1,
@@ -3495,7 +3495,7 @@ test('Workstream 2: prefrontal.confirmation-resolved cleans up silently on appro
   assert.equal(getExpiredBody().pendingThinkPromptPayload?.emitFields, false);
 
   // Mismatching stale confirmationId does not clear newer activePendingConfirmation
-  const { uca: staleUca, getBody: getStaleBody } = createTestPrefrontal({
+  const { uca: staleUca, getBody: getStaleBody } = createTestThalamus({
     status: 'listening',
     isExploring: true,
     activePendingConfirmation: basePending,
@@ -3514,7 +3514,7 @@ test('Workstream 2: prefrontal.confirmation-resolved cleans up silently on appro
 
   // Approved while announcing (status: thinking/speaking) -> stops stream/LLM and transitions to listening
   const announceBus = new EventTarget();
-  const announceUca = new OffscreenPrefrontalUca();
+  const announceUca = new OffscreenThalamusUca();
   try {
     const announceSignals: string[] = [];
     listenBusSignal(announceBus, StreamTransformerSignalType.DROP, () =>
@@ -3523,7 +3523,7 @@ test('Workstream 2: prefrontal.confirmation-resolved cleans up silently on appro
     listenBusSignal(announceBus, LlmSignalType.CANCEL, () => announceSignals.push('llm.cancel'));
     announceUca.innervate(announceBus);
     (
-      announceUca as unknown as { updateDisposition: (p: Partial<PrefrontalBody>) => void }
+      announceUca as unknown as { updateDisposition: (p: Partial<ThalamusBody>) => void }
     ).updateDisposition({
       status: 'thinking',
       isExploring: true,
@@ -3532,7 +3532,7 @@ test('Workstream 2: prefrontal.confirmation-resolved cleans up silently on appro
     });
     emitBusSignal(
       announceBus,
-      PrefrontalSignalType.CONFIRMATION_RESOLVED,
+      ThalamusSignalType.CONFIRMATION_RESOLVED,
       {
         taskId: 'task_res_1',
         confirmationId: 'conf_res_1',
@@ -3549,7 +3549,7 @@ test('Workstream 2: prefrontal.confirmation-resolved cleans up silently on appro
     // Rejected while announcing (status: speaking, !isUserSpeaking) -> cancels stream/LLM and announces rejection
     announceSignals.length = 0;
     (
-      announceUca as unknown as { updateDisposition: (p: Partial<PrefrontalBody>) => void }
+      announceUca as unknown as { updateDisposition: (p: Partial<ThalamusBody>) => void }
     ).updateDisposition({
       pendingStreamGateCommand: null,
       pendingLlmControlCommand: null,
@@ -3562,7 +3562,7 @@ test('Workstream 2: prefrontal.confirmation-resolved cleans up silently on appro
     });
     emitBusSignal(
       announceBus,
-      PrefrontalSignalType.CONFIRMATION_RESOLVED,
+      ThalamusSignalType.CONFIRMATION_RESOLVED,
       {
         taskId: 'task_res_1',
         confirmationId: 'conf_res_1',
@@ -3579,7 +3579,7 @@ test('Workstream 2: prefrontal.confirmation-resolved cleans up silently on appro
     // Rejected while announcing and user is speaking -> cancels stream/LLM and resets to listening without prompting
     announceSignals.length = 0;
     (
-      announceUca as unknown as { updateDisposition: (p: Partial<PrefrontalBody>) => void }
+      announceUca as unknown as { updateDisposition: (p: Partial<ThalamusBody>) => void }
     ).updateDisposition({
       pendingStreamGateCommand: null,
       pendingLlmControlCommand: null,
@@ -3592,7 +3592,7 @@ test('Workstream 2: prefrontal.confirmation-resolved cleans up silently on appro
     });
     emitBusSignal(
       announceBus,
-      PrefrontalSignalType.CONFIRMATION_RESOLVED,
+      ThalamusSignalType.CONFIRMATION_RESOLVED,
       {
         taskId: 'task_res_1',
         confirmationId: 'conf_res_1',
@@ -3610,21 +3610,21 @@ test('Workstream 2: prefrontal.confirmation-resolved cleans up silently on appro
   }
 });
 
-test('PREFRONTAL_EXPLORE_RULES.appGuide and PIP_OPEN_GREETING_DIRECTIVE support Workspace discoverability and Help Mode', () => {
-  assert.ok(PREFRONTAL_EXPLORE_RULES.limits.includes('Nhiko app help/workspace guidance scope'));
-  assert.ok(PREFRONTAL_EXPLORE_RULES.appGuide.includes('floating voice window'));
-  assert.ok(PREFRONTAL_EXPLORE_RULES.appGuide.includes('saved-homes side panel'));
-  assert.ok(PREFRONTAL_EXPLORE_RULES.appGuide.includes('properties'));
-  assert.ok(PREFRONTAL_EXPLORE_RULES.appGuide.includes('appointments'));
-  assert.ok(PREFRONTAL_EXPLORE_RULES.appGuide.includes('history'));
-  assert.ok(PREFRONTAL_EXPLORE_RULES.appGuide.includes('personal-data'));
-  assert.ok(PREFRONTAL_EXPLORE_RULES.appGuide.includes('sensitive-data'));
-  assert.ok(PREFRONTAL_EXPLORE_RULES.appGuide.includes('HELP MODE'));
-  assert.ok(PREFRONTAL_EXPLORE_RULES.appGuide.includes('brainAim=null'));
-  assert.ok(PREFRONTAL_EXPLORE_RULES.appGuide.includes('concrete non-empty objective'));
+test('THALAMUS_EXPLORE_RULES.appGuide and PIP_OPEN_GREETING_DIRECTIVE support Workspace discoverability and Help Mode', () => {
+  assert.ok(THALAMUS_EXPLORE_RULES.limits.includes('Nhiko app help/workspace guidance scope'));
+  assert.ok(THALAMUS_EXPLORE_RULES.appGuide.includes('floating voice window'));
+  assert.ok(THALAMUS_EXPLORE_RULES.appGuide.includes('saved-homes side panel'));
+  assert.ok(THALAMUS_EXPLORE_RULES.appGuide.includes('properties'));
+  assert.ok(THALAMUS_EXPLORE_RULES.appGuide.includes('appointments'));
+  assert.ok(THALAMUS_EXPLORE_RULES.appGuide.includes('history'));
+  assert.ok(THALAMUS_EXPLORE_RULES.appGuide.includes('personal-data'));
+  assert.ok(THALAMUS_EXPLORE_RULES.appGuide.includes('sensitive-data'));
+  assert.ok(THALAMUS_EXPLORE_RULES.appGuide.includes('HELP MODE'));
+  assert.ok(THALAMUS_EXPLORE_RULES.appGuide.includes('brainAim=null'));
+  assert.ok(THALAMUS_EXPLORE_RULES.appGuide.includes('concrete non-empty objective'));
 
   assert.ok(
-    PREFRONTAL_EXPLORE_RULES.appGuide.includes(
+    THALAMUS_EXPLORE_RULES.appGuide.includes(
       'Surface these capabilities only when asked or contextually helpful, never as an unprompted opening tour.',
     ),
   );
@@ -3644,7 +3644,7 @@ test('PREFRONTAL_EXPLORE_RULES.appGuide and PIP_OPEN_GREETING_DIRECTIVE support 
   assert.ok(PIP_OPEN_GREETING_DIRECTIVE.includes('never using abrupt imperatives'));
   assert.ok(PIP_OPEN_GREETING_DIRECTIVE.includes('without assuming an unseen web page is on screen'));
 
-  const { uca } = createTestPrefrontal({
+  const { uca } = createTestThalamus({
     isExploring: true,
     listenLanguage: 'es',
   });
@@ -3667,7 +3667,7 @@ test('handleBrainCompleted uses silent appendOnly for deterministic non-read wri
     content: '[TOOL_EXECUTION_SUCCESS]\nPrior queued item',
     timestamp: 50,
   };
-  const { uca: writeUca, getBody: getWriteBody } = createTestPrefrontal({
+  const { uca: writeUca, getBody: getWriteBody } = createTestThalamus({
     status: 'listening',
     isExploring: true,
     brainPendingCount: 1,
@@ -3702,7 +3702,7 @@ test('handleBrainCompleted uses silent appendOnly for deterministic non-read wri
   assert.equal(writeBody.brainPendingCount, 0);
   assert.equal(writeBody.activeTaskAim, null);
 
-  const { uca: readUca, getBody: getReadBody } = createTestPrefrontal({
+  const { uca: readUca, getBody: getReadBody } = createTestThalamus({
     status: 'listening',
     isExploring: true,
     brainPendingCount: 1,
@@ -3738,13 +3738,13 @@ test('handleBrainCompleted uses silent appendOnly for deterministic non-read wri
 
 test('handleUserSpeechStart aborts in-flight background reactions (activeEmitFields=false) and speech-turn pipe drops racing streams without aborting active user turns or confirmations', async () => {
   const bus = new EventTarget();
-  const uca = new OffscreenPrefrontalUca();
+  const uca = new OffscreenThalamusUca();
   const llmCancelCalls: Array<{ reason?: string }> = [];
   const speechStreams: Array<{ stream?: ReadableStream<string> }> = [];
 
   listenBusSignal<{ stream?: ReadableStream<string> }>(
     bus,
-    PrefrontalSignalType.SPEECH_STREAM,
+    ThalamusSignalType.SPEECH_STREAM,
     (value) => {
       speechStreams.push(value);
     },
@@ -3762,21 +3762,21 @@ test('handleUserSpeechStart aborts in-flight background reactions (activeEmitFie
   uca.innervate(bus);
   emitBusSignal(
     bus,
-    PrefrontalSignalType.PIP_OPENED,
+    ThalamusSignalType.PIP_OPENED,
     { language: 'es', timestamp: 10 },
     'offscreen-assistant',
   );
 
   // 1) In-flight background reaction (activeEmitFields: false) -> aborted on user speech start
-  (uca as unknown as { updateDisposition: (p: Partial<PrefrontalBody>) => void }).updateDisposition({
+  (uca as unknown as { updateDisposition: (p: Partial<ThalamusBody>) => void }).updateDisposition({
     isExploring: true,
     status: 'thinking',
     activeEmitFields: false,
     isAmbientNarrationInFlight: false,
     activePendingConfirmation: null,
   });
-  emitBusSignal(bus, PrefrontalSignalType.USER_SPEECH_START, { timestamp: 20 }, 'offscreen-assistant');
-  let body = (uca as unknown as { body?: PrefrontalBody }).body;
+  emitBusSignal(bus, ThalamusSignalType.USER_SPEECH_START, { timestamp: 20 }, 'offscreen-assistant');
+  let body = (uca as unknown as { body?: ThalamusBody }).body;
   assert.equal(llmCancelCalls.length, 1);
   assert.equal(llmCancelCalls[0]?.reason, 'user-speech-started');
   assert.equal(body?.status, 'listening');
@@ -3809,7 +3809,7 @@ test('handleUserSpeechStart aborts in-flight background reactions (activeEmitFie
   );
 
   // 2) Active user turn (activeEmitFields: true) -> NOT aborted on user speech start
-  (uca as unknown as { updateDisposition: (p: Partial<PrefrontalBody>) => void }).updateDisposition({
+  (uca as unknown as { updateDisposition: (p: Partial<ThalamusBody>) => void }).updateDisposition({
     isExploring: true,
     status: 'thinking',
     activeEmitFields: true,
@@ -3817,13 +3817,13 @@ test('handleUserSpeechStart aborts in-flight background reactions (activeEmitFie
     isAmbientNarrationInFlight: false,
     activePendingConfirmation: null,
   });
-  emitBusSignal(bus, PrefrontalSignalType.USER_SPEECH_START, { timestamp: 30 }, 'offscreen-assistant');
-  body = (uca as unknown as { body?: PrefrontalBody }).body;
+  emitBusSignal(bus, ThalamusSignalType.USER_SPEECH_START, { timestamp: 30 }, 'offscreen-assistant');
+  body = (uca as unknown as { body?: ThalamusBody }).body;
   assert.equal(llmCancelCalls.length, 1);
   assert.equal(body?.status, 'thinking');
 
   // 3) Pending confirmation announcement -> NOT aborted on user speech start
-  (uca as unknown as { updateDisposition: (p: Partial<PrefrontalBody>) => void }).updateDisposition({
+  (uca as unknown as { updateDisposition: (p: Partial<ThalamusBody>) => void }).updateDisposition({
     isExploring: true,
     status: 'thinking',
     activeEmitFields: false,
@@ -3838,8 +3838,8 @@ test('handleUserSpeechStart aborts in-flight background reactions (activeEmitFie
       expiresAt: Date.now() + 60_000,
     },
   });
-  emitBusSignal(bus, PrefrontalSignalType.USER_SPEECH_START, { timestamp: 40 }, 'offscreen-assistant');
-  body = (uca as unknown as { body?: PrefrontalBody }).body;
+  emitBusSignal(bus, ThalamusSignalType.USER_SPEECH_START, { timestamp: 40 }, 'offscreen-assistant');
+  body = (uca as unknown as { body?: ThalamusBody }).body;
   assert.equal(llmCancelCalls.length, 1);
   assert.equal(body?.status, 'thinking');
 
@@ -3847,7 +3847,7 @@ test('handleUserSpeechStart aborts in-flight background reactions (activeEmitFie
 });
 
 test('handleLlmError transitions cleanly to listening during active explore without hardcoded canned recovery speech', () => {
-  const { uca, getBody } = createTestPrefrontal({
+  const { uca, getBody } = createTestThalamus({
     isExploring: true,
     isPipClosed: false,
     isMuted: false,
@@ -3878,15 +3878,15 @@ test('handleLlmError transitions cleanly to listening during active explore with
   });
 });
 
-test('OffscreenStreamTransformer mid-stream drop via Prefrontal CANCEL latches drop and never resumes or records trailing chunks', async () => {
+test('OffscreenStreamTransformer mid-stream drop via Thalamus CANCEL latches drop and never resumes or records trailing chunks', async () => {
   const bus = new EventTarget();
-  const uca = new OffscreenPrefrontalUca();
+  const uca = new OffscreenThalamusUca();
   const speechStreams: Array<{ stream?: ReadableStream<string> }> = [];
   const completedEvents: unknown[] = [];
 
   listenBusSignal<{ stream?: ReadableStream<string> }>(
     bus,
-    PrefrontalSignalType.SPEECH_STREAM,
+    ThalamusSignalType.SPEECH_STREAM,
     (value) => {
       speechStreams.push(value);
     },
@@ -3896,7 +3896,7 @@ test('OffscreenStreamTransformer mid-stream drop via Prefrontal CANCEL latches d
   });
 
   uca.innervate(bus);
-  (uca as unknown as { updateDisposition: (p: Partial<PrefrontalBody>) => void }).updateDisposition({
+  (uca as unknown as { updateDisposition: (p: Partial<ThalamusBody>) => void }).updateDisposition({
     isExploring: true,
     isPipClosed: false,
     isMuted: false,
@@ -3923,10 +3923,10 @@ test('OffscreenStreamTransformer mid-stream drop via Prefrontal CANCEL latches d
   assert.equal(first.done, false);
   assert.equal(first.value, 'Hola, ');
 
-  // Prefrontal.CANCEL emits stream-transformer.drop -> latches drop on OffscreenStreamTransformer
+  // Thalamus.CANCEL emits stream-transformer.drop -> latches drop on OffscreenStreamTransformer
   emitBusSignal(
     bus,
-    PrefrontalSignalType.CANCEL,
+    ThalamusSignalType.CANCEL,
     { reason: 'barge-in', includeBargeInDirective: false, timestamp: Date.now() },
     'offscreen-assistant',
   );
@@ -3935,7 +3935,7 @@ test('OffscreenStreamTransformer mid-stream drop via Prefrontal CANCEL latches d
   await new Promise((resolve) => setTimeout(resolve, 10));
 
   // Even after interrupted clears, Chunk 3 STILL drops due to latched gate
-  (uca as unknown as { updateDisposition: (p: Partial<PrefrontalBody>) => void }).updateDisposition({
+  (uca as unknown as { updateDisposition: (p: Partial<ThalamusBody>) => void }).updateDisposition({
     interrupted: false,
     isUserSpeaking: false,
     isMuted: false,
@@ -3955,16 +3955,16 @@ test('OffscreenStreamTransformer mid-stream drop via Prefrontal CANCEL latches d
   uca.denervate();
 });
 
-test('Multi-instance OffscreenStreamTransformer isolation on shared EventTarget between OffscreenPrefrontalUca and OffscreenLlmUca', async () => {
+test('Multi-instance OffscreenStreamTransformer isolation on shared EventTarget between OffscreenThalamusUca and OffscreenLlmUca', async () => {
   const bus = new EventTarget();
-  const prefrontal = new OffscreenPrefrontalUca('offscreen-prefrontal');
+  const thalamus = new OffscreenThalamusUca('offscreen-thalamus');
   const standaloneLlm = new OffscreenLlmUca('standalone-llm');
   const speechStreams: Array<{ stream?: ReadableStream<string> }> = [];
   const transformedStreams: Array<{ stream?: ReadableStream<string> }> = [];
 
   listenBusSignal<{ stream?: ReadableStream<string> }>(
     bus,
-    PrefrontalSignalType.SPEECH_STREAM,
+    ThalamusSignalType.SPEECH_STREAM,
     (value) => {
       speechStreams.push(value);
     },
@@ -3978,11 +3978,11 @@ test('Multi-instance OffscreenStreamTransformer isolation on shared EventTarget 
   );
 
   try {
-    prefrontal.innervate(bus);
+    thalamus.innervate(bus);
     standaloneLlm.innervate(bus);
 
     (
-      prefrontal as unknown as { updateDisposition: (p: Partial<PrefrontalBody>) => void }
+      thalamus as unknown as { updateDisposition: (p: Partial<ThalamusBody>) => void }
     ).updateDisposition({
       isExploring: true,
       isPipClosed: false,
@@ -3993,18 +3993,18 @@ test('Multi-instance OffscreenStreamTransformer isolation on shared EventTarget 
       activeEmitFields: true,
     });
 
-    // 1) Prefrontal gates its own stream via offscreen-prefrontal:offscreen-stream-transformer
-    let prefrontalController: ReadableStreamDefaultController<string> | null = null;
-    const prefrontalSource = new ReadableStream<string>({
+    // 1) Thalamus gates its own stream via offscreen-thalamus:offscreen-stream-transformer
+    let thalamusController: ReadableStreamDefaultController<string> | null = null;
+    const thalamusSource = new ReadableStream<string>({
       start(controller) {
-        prefrontalController = controller;
+        thalamusController = controller;
       },
     });
     emitBusSignal(
       bus,
       LlmSignalType.STREAMED,
-      { stream: prefrontalSource },
-      'offscreen-prefrontal:offscreen-llm',
+      { stream: thalamusSource },
+      'offscreen-thalamus:offscreen-llm',
     );
     assert.equal(speechStreams.length, 1);
 
@@ -4033,31 +4033,31 @@ test('Multi-instance OffscreenStreamTransformer isolation on shared EventTarget 
       'standalone-llm',
     );
 
-    // Prefrontal's active speech stream MUST remain open and uncorrupted
-    const prefrontalReader = speechStreams[0].stream!.getReader();
-    prefrontalController!.enqueue('Hola desde prefrontal.');
-    prefrontalController!.close();
-    const chunk = await prefrontalReader.read();
+    // Thalamus's active speech stream MUST remain open and uncorrupted
+    const thalamusReader = speechStreams[0].stream!.getReader();
+    thalamusController!.enqueue('Hola desde thalamus.');
+    thalamusController!.close();
+    const chunk = await thalamusReader.read();
     assert.equal(chunk.done, false);
-    assert.equal(chunk.value, 'Hola desde prefrontal.');
-    const doneChunk = await prefrontalReader.read();
+    assert.equal(chunk.value, 'Hola desde thalamus.');
+    const doneChunk = await thalamusReader.read();
     assert.equal(doneChunk.done, true);
 
     // Wait briefly for completed turn recording and verify standalone-llm did not steal or drop it
     await new Promise((resolve) => setTimeout(resolve, 10));
     const dialogs = (
-      prefrontal as unknown as { getSessionDialogs: () => Array<{ role?: string; text?: string }> }
+      thalamus as unknown as { getSessionDialogs: () => Array<{ role?: string; text?: string }> }
     ).getSessionDialogs();
-    assert.ok(dialogs.some((turn) => turn.text === 'Hola desde prefrontal.'));
+    assert.ok(dialogs.some((turn) => turn.text === 'Hola desde thalamus.'));
     assert.ok(transformedStreams.length >= 1);
   } finally {
-    prefrontal.denervate();
+    thalamus.denervate();
     standaloneLlm.denervate();
   }
 });
 
-test('handleLlmFields validates flat fields per prefrontalTurnResponseSchema.shape and ignores legacy stateUpdate wrapper', () => {
-  const { uca, getBody } = createTestPrefrontal({
+test('handleLlmFields validates flat fields per thalamusTurnResponseSchema.shape and ignores legacy stateUpdate wrapper', () => {
+  const { uca, getBody } = createTestThalamus({
     isExploring: true,
     isPipClosed: false,
     isMuted: false,
@@ -4090,7 +4090,7 @@ test('handleLlmFields validates flat fields per prefrontalTurnResponseSchema.sha
   assert.equal(body.pendingPipModePayload, null);
 
   // 2) Legacy stateUpdate wrapper is ignored when flat brainAim is absent
-  (uca as unknown as { updateDisposition: (p: Partial<PrefrontalBody>) => void }).updateDisposition({
+  (uca as unknown as { updateDisposition: (p: Partial<ThalamusBody>) => void }).updateDisposition({
     activeTaskAim: null,
     pendingBrainTurnPayload: null,
     stagedBrainTurnPayload: {
@@ -4115,11 +4115,11 @@ test('handleLlmFields validates flat fields per prefrontalTurnResponseSchema.sha
   assert.equal(body.pendingPipModePayload, null);
 });
 
-test('prefrontalTurnResponseSchema enforces unified brainAim -> speech -> pipMode key order without brain boolean', () => {
-  assert.deepEqual(Object.keys(prefrontalTurnResponseSchema.shape), ['brainAim', 'speech', 'pipMode']);
-  assert.equal('brain' in prefrontalTurnResponseSchema.shape, false);
+test('thalamusTurnResponseSchema enforces unified brainAim -> speech -> pipMode key order without brain boolean', () => {
+  assert.deepEqual(Object.keys(thalamusTurnResponseSchema.shape), ['brainAim', 'speech', 'pipMode']);
+  assert.equal('brain' in thalamusTurnResponseSchema.shape, false);
 
-  const { uca, getBody } = createTestPrefrontal({
+  const { uca, getBody } = createTestThalamus({
     isExploring: true,
     isPipClosed: false,
     isMuted: false,
@@ -4148,13 +4148,13 @@ test('prefrontalTurnResponseSchema enforces unified brainAim -> speech -> pipMod
 
 test('handleLlmStreamed gates typed StreamFieldChunk stream with key speech and records completed text', async () => {
   const bus = new EventTarget();
-  const uca = new OffscreenPrefrontalUca();
+  const uca = new OffscreenThalamusUca();
   const speechStreams: Array<{ stream?: ReadableStream<string> }> = [];
   const completedEvents: Array<{ text: string }> = [];
 
   listenBusSignal<{ stream?: ReadableStream<string> }>(
     bus,
-    PrefrontalSignalType.SPEECH_STREAM,
+    ThalamusSignalType.SPEECH_STREAM,
     (value) => {
       speechStreams.push(value);
     },
@@ -4165,7 +4165,7 @@ test('handleLlmStreamed gates typed StreamFieldChunk stream with key speech and 
 
   try {
     uca.innervate(bus);
-    (uca as unknown as { updateDisposition: (p: Partial<PrefrontalBody>) => void }).updateDisposition({
+    (uca as unknown as { updateDisposition: (p: Partial<ThalamusBody>) => void }).updateDisposition({
       isExploring: true,
       isPipClosed: false,
       isMuted: false,
@@ -4282,7 +4282,7 @@ test('createHearingLlmPromptTransform attaches clean <user> historyContent witho
 
 test('Brain reactions and Explore prompts dispatch stripped historyContent into llm.stream and place volatile timestamps at end of <context>', () => {
   const bus = new EventTarget();
-  const uca = new OffscreenPrefrontalUca();
+  const uca = new OffscreenThalamusUca();
   const streamedPayloads: Array<{ historyContent?: string; emitFields?: boolean }> = [];
 
   listenBusSignal<{ historyContent?: string; emitFields?: boolean }>(
@@ -4295,7 +4295,7 @@ test('Brain reactions and Explore prompts dispatch stripped historyContent into 
 
   try {
     uca.innervate(bus);
-    (uca as unknown as { updateDisposition: (p: Partial<PrefrontalBody>) => void }).updateDisposition({
+    (uca as unknown as { updateDisposition: (p: Partial<ThalamusBody>) => void }).updateDisposition({
       isExploring: true,
       isPipClosed: false,
       isMuted: false,
@@ -4309,7 +4309,7 @@ test('Brain reactions and Explore prompts dispatch stripped historyContent into 
 
     emitBusSignal(
       bus,
-      PrefrontalSignalType.BRAIN_COMPLETED,
+      ThalamusSignalType.BRAIN_COMPLETED,
       {
         turnId: 't_hist_1',
         purpose: BRAIN_VISUAL_EVENT_PURPOSE,
@@ -4351,7 +4351,7 @@ test('Brain reactions and Explore prompts dispatch stripped historyContent into 
   }
 });
 
-test('EXPLORE_TURN_DIRECTIVE_WITH_NAV, PREFRONTAL_EXPLORE_RULES, and PREFRONTAL_REACTION_DIRECTIVES enforce user-taught procedures, learned_memory tactics, and blocked guidance', () => {
+test('EXPLORE_TURN_DIRECTIVE_WITH_NAV, THALAMUS_EXPLORE_RULES, and THALAMUS_REACTION_DIRECTIVES enforce user-taught procedures, learned_memory tactics, and blocked guidance', () => {
   assert.ok(
     EXPLORE_TURN_DIRECTIVE_WITH_NAV.includes(
       'preserve that concrete user-taught procedure in brainAim alongside the goal',
@@ -4370,42 +4370,42 @@ test('EXPLORE_TURN_DIRECTIVE_WITH_NAV, PREFRONTAL_EXPLORE_RULES, and PREFRONTAL_
   assert.ok(EXPLORE_TURN_DIRECTIVE_WITH_NAV.includes('noted with brainAim=null'));
 
   assert.ok(
-    PREFRONTAL_EXPLORE_RULES.context.includes(
+    THALAMUS_EXPLORE_RULES.context.includes(
       '<learned_memory>: prior site or task operational tactics to apply in replies and brainAim',
     ),
   );
 
   assert.ok(
-    PREFRONTAL_EXPLORE_RULES.continuity.includes('matching <learned_memory> operational tactic'),
+    THALAMUS_EXPLORE_RULES.continuity.includes('matching <learned_memory> operational tactic'),
   );
   assert.ok(
-    PREFRONTAL_EXPLORE_RULES.continuity.includes('concrete steps, controls, panels, or corrections'),
+    THALAMUS_EXPLORE_RULES.continuity.includes('concrete steps, controls, panels, or corrections'),
   );
   assert.ok(
-    PREFRONTAL_EXPLORE_RULES.continuity.includes(
+    THALAMUS_EXPLORE_RULES.continuity.includes(
       'never compressing user-taught procedures into a generic goal',
     ),
   );
   assert.ok(
-    PREFRONTAL_EXPLORE_RULES.continuity.includes(
+    THALAMUS_EXPLORE_RULES.continuity.includes(
       'teaches a reusable procedure purely for future turns without asking to act now, acknowledge briefly with brainAim=null',
     ),
   );
 
   assert.ok(
-    PREFRONTAL_REACTION_DIRECTIVES.visual_event.includes(
+    THALAMUS_REACTION_DIRECTIVES.visual_event.includes(
       'when goalStatus is blocked because a requested filter, control, or action could not be completed',
     ),
   );
   assert.ok(
-    PREFRONTAL_REACTION_DIRECTIVES.visual_event.includes(
+    THALAMUS_REACTION_DIRECTIVES.visual_event.includes(
       'concisely state what could not be done and naturally invite the user to guide how to proceed or where to reach it on that page',
     ),
   );
-  assert.equal(PREFRONTAL_REACTION_DIRECTIVES.visual_event.includes('1 to 2'), false);
+  assert.equal(THALAMUS_REACTION_DIRECTIVES.visual_event.includes('1 to 2'), false);
 });
 
-test('EXPLORE_TURN_DIRECTIVE_WITH_NAV, PREFRONTAL_EXPLORE_RULES.continuity, and PREFRONTAL_REACTION_DIRECTIVES.visual_event enforce filter-application brainAim and no-unexecuted-promise terminal visual reactions', () => {
+test('EXPLORE_TURN_DIRECTIVE_WITH_NAV, THALAMUS_EXPLORE_RULES.continuity, and THALAMUS_REACTION_DIRECTIVES.visual_event enforce filter-application brainAim and no-unexecuted-promise terminal visual reactions', () => {
   assert.ok(
     EXPLORE_TURN_DIRECTIVE_WITH_NAV.includes(
       'adds, updates, or asks to narrow results by specific criteria or filters on an open listing page',
@@ -4418,31 +4418,36 @@ test('EXPLORE_TURN_DIRECTIVE_WITH_NAV, PREFRONTAL_EXPLORE_RULES.continuity, and 
   );
 
   assert.ok(
-    PREFRONTAL_EXPLORE_RULES.continuity.includes(
+    THALAMUS_EXPLORE_RULES.continuity.includes(
       'requests narrowing results by criteria or filters',
     ),
   );
   assert.ok(
-    PREFRONTAL_EXPLORE_RULES.continuity.includes(
+    THALAMUS_EXPLORE_RULES.continuity.includes(
       'applying matching filters and persisting new or updated criteria rather than merely inspecting cards',
     ),
   );
 
   assert.ok(
-    PREFRONTAL_REACTION_DIRECTIVES.visual_event.includes(
+    THALAMUS_REACTION_DIRECTIVES.visual_event.includes(
       'When goalStatus is achieved or none, NEVER promise, claim, or imply starting any further unexecuted check, review, or action during this reaction turn',
     ),
   );
   assert.ok(
-    PREFRONTAL_REACTION_DIRECTIVES.visual_event.includes(
-      'report ONLY concrete findings already in [VISUAL_EVENT_CONTEXT] and offer or ask what the user wants next',
+    THALAMUS_REACTION_DIRECTIVES.visual_event.includes(
+      'report ONLY concrete findings already in [VISUAL_EVENT_CONTEXT]',
     ),
   );
-  assert.equal(PREFRONTAL_REACTION_DIRECTIVES.visual_event.includes('1 to 2'), false);
+  assert.ok(
+    THALAMUS_REACTION_DIRECTIVES.visual_event.includes(
+      'close cleanly with a natural statement rather than a repetitive open-ended tag question',
+    ),
+  );
+  assert.equal(THALAMUS_REACTION_DIRECTIVES.visual_event.includes('1 to 2'), false);
 });
 
-test('PREFRONTAL_EXPLORE_RULES total length stays <= 8000 chars while preserving all behavioral invariants', () => {
-  const totalChars = Object.values(PREFRONTAL_EXPLORE_RULES).reduce(
+test('THALAMUS_EXPLORE_RULES total length stays <= 8000 chars while preserving all behavioral invariants', () => {
+  const totalChars = Object.values(THALAMUS_EXPLORE_RULES).reduce(
     (sum, section) => sum + section.length,
     0,
   );
@@ -4451,7 +4456,7 @@ test('PREFRONTAL_EXPLORE_RULES total length stays <= 8000 chars while preserving
 });
 
 test('formatTurnContext passes opaque canonical and custom requirement keys while stripping updatedAt/empty values and capping lists at 6', () => {
-  const { uca } = createTestPrefrontal();
+  const { uca } = createTestThalamus();
   const ctxText = (
     uca as unknown as {
       formatTurnContext: (
@@ -4490,7 +4495,7 @@ test('formatTurnContext passes opaque canonical and custom requirement keys whil
 });
 
 test('handleRequirementsSynced with requirements: null clears stored requirements and omits requirementsSaved from context', () => {
-  const { uca, getBody } = createTestPrefrontal({
+  const { uca, getBody } = createTestThalamus({
     requirements: { operation: 'buy', minBathrooms: 2, zones: ['Madrid'] },
   });
   (
@@ -4509,20 +4514,20 @@ test('handleRequirementsSynced with requirements: null clears stored requirement
   assert.equal('requirementsSaved' in parsed, false);
 });
 
-test('buildStagedBrainTurnPayload and emitted prefrontal.brain-turn omit persisted requirements', () => {
+test('buildStagedBrainTurnPayload and emitted thalamus.brain-turn omit persisted requirements', () => {
   const bus = new EventTarget();
-  const uca = new OffscreenPrefrontalUca();
+  const uca = new OffscreenThalamusUca();
   const emittedTurns: Array<Record<string, unknown>> = [];
   listenBusSignal<Record<string, unknown>>(
     bus,
-    PrefrontalSignalType.BRAIN_TURN,
+    ThalamusSignalType.BRAIN_TURN,
     (value) => {
       emittedTurns.push(value);
     },
   );
   uca.innervate(bus);
 
-  (uca as unknown as { updateDisposition: (p: Partial<PrefrontalBody>) => void }).updateDisposition({
+  (uca as unknown as { updateDisposition: (p: Partial<ThalamusBody>) => void }).updateDisposition({
     isExploring: true,
     isPipClosed: false,
     isMuted: false,
@@ -4538,7 +4543,7 @@ test('buildStagedBrainTurnPayload and emitted prefrontal.brain-turn omit persist
   assert.equal('requirements' in staged, false);
 
   (
-    uca as unknown as { updateDisposition: (p: Partial<PrefrontalBody>) => void }
+    uca as unknown as { updateDisposition: (p: Partial<ThalamusBody>) => void }
   ).updateDisposition({
     status: 'thinking',
     stagedBrainTurnPayload: staged,
@@ -4556,7 +4561,7 @@ test('buildStagedBrainTurnPayload and emitted prefrontal.brain-turn omit persist
 });
 
 test('handleBrainCancelled and stale handleConfirmationResolved flush pending transient slots via buildClearedPendingSlotsPatch', () => {
-  const { uca, getBody } = createTestPrefrontal({
+  const { uca, getBody } = createTestThalamus({
     status: 'thinking',
     activePendingConfirmation: {
       taskId: 'task-1',
@@ -4598,7 +4603,7 @@ test('handleBrainCancelled and stale handleConfirmationResolved flush pending tr
   assert.equal(getBody().activePendingConfirmation?.confirmationId, 'conf-active');
 
   // Re-populate transient slots and verify handleBrainCancelled with empty pausedGoal flushes them
-  (uca as unknown as { updateDisposition: (p: Partial<PrefrontalBody>) => void }).updateDisposition({
+  (uca as unknown as { updateDisposition: (p: Partial<ThalamusBody>) => void }).updateDisposition({
     pendingStreamGateCommand: {
       signal: StreamTransformerSignalType.DROP,
       payload: { reason: 'prev-2', timestamp: 3 },
@@ -4623,14 +4628,133 @@ test('handleBrainCancelled and stale handleConfirmationResolved flush pending tr
   assert.equal(getBody().pendingThinkPromptPayload, null);
 });
 
-test('PREFRONTAL_EXPLORE_RULES.language forbids consecutive-turn userName repetition even when present in context and personality_memory', () => {
+test('THALAMUS_EXPLORE_RULES.language forbids consecutive-turn userName repetition even when present in context and personality_memory', () => {
   assert.ok(
-    PREFRONTAL_EXPLORE_RULES.language.includes('<context>.userName and <personality_memory>'),
+    THALAMUS_EXPLORE_RULES.language.includes('<context>.userName and <personality_memory>'),
   );
   assert.ok(
-    PREFRONTAL_EXPLORE_RULES.language.includes(
+    THALAMUS_EXPLORE_RULES.language.includes(
       'use it only on initial greetings or rare natural transitions',
     ),
   );
-  assert.ok(PREFRONTAL_EXPLORE_RULES.language.includes('never in consecutive turns'));
+  assert.ok(THALAMUS_EXPLORE_RULES.language.includes('never in consecutive turns'));
+});
+
+test('resolveDayPeriod and formatTurnContext expose dayPeriod in the volatile tail right after currentDateTime', () => {
+  const { uca } = createTestThalamus();
+  try {
+    const typed = uca as unknown as {
+      resolveDayPeriod: (now: number) => 'morning' | 'afternoon' | 'evening' | 'night';
+      formatTurnContext: (
+        hasNavigated: boolean,
+        reqs?: Record<string, unknown>,
+        activePageTitle?: string,
+        userName?: string,
+        includeLastSessionGap?: boolean,
+      ) => string;
+    };
+    const makeLocalTime = (hour: number) => new Date(2026, 11, 15, hour, 30, 0, 0).getTime();
+    assert.equal(typed.resolveDayPeriod(makeLocalTime(5)), 'morning');
+    assert.equal(typed.resolveDayPeriod(makeLocalTime(11)), 'morning');
+    assert.equal(typed.resolveDayPeriod(makeLocalTime(12)), 'afternoon');
+    assert.equal(typed.resolveDayPeriod(makeLocalTime(17)), 'afternoon');
+    assert.equal(typed.resolveDayPeriod(makeLocalTime(18)), 'evening');
+    assert.equal(typed.resolveDayPeriod(makeLocalTime(21)), 'evening');
+    assert.equal(typed.resolveDayPeriod(makeLocalTime(22)), 'night');
+    assert.equal(typed.resolveDayPeriod(makeLocalTime(4)), 'night');
+
+    const ctxText = typed.formatTurnContext(false, { operation: 'buy' }, undefined, 'Lucía', true);
+    const jsonMatch = /<context>\n([\s\S]*?)\n<\/context>/.exec(ctxText);
+    assert.ok(jsonMatch?.[1]);
+    const parsed = JSON.parse(jsonMatch[1]) as Record<string, unknown>;
+    assert.ok(
+      parsed.dayPeriod === 'morning' ||
+        parsed.dayPeriod === 'afternoon' ||
+        parsed.dayPeriod === 'evening' ||
+        parsed.dayPeriod === 'night',
+    );
+    const parsedKeys = Object.keys(parsed);
+    assert.ok(parsedKeys.indexOf('hasOpenWebPage') < parsedKeys.indexOf('dateNow'));
+    assert.ok(parsedKeys.indexOf('currentDateTime') < parsedKeys.indexOf('dayPeriod'));
+  } finally {
+    uca.denervate();
+  }
+});
+
+test('PIP_OPEN_GREETING_DIRECTIVE, THALAMUS_EXPLORE_RULES, and THALAMUS_REACTION_DIRECTIVES enforce dayPeriod calibration, prosody-for-TTS, and natural declarative closings', () => {
+  assert.ok(PIP_OPEN_GREETING_DIRECTIVE.includes('justCompletedSetup'));
+  assert.ok(PIP_OPEN_GREETING_DIRECTIVE.includes('isSameCalendarDay'));
+  assert.ok(PIP_OPEN_GREETING_DIRECTIVE.includes('dayPeriod'));
+  assert.ok(PIP_OPEN_GREETING_DIRECTIVE.includes('requirementsSaved'));
+  assert.ok(PIP_OPEN_GREETING_DIRECTIVE.includes('backgroundPageTitle'));
+
+  assert.ok(
+    THALAMUS_EXPLORE_RULES.language.includes(
+      'never repeat your own name or self-introduction after the initial opening',
+    ),
+  );
+  assert.ok(
+    THALAMUS_EXPLORE_RULES.language.includes(
+      'repetitive turn-opening conversational fillers or acknowledgments',
+    ),
+  );
+  assert.ok(
+    THALAMUS_EXPLORE_RULES.language.includes('clean TTS prosody with minimal, intentional punctuation'),
+  );
+  assert.ok(
+    THALAMUS_EXPLORE_RULES.language.includes(
+      'NEVER isolate proper nouns, brand names, or vocatives between commas',
+    ),
+  );
+  assert.ok(
+    THALAMUS_EXPLORE_RULES.language.includes(
+      'write proper nouns and brands in normal title or mixed case (never ALL CAPS)',
+    ),
+  );
+  assert.ok(
+    THALAMUS_EXPLORE_RULES.language.includes('land cleanly on a period'),
+  );
+  assert.ok(
+    THALAMUS_EXPLORE_RULES.language.includes(
+      "speak purely from the user's real-world goal, housing value, criteria fit, and findings",
+    ),
+  );
+  assert.ok(
+    THALAMUS_EXPLORE_RULES.continuity.includes(
+      'Treat requirementsSaved as silent internal evaluation criteria',
+    ),
+  );
+  assert.ok(
+    THALAMUS_EXPLORE_RULES.continuity.includes(
+      'NEVER recite or repeat already-agreed search criteria aloud',
+    ),
+  );
+
+  assert.ok(THALAMUS_EXPLORE_RULES.style.includes('natural, varied spoken rhythm'));
+  assert.ok(THALAMUS_EXPLORE_RULES.style.includes('Vary sentence length naturally'));
+  assert.ok(
+    THALAMUS_EXPLORE_RULES.style.includes(
+      'Close cleanly with a complete declarative statement whenever no genuine question is needed',
+    ),
+  );
+  assert.ok(
+    THALAMUS_REACTION_DIRECTIVES.visual_event.includes(
+      "speaking from the user's real-world goal and housing value",
+    ),
+  );
+  assert.ok(
+    THALAMUS_REACTION_DIRECTIVES.visual_event.includes(
+      'Treat requirementsSaved as silent internal evaluation criteria',
+    ),
+  );
+  assert.ok(
+    THALAMUS_REACTION_DIRECTIVES.visual_event.includes(
+      'close cleanly with a self-contained statement',
+    ),
+  );
+  assert.ok(
+    THALAMUS_REACTION_DIRECTIVES.visual_event.includes(
+      'close cleanly with a natural statement rather than a repetitive open-ended tag question',
+    ),
+  );
 });

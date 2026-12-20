@@ -71,17 +71,17 @@ import type {
   NavigationSessionUpdatedResult,
 } from '@nhiko/uca-navigation/types';
 import {
-  DataType as PrefrontalDataType,
-  SignalType as PrefrontalSignalType,
-} from '@nhiko/uca-prefrontal/constants';
-import { OffscreenPrefrontalUca } from '@nhiko/uca-prefrontal/engine/offscreen';
+  DataType as ThalamusDataType,
+  SignalType as ThalamusSignalType,
+} from '@nhiko/uca-thalamus/constants';
+import { OffscreenThalamusUca } from '@nhiko/uca-thalamus/engine/offscreen';
 import type {
-  PrefrontalAimUpdatedResult,
-  PrefrontalErrorResult,
-  PrefrontalSpeakResult,
-  PrefrontalSpeechStreamResult,
-  PrefrontalStatusChangedResult,
-} from '@nhiko/uca-prefrontal/types';
+  ThalamusAimUpdatedResult,
+  ThalamusErrorResult,
+  ThalamusSpeakResult,
+  ThalamusSpeechStreamResult,
+  ThalamusStatusChangedResult,
+} from '@nhiko/uca-thalamus/types';
 import { SignalType as VoiceSignalType } from '@nhiko/uca-voice/constants';
 import { OffscreenVoiceUca } from '@nhiko/uca-voice/engine/offscreen';
 import {
@@ -153,8 +153,8 @@ const DEFAULT_OFFSCREEN_ASSISTANT_BODY: OffscreenAssistantBody = {
   speakingTimestamp: 0,
   spokenTimestamp: 0,
   activePendingConfirmation: null,
-  pendingPrefrontalConfirmationRequired: null,
-  pendingPrefrontalConfirmationResolved: null,
+  pendingThalamusConfirmationRequired: null,
+  pendingThalamusConfirmationResolved: null,
   pendingBrainConfirmationResponse: null,
   cingulateGateOpen: false,
   activeCingulateWriteRequestId: null,
@@ -166,7 +166,7 @@ const DEFAULT_OFFSCREEN_ASSISTANT_BODY: OffscreenAssistantBody = {
 export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
   static readonly __ID__ = 'offscreen-assistant';
   static readonly AIM =
-    'Zero-LLM Offscreen voice orchestrator coordinating Hearing, Voice, Communication (PiP/Engine), OffscreenPrefrontalUca (System 1), and OffscreenBrainUca (System 2)';
+    'Zero-LLM Offscreen voice orchestrator coordinating Hearing, Voice, Communication (PiP/Engine), OffscreenThalamusUca (System 1), and OffscreenBrainUca (System 2)';
 
   static override disposition: Disposition<OffscreenAssistantBody> = {
     aim: {
@@ -186,17 +186,17 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
       VoiceSignalType.SPOKEN,
       VoiceSignalType.STOPPED,
       VoiceSignalType.ERROR,
-      PrefrontalSignalType.AVAILABLE,
-      PrefrontalSignalType.PROGRESS,
-      PrefrontalSignalType.READY,
-      PrefrontalSignalType.STATUS_CHANGED,
-      PrefrontalSignalType.SPEECH_STREAM,
-      PrefrontalSignalType.SPEAK,
-      PrefrontalSignalType.BRAIN_TURN,
-      PrefrontalSignalType.AIM_UPDATED,
-      PrefrontalSignalType.CONFIRMATION_DECISION,
-      PrefrontalSignalType.PIP_MODE,
-      PrefrontalSignalType.ERROR,
+      ThalamusSignalType.AVAILABLE,
+      ThalamusSignalType.PROGRESS,
+      ThalamusSignalType.READY,
+      ThalamusSignalType.STATUS_CHANGED,
+      ThalamusSignalType.SPEECH_STREAM,
+      ThalamusSignalType.SPEAK,
+      ThalamusSignalType.BRAIN_TURN,
+      ThalamusSignalType.AIM_UPDATED,
+      ThalamusSignalType.CONFIRMATION_DECISION,
+      ThalamusSignalType.PIP_MODE,
+      ThalamusSignalType.ERROR,
       BrainSignalType.COMPLETED,
       BrainSignalType.CONFIRMATION_REQUIRED,
       BrainSignalType.CONFIRMATION_RESOLVED,
@@ -232,32 +232,32 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
       { signal: VoiceSignalType.SPOKEN, type: VoiceSignalType.SPOKEN, description: 'Physical TTS finished', handler: OffscreenAssistantUca.prototype.handleVoiceSpoken },
       { signal: VoiceSignalType.STOPPED, type: VoiceSignalType.STOPPED, description: 'Physical TTS stopped', handler: OffscreenAssistantUca.prototype.handleVoiceStopped },
       { signal: VoiceSignalType.ERROR, type: VoiceSignalType.ERROR, description: 'Physical TTS error', handler: OffscreenAssistantUca.prototype.handleVoiceError },
-      { signal: PrefrontalSignalType.AVAILABLE, type: PrefrontalDataType.AVAILABLE_RESULT, description: 'System 1 availability from Prefrontal', handler: OffscreenAssistantUca.prototype.handlePrefrontalAvailable },
-      { signal: PrefrontalSignalType.PROGRESS, type: PrefrontalDataType.PROGRESS_RESULT, description: 'System 1 download progress from Prefrontal', handler: OffscreenAssistantUca.prototype.handlePrefrontalProgress },
-      { signal: PrefrontalSignalType.READY, type: PrefrontalDataType.READY_RESULT, description: 'System 1 session ready from Prefrontal', handler: OffscreenAssistantUca.prototype.handlePrefrontalReady },
-      { signal: PrefrontalSignalType.STATUS_CHANGED, type: PrefrontalDataType.STATUS_CHANGED_RESULT, description: 'System 1 status transition from Prefrontal', handler: OffscreenAssistantUca.prototype.handlePrefrontalStatusChanged },
-      { signal: PrefrontalSignalType.SPEECH_STREAM, type: PrefrontalDataType.SPEECH_STREAM_RESULT, description: 'System 1 speech ReadableStream from Prefrontal', handler: OffscreenAssistantUca.prototype.handlePrefrontalSpeechStream },
-      { signal: PrefrontalSignalType.SPEAK, type: PrefrontalDataType.SPEAK_RESULT, description: 'Discrete spoken utterance from Prefrontal', handler: OffscreenAssistantUca.prototype.handlePrefrontalSpeak },
-      { signal: PrefrontalSignalType.BRAIN_TURN, type: PrefrontalDataType.BRAIN_TURN_RESULT, description: 'Forward System 1 enriched turn to Brain', handler: OffscreenAssistantUca.prototype.handlePrefrontalBrainTurn },
-      { signal: PrefrontalSignalType.AIM_UPDATED, type: PrefrontalDataType.AIM_UPDATED_RESULT, description: 'Sync activeTaskAim to OffscreenBrainUca via syncCatalog', handler: OffscreenAssistantUca.prototype.handlePrefrontalAimUpdated },
-      { signal: PrefrontalSignalType.CONFIRMATION_DECISION, type: PrefrontalDataType.CONFIRMATION_DECISION_RESULT, description: 'Relay voice confirmation decision from Prefrontal to Brain', handler: OffscreenAssistantUca.prototype.handlePrefrontalConfirmationDecision },
-      { signal: PrefrontalSignalType.PIP_MODE, type: PrefrontalDataType.PIP_MODE_RESULT, description: 'Forward voice PiP compact/expand request to Pages', handler: OffscreenAssistantUca.prototype.handlePrefrontalPipMode },
-      { signal: PrefrontalSignalType.ERROR, type: PrefrontalDataType.ERROR_RESULT, description: 'System 1 error from Prefrontal', handler: OffscreenAssistantUca.prototype.handlePrefrontalError },
-      { signal: BrainSignalType.COMPLETED, type: BrainDataType.COMPLETED_RESULT, description: 'Forward Brain completed result to Prefrontal', handler: OffscreenAssistantUca.prototype.handleBrainCompleted },
-      { signal: BrainSignalType.CONFIRMATION_REQUIRED, type: BrainDataType.CONFIRMATION_REQUIRED_RESULT, description: 'Relay Brain confirmation requirement to Prefrontal and lock new Brain turns', handler: OffscreenAssistantUca.prototype.handleBrainConfirmationRequired },
-      { signal: BrainSignalType.CONFIRMATION_RESOLVED, type: BrainDataType.CONFIRMATION_RESOLVED_RESULT, description: 'Clear confirmation lock and relay Brain confirmation resolution to Prefrontal', handler: OffscreenAssistantUca.prototype.handleBrainConfirmationResolved },
-      { signal: BrainSignalType.ACTION_WAITING, type: BrainDataType.ACTION_WAITING_RESULT, description: 'Forward Window 1 empty waiting notification to Prefrontal', handler: OffscreenAssistantUca.prototype.handleBrainActionWaiting },
-      { signal: BrainSignalType.ACTION_PROGRESS, type: BrainDataType.ACTION_PROGRESS_RESULT, description: 'Forward non-blocking Brain action progress notification to Prefrontal', handler: OffscreenAssistantUca.prototype.handleBrainActionProgress },
-      { signal: BrainSignalType.ACTION_PENDING, type: BrainDataType.ACTION_PENDING_RESULT, description: 'Forward unresolved Window 2 pending notification to Prefrontal', handler: OffscreenAssistantUca.prototype.handleBrainActionPending },
+      { signal: ThalamusSignalType.AVAILABLE, type: ThalamusDataType.AVAILABLE_RESULT, description: 'System 1 availability from Thalamus', handler: OffscreenAssistantUca.prototype.handleThalamusAvailable },
+      { signal: ThalamusSignalType.PROGRESS, type: ThalamusDataType.PROGRESS_RESULT, description: 'System 1 download progress from Thalamus', handler: OffscreenAssistantUca.prototype.handleThalamusProgress },
+      { signal: ThalamusSignalType.READY, type: ThalamusDataType.READY_RESULT, description: 'System 1 session ready from Thalamus', handler: OffscreenAssistantUca.prototype.handleThalamusReady },
+      { signal: ThalamusSignalType.STATUS_CHANGED, type: ThalamusDataType.STATUS_CHANGED_RESULT, description: 'System 1 status transition from Thalamus', handler: OffscreenAssistantUca.prototype.handleThalamusStatusChanged },
+      { signal: ThalamusSignalType.SPEECH_STREAM, type: ThalamusDataType.SPEECH_STREAM_RESULT, description: 'System 1 speech ReadableStream from Thalamus', handler: OffscreenAssistantUca.prototype.handleThalamusSpeechStream },
+      { signal: ThalamusSignalType.SPEAK, type: ThalamusDataType.SPEAK_RESULT, description: 'Discrete spoken utterance from Thalamus', handler: OffscreenAssistantUca.prototype.handleThalamusSpeak },
+      { signal: ThalamusSignalType.BRAIN_TURN, type: ThalamusDataType.BRAIN_TURN_RESULT, description: 'Forward System 1 enriched turn to Brain', handler: OffscreenAssistantUca.prototype.handleThalamusBrainTurn },
+      { signal: ThalamusSignalType.AIM_UPDATED, type: ThalamusDataType.AIM_UPDATED_RESULT, description: 'Sync activeTaskAim to OffscreenBrainUca via syncCatalog', handler: OffscreenAssistantUca.prototype.handleThalamusAimUpdated },
+      { signal: ThalamusSignalType.CONFIRMATION_DECISION, type: ThalamusDataType.CONFIRMATION_DECISION_RESULT, description: 'Relay voice confirmation decision from Thalamus to Brain', handler: OffscreenAssistantUca.prototype.handleThalamusConfirmationDecision },
+      { signal: ThalamusSignalType.PIP_MODE, type: ThalamusDataType.PIP_MODE_RESULT, description: 'Forward voice PiP compact/expand request to Pages', handler: OffscreenAssistantUca.prototype.handleThalamusPipMode },
+      { signal: ThalamusSignalType.ERROR, type: ThalamusDataType.ERROR_RESULT, description: 'System 1 error from Thalamus', handler: OffscreenAssistantUca.prototype.handleThalamusError },
+      { signal: BrainSignalType.COMPLETED, type: BrainDataType.COMPLETED_RESULT, description: 'Forward Brain completed result to Thalamus', handler: OffscreenAssistantUca.prototype.handleBrainCompleted },
+      { signal: BrainSignalType.CONFIRMATION_REQUIRED, type: BrainDataType.CONFIRMATION_REQUIRED_RESULT, description: 'Relay Brain confirmation requirement to Thalamus and lock new Brain turns', handler: OffscreenAssistantUca.prototype.handleBrainConfirmationRequired },
+      { signal: BrainSignalType.CONFIRMATION_RESOLVED, type: BrainDataType.CONFIRMATION_RESOLVED_RESULT, description: 'Clear confirmation lock and relay Brain confirmation resolution to Thalamus', handler: OffscreenAssistantUca.prototype.handleBrainConfirmationResolved },
+      { signal: BrainSignalType.ACTION_WAITING, type: BrainDataType.ACTION_WAITING_RESULT, description: 'Forward Window 1 empty waiting notification to Thalamus', handler: OffscreenAssistantUca.prototype.handleBrainActionWaiting },
+      { signal: BrainSignalType.ACTION_PROGRESS, type: BrainDataType.ACTION_PROGRESS_RESULT, description: 'Forward non-blocking Brain action progress notification to Thalamus', handler: OffscreenAssistantUca.prototype.handleBrainActionProgress },
+      { signal: BrainSignalType.ACTION_PENDING, type: BrainDataType.ACTION_PENDING_RESULT, description: 'Forward unresolved Window 2 pending notification to Thalamus', handler: OffscreenAssistantUca.prototype.handleBrainActionPending },
       { signal: BrainSignalType.AIM_TRACE, type: BrainDataType.AIM_TRACE_EVENT, description: 'Forward bounded Brain aim-trace lifecycle event to Cingulate', handler: OffscreenAssistantUca.prototype.handleBrainAimTrace },
       { signal: BrainSignalType.PAGE_KNOWLEDGE, type: BrainDataType.PAGE_KNOWLEDGE_EVENT, description: 'Persist substantive Brain page knowledge into Hippocampus', handler: OffscreenAssistantUca.prototype.handleBrainPageKnowledge },
-      { signal: BrainSignalType.FAILED, type: BrainDataType.FAILED_RESULT, description: 'Forward Brain failed result to Prefrontal', handler: OffscreenAssistantUca.prototype.handleBrainFailed },
-      { signal: BrainSignalType.PAGE_CHANGED, type: BrainDataType.PAGE_CHANGED_RESULT, description: 'Forward Brain page change to Prefrontal', handler: OffscreenAssistantUca.prototype.handleBrainPageChanged },
-      { signal: BrainSignalType.SESSION_UPDATED, type: BrainDataType.SESSION_UPDATED_RESULT, description: 'Forward Brain navigation session update to Prefrontal', handler: OffscreenAssistantUca.prototype.handleBrainSessionUpdated },
-      { signal: BrainSignalType.CANCELLED, type: BrainDataType.CANCELLED_RESULT, description: 'Forward Brain cancellation to Prefrontal', handler: OffscreenAssistantUca.prototype.handleBrainCancelled },
+      { signal: BrainSignalType.FAILED, type: BrainDataType.FAILED_RESULT, description: 'Forward Brain failed result to Thalamus', handler: OffscreenAssistantUca.prototype.handleBrainFailed },
+      { signal: BrainSignalType.PAGE_CHANGED, type: BrainDataType.PAGE_CHANGED_RESULT, description: 'Forward Brain page change to Thalamus', handler: OffscreenAssistantUca.prototype.handleBrainPageChanged },
+      { signal: BrainSignalType.SESSION_UPDATED, type: BrainDataType.SESSION_UPDATED_RESULT, description: 'Forward Brain navigation session update to Thalamus', handler: OffscreenAssistantUca.prototype.handleBrainSessionUpdated },
+      { signal: BrainSignalType.CANCELLED, type: BrainDataType.CANCELLED_RESULT, description: 'Forward Brain cancellation to Thalamus', handler: OffscreenAssistantUca.prototype.handleBrainCancelled },
       { signal: HippocampusSignalType.READY, type: HippocampusDataType.READY_RESULT, description: 'Observe Hippocampus readiness for turn sequencing', handler: OffscreenAssistantUca.prototype.handleHippocampusReady },
       { signal: HippocampusSignalType.RECALLED, type: HippocampusDataType.RECALLED_RESULT, description: 'Forward recalled Tier-2/Tier-3 cognitive memories to Brain', handler: OffscreenAssistantUca.prototype.handleHippocampusRecalled },
-      { signal: HippocampusSignalType.PERSONALITY_UPDATED, type: HippocampusDataType.PERSONALITY_UPDATED_RESULT, description: 'Sync cached Tier-1 adaptive PersonalityProfile to Prefrontal', handler: OffscreenAssistantUca.prototype.handleHippocampusPersonalityUpdated },
+      { signal: HippocampusSignalType.PERSONALITY_UPDATED, type: HippocampusDataType.PERSONALITY_UPDATED_RESULT, description: 'Sync cached Tier-1 adaptive PersonalityProfile to Thalamus', handler: OffscreenAssistantUca.prototype.handleHippocampusPersonalityUpdated },
       { signal: HippocampusSignalType.CONSOLIDATED, type: HippocampusDataType.CONSOLIDATED_RESULT, description: 'Merge created IDs into recalled set and ack Cingulate write', handler: OffscreenAssistantUca.prototype.handleHippocampusConsolidated },
       { signal: HippocampusSignalType.ERROR, type: HippocampusDataType.ERROR_RESULT, description: 'Flush staged Brain turn or ack failed Cingulate write on Hippocampus error', handler: OffscreenAssistantUca.prototype.handleHippocampusError },
       { signal: CingulateSignalType.READY, type: CingulateDataType.READY_RESULT, description: 'Track Cingulate readiness for StreamPipeline gate control', handler: OffscreenAssistantUca.prototype.handleCingulateReady },
@@ -278,34 +278,34 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
       { signal: VoiceSignalType.STREAM, type: VoiceSignalType.STREAM, description: 'Stream spoken response to Voice UCA' },
       { signal: VoiceSignalType.SPEAK, type: VoiceSignalType.SPEAK, description: 'Speak discrete utterance' },
       { signal: VoiceSignalType.STOP, type: VoiceSignalType.STOP, description: 'Stop active voice playback' },
-      { signal: PrefrontalSignalType.CONFIGURE, type: PrefrontalDataType.CONFIGURE_PAYLOAD, description: 'Configure Prefrontal System 1' },
-      { signal: PrefrontalSignalType.DOWNLOAD, type: PrefrontalDataType.DOWNLOAD_PAYLOAD, description: 'Download local LLM via Prefrontal' },
-      { signal: PrefrontalSignalType.PREPARE, type: PrefrontalDataType.PREPARE_PAYLOAD, description: 'Prepare conversational session in Prefrontal' },
-      { signal: PrefrontalSignalType.THINK, type: PrefrontalDataType.THINK_PAYLOAD, description: 'Dispatch discrete prompt to Prefrontal' },
-      { signal: PrefrontalSignalType.USER_STREAM, type: PrefrontalDataType.USER_STREAM_PAYLOAD, description: 'Forward inspected speech stream to Prefrontal' },
-      { signal: PrefrontalSignalType.USER_SPEECH_START, type: PrefrontalDataType.USER_SPEECH_EVENT, description: 'Notify user speech start to Prefrontal' },
-      { signal: PrefrontalSignalType.USER_SPEECH_END, type: PrefrontalDataType.USER_SPEECH_EVENT, description: 'Notify user speech end to Prefrontal' },
-      { signal: PrefrontalSignalType.SPEECH_STARTED, type: PrefrontalDataType.SPEECH_EVENT_PAYLOAD, description: 'Notify physical TTS start to Prefrontal' },
-      { signal: PrefrontalSignalType.SPEECH_FINISHED, type: PrefrontalDataType.SPEECH_EVENT_PAYLOAD, description: 'Notify physical TTS completion to Prefrontal' },
-      { signal: PrefrontalSignalType.SPEECH_STOPPED, type: PrefrontalDataType.SPEECH_EVENT_PAYLOAD, description: 'Notify physical TTS stop to Prefrontal' },
-      { signal: PrefrontalSignalType.SPEECH_ERROR, type: PrefrontalDataType.SPEECH_EVENT_PAYLOAD, description: 'Notify Voice error to Prefrontal' },
-      { signal: PrefrontalSignalType.BRAIN_COMPLETED, type: PrefrontalDataType.BRAIN_COMPLETED_PAYLOAD, description: 'Deliver Brain completed result to Prefrontal' },
-      { signal: PrefrontalSignalType.BRAIN_FAILED, type: PrefrontalDataType.BRAIN_FAILED_PAYLOAD, description: 'Deliver Brain failure to Prefrontal' },
-      { signal: PrefrontalSignalType.ACTION_WAITING, type: PrefrontalDataType.ACTION_WAITING_PAYLOAD, description: 'Deliver Window 1 empty waiting notification to Prefrontal' },
-      { signal: PrefrontalSignalType.ACTION_PROGRESS, type: PrefrontalDataType.ACTION_PROGRESS_PAYLOAD, description: 'Deliver non-blocking Brain action progress notification to Prefrontal' },
-      { signal: PrefrontalSignalType.ACTION_PENDING, type: PrefrontalDataType.ACTION_PENDING_PAYLOAD, description: 'Deliver unresolved Window 2 pending notification to Prefrontal' },
-      { signal: PrefrontalSignalType.CONFIRMATION_REQUIRED, type: PrefrontalDataType.CONFIRMATION_REQUIRED_PAYLOAD, description: 'Deliver Brain confirmation requirement to Prefrontal' },
-      { signal: PrefrontalSignalType.CONFIRMATION_RESOLVED, type: PrefrontalDataType.CONFIRMATION_RESOLVED_PAYLOAD, description: 'Deliver Brain confirmation resolution to Prefrontal' },
-      { signal: PrefrontalSignalType.PAGE_CHANGED, type: PrefrontalDataType.PAGE_CHANGED_PAYLOAD, description: 'Deliver page change to Prefrontal' },
-      { signal: PrefrontalSignalType.NAVIGATION_SESSION_UPDATED, type: PrefrontalDataType.NAVIGATION_SESSION_PAYLOAD, description: 'Deliver navigation session update to Prefrontal' },
-      { signal: PrefrontalSignalType.BRAIN_CANCELLED, type: PrefrontalDataType.BRAIN_CANCELLED_PAYLOAD, description: 'Deliver Brain cancellation to Prefrontal' },
-      { signal: PrefrontalSignalType.REQUIREMENTS_SYNCED, type: PrefrontalDataType.REQUIREMENTS_SYNCED_PAYLOAD, description: 'Deliver user-data requirements snapshot to Prefrontal' },
-      { signal: PrefrontalSignalType.PERSONALITY_SYNCED, type: PrefrontalDataType.PERSONALITY_SYNCED_PAYLOAD, description: 'Sync cached adaptive PersonalityProfile to Prefrontal' },
-      { signal: PrefrontalSignalType.PIP_OPENED, type: PrefrontalDataType.LIFECYCLE_PAYLOAD, description: 'Notify PiP opened to Prefrontal' },
-      { signal: PrefrontalSignalType.PIP_CLOSED, type: PrefrontalDataType.LIFECYCLE_PAYLOAD, description: 'Notify PiP closed to Prefrontal' },
-      { signal: PrefrontalSignalType.MUTED, type: PrefrontalDataType.LIFECYCLE_PAYLOAD, description: 'Notify assistant muted to Prefrontal' },
-      { signal: PrefrontalSignalType.UNMUTED, type: PrefrontalDataType.LIFECYCLE_PAYLOAD, description: 'Notify assistant unmuted to Prefrontal' },
-      { signal: PrefrontalSignalType.CANCEL, type: PrefrontalDataType.CANCEL_PAYLOAD, description: 'Cancel active Prefrontal inference on barge-in' },
+      { signal: ThalamusSignalType.CONFIGURE, type: ThalamusDataType.CONFIGURE_PAYLOAD, description: 'Configure Thalamus System 1' },
+      { signal: ThalamusSignalType.DOWNLOAD, type: ThalamusDataType.DOWNLOAD_PAYLOAD, description: 'Download local LLM via Thalamus' },
+      { signal: ThalamusSignalType.PREPARE, type: ThalamusDataType.PREPARE_PAYLOAD, description: 'Prepare conversational session in Thalamus' },
+      { signal: ThalamusSignalType.THINK, type: ThalamusDataType.THINK_PAYLOAD, description: 'Dispatch discrete prompt to Thalamus' },
+      { signal: ThalamusSignalType.USER_STREAM, type: ThalamusDataType.USER_STREAM_PAYLOAD, description: 'Forward inspected speech stream to Thalamus' },
+      { signal: ThalamusSignalType.USER_SPEECH_START, type: ThalamusDataType.USER_SPEECH_EVENT, description: 'Notify user speech start to Thalamus' },
+      { signal: ThalamusSignalType.USER_SPEECH_END, type: ThalamusDataType.USER_SPEECH_EVENT, description: 'Notify user speech end to Thalamus' },
+      { signal: ThalamusSignalType.SPEECH_STARTED, type: ThalamusDataType.SPEECH_EVENT_PAYLOAD, description: 'Notify physical TTS start to Thalamus' },
+      { signal: ThalamusSignalType.SPEECH_FINISHED, type: ThalamusDataType.SPEECH_EVENT_PAYLOAD, description: 'Notify physical TTS completion to Thalamus' },
+      { signal: ThalamusSignalType.SPEECH_STOPPED, type: ThalamusDataType.SPEECH_EVENT_PAYLOAD, description: 'Notify physical TTS stop to Thalamus' },
+      { signal: ThalamusSignalType.SPEECH_ERROR, type: ThalamusDataType.SPEECH_EVENT_PAYLOAD, description: 'Notify Voice error to Thalamus' },
+      { signal: ThalamusSignalType.BRAIN_COMPLETED, type: ThalamusDataType.BRAIN_COMPLETED_PAYLOAD, description: 'Deliver Brain completed result to Thalamus' },
+      { signal: ThalamusSignalType.BRAIN_FAILED, type: ThalamusDataType.BRAIN_FAILED_PAYLOAD, description: 'Deliver Brain failure to Thalamus' },
+      { signal: ThalamusSignalType.ACTION_WAITING, type: ThalamusDataType.ACTION_WAITING_PAYLOAD, description: 'Deliver Window 1 empty waiting notification to Thalamus' },
+      { signal: ThalamusSignalType.ACTION_PROGRESS, type: ThalamusDataType.ACTION_PROGRESS_PAYLOAD, description: 'Deliver non-blocking Brain action progress notification to Thalamus' },
+      { signal: ThalamusSignalType.ACTION_PENDING, type: ThalamusDataType.ACTION_PENDING_PAYLOAD, description: 'Deliver unresolved Window 2 pending notification to Thalamus' },
+      { signal: ThalamusSignalType.CONFIRMATION_REQUIRED, type: ThalamusDataType.CONFIRMATION_REQUIRED_PAYLOAD, description: 'Deliver Brain confirmation requirement to Thalamus' },
+      { signal: ThalamusSignalType.CONFIRMATION_RESOLVED, type: ThalamusDataType.CONFIRMATION_RESOLVED_PAYLOAD, description: 'Deliver Brain confirmation resolution to Thalamus' },
+      { signal: ThalamusSignalType.PAGE_CHANGED, type: ThalamusDataType.PAGE_CHANGED_PAYLOAD, description: 'Deliver page change to Thalamus' },
+      { signal: ThalamusSignalType.NAVIGATION_SESSION_UPDATED, type: ThalamusDataType.NAVIGATION_SESSION_PAYLOAD, description: 'Deliver navigation session update to Thalamus' },
+      { signal: ThalamusSignalType.BRAIN_CANCELLED, type: ThalamusDataType.BRAIN_CANCELLED_PAYLOAD, description: 'Deliver Brain cancellation to Thalamus' },
+      { signal: ThalamusSignalType.REQUIREMENTS_SYNCED, type: ThalamusDataType.REQUIREMENTS_SYNCED_PAYLOAD, description: 'Deliver user-data requirements snapshot to Thalamus' },
+      { signal: ThalamusSignalType.PERSONALITY_SYNCED, type: ThalamusDataType.PERSONALITY_SYNCED_PAYLOAD, description: 'Sync cached adaptive PersonalityProfile to Thalamus' },
+      { signal: ThalamusSignalType.PIP_OPENED, type: ThalamusDataType.LIFECYCLE_PAYLOAD, description: 'Notify PiP opened to Thalamus' },
+      { signal: ThalamusSignalType.PIP_CLOSED, type: ThalamusDataType.LIFECYCLE_PAYLOAD, description: 'Notify PiP closed to Thalamus' },
+      { signal: ThalamusSignalType.MUTED, type: ThalamusDataType.LIFECYCLE_PAYLOAD, description: 'Notify assistant muted to Thalamus' },
+      { signal: ThalamusSignalType.UNMUTED, type: ThalamusDataType.LIFECYCLE_PAYLOAD, description: 'Notify assistant unmuted to Thalamus' },
+      { signal: ThalamusSignalType.CANCEL, type: ThalamusDataType.CANCEL_PAYLOAD, description: 'Cancel active Thalamus inference on barge-in' },
       { signal: BrainSignalType.TURN, type: BrainDataType.TURN_PAYLOAD, description: 'Delegate turn to OffscreenBrainUca' },
       { signal: BrainSignalType.CONFIRMATION_RESPONSE, type: BrainDataType.CONFIRMATION_RESPONSE_PAYLOAD, description: 'Deliver voice confirmation decision to OffscreenBrainUca' },
       { signal: BrainSignalType.CANCEL, type: BrainDataType.CANCEL_PAYLOAD, description: 'Cancel active Brain work' },
@@ -335,8 +335,8 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
       this.addToCatalog(OffscreenBrowser, { source: `${this.id}:${OffscreenBrowser.__ID__}` }),
       this.addToCatalog(OffscreenHearingUca, { source: `${this.id}:${OffscreenHearingUca.__ID__}` }),
       this.addToCatalog(OffscreenVoiceUca, { source: `${this.id}:${OffscreenVoiceUca.__ID__}` }),
-      this.addToCatalog(OffscreenPrefrontalUca, {
-        source: `${this.id}:${OffscreenPrefrontalUca.__ID__}`,
+      this.addToCatalog(OffscreenThalamusUca, {
+        source: `${this.id}:${OffscreenThalamusUca.__ID__}`,
       }),
       this.addToCatalog(OffscreenBrainUca, {
         source: `${this.id}:${OffscreenBrainUca.__ID__}`,
@@ -535,7 +535,7 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
     });
   }
 
-  private handlePrefrontalAvailable(signal: Signal): void {
+  private handleThalamusAvailable(signal: Signal): void {
     const available = signal.value as AssistantAvailableResult | undefined;
     const signature = available
       ? `${available.status}|${available.available}|${String(available.isLocalFeasible)}`
@@ -550,7 +550,7 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
     }
   }
 
-  private handlePrefrontalProgress(signal: Signal): void {
+  private handleThalamusProgress(signal: Signal): void {
     const progress = signal.value as AssistantProgressResult | undefined;
     if (progress) {
       const cleared = this.buildClearedPendingSlotsPatch();
@@ -558,7 +558,7 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
     }
   }
 
-  private handlePrefrontalReady(_signal: Signal): void {
+  private handleThalamusReady(_signal: Signal): void {
     const cleared = this.buildClearedPendingSlotsPatch();
     const voicePatch = this.resolveVoiceSetupPatch(this.body?.listenLanguage, false);
     this.updateDisposition({
@@ -569,8 +569,8 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
     });
   }
 
-  private handlePrefrontalStatusChanged(signal: Signal): void {
-    const payload = signal.value as PrefrontalStatusChangedResult | undefined;
+  private handleThalamusStatusChanged(signal: Signal): void {
+    const payload = signal.value as ThalamusStatusChangedResult | undefined;
     const nextStatus = payload?.status;
     if (nextStatus && nextStatus !== this.body?.status) {
       const cleared = this.buildClearedPendingSlotsPatch();
@@ -578,8 +578,8 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
     }
   }
 
-  private handlePrefrontalSpeechStream(signal: Signal): void {
-    const payload = signal.value as PrefrontalSpeechStreamResult | undefined;
+  private handleThalamusSpeechStream(signal: Signal): void {
+    const payload = signal.value as ThalamusSpeechStreamResult | undefined;
     const speechStream = payload?.stream as ReadableStream<string> | undefined;
     if (speechStream && !this.isInactive()) {
       const cleared = this.buildClearedPendingSlotsPatch();
@@ -596,8 +596,8 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
     }
   }
 
-  private handlePrefrontalSpeak(signal: Signal): void {
-    const payload = signal.value as PrefrontalSpeakResult | undefined;
+  private handleThalamusSpeak(signal: Signal): void {
+    const payload = signal.value as ThalamusSpeakResult | undefined;
     const text = payload?.text?.trim();
     if (text && !this.isInactive()) {
       const cleared = this.buildClearedPendingSlotsPatch();
@@ -609,7 +609,7 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
     }
   }
 
-  private handlePrefrontalBrainTurn(signal: Signal): void {
+  private handleThalamusBrainTurn(signal: Signal): void {
     const payload = signal.value as BrainTurnPayload | undefined;
     const isBlocked = Boolean(this.isInactive() || this.body?.activePendingConfirmation);
     if (payload && !isBlocked) {
@@ -619,8 +619,8 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
     }
   }
 
-  private handlePrefrontalAimUpdated(signal: Signal): void {
-    const payload = signal.value as PrefrontalAimUpdatedResult | undefined;
+  private handleThalamusAimUpdated(signal: Signal): void {
+    const payload = signal.value as ThalamusAimUpdatedResult | undefined;
     if (payload) {
       const cleared = this.buildClearedPendingSlotsPatch();
       const aim = payload.aim ?? null;
@@ -632,7 +632,7 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
     }
   }
 
-  private handlePrefrontalConfirmationDecision(signal: Signal): void {
+  private handleThalamusConfirmationDecision(signal: Signal): void {
     const payload = signal.value as
       | NonNullable<OffscreenAssistantBody['pendingBrainConfirmationResponse']>
       | undefined;
@@ -646,7 +646,7 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
     }
   }
 
-  private handlePrefrontalPipMode(signal: Signal): void {
+  private handleThalamusPipMode(signal: Signal): void {
     const payload = signal.value as { mode?: string; timestamp?: number } | undefined;
     if (payload?.mode === 'compact' || payload?.mode === 'expand') {
       const promptValue = {
@@ -661,8 +661,8 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
     }
   }
 
-  private handlePrefrontalError(signal: Signal): void {
-    const err = signal.value as PrefrontalErrorResult | undefined;
+  private handleThalamusError(signal: Signal): void {
+    const err = signal.value as ThalamusErrorResult | undefined;
     if (err) {
       const cleared = this.buildClearedPendingSlotsPatch();
       this.updateDisposition({
@@ -719,14 +719,14 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
       this.updateDisposition({
         ...cleared,
         activePendingConfirmation: confirmationCopy,
-        pendingPrefrontalConfirmationRequired: { ...payload },
+        pendingThalamusConfirmationRequired: { ...payload },
       });
     }
   }
 
   private handleBrainConfirmationResolved(signal: Signal): void {
     const payload = signal.value as
-      | NonNullable<OffscreenAssistantBody['pendingPrefrontalConfirmationResolved']>
+      | NonNullable<OffscreenAssistantBody['pendingThalamusConfirmationResolved']>
       | undefined;
     const activeId = this.body?.activePendingConfirmation?.confirmationId;
     const shouldClearActive = Boolean(
@@ -753,7 +753,7 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
         ...cleared,
         ...voiceStopPatch,
         ...(shouldClearActive ? { activePendingConfirmation: null } : {}),
-        ...(shouldForward ? { pendingPrefrontalConfirmationResolved: { ...payload } } : {}),
+        ...(shouldForward ? { pendingThalamusConfirmationResolved: { ...payload } } : {}),
       };
       this.updateDisposition(nextPatch);
     }
@@ -762,14 +762,14 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
   private handleBrainActionWaiting(signal: Signal): void {
     const waiting = signal.value as BrainActionWaitingResult | undefined;
     if (waiting && !this.isInactive()) {
-      this.pulse(PrefrontalSignalType.ACTION_WAITING, { ...waiting });
+      this.pulse(ThalamusSignalType.ACTION_WAITING, { ...waiting });
     }
   }
 
   private handleBrainActionProgress(signal: Signal): void {
     const progress = signal.value as BrainActionProgressResult | undefined;
     if (progress && !this.isInactive()) {
-      this.pulse(PrefrontalSignalType.ACTION_PROGRESS, { ...progress });
+      this.pulse(ThalamusSignalType.ACTION_PROGRESS, { ...progress });
     }
   }
 
@@ -1094,7 +1094,7 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
         isVoiceSpeaking: false,
         interrupted: true,
         ...voiceStopFallback,
-        pendingCancelPrefrontalPayload: {
+        pendingCancelThalamusPayload: {
           reason: 'barge-in',
           includeBargeInDirective: !hasConfirmation,
           timestamp: now,
@@ -1679,15 +1679,15 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
       pendingPipClosedPayload: null,
       pendingMutedPayload: null,
       pendingUnmutedPayload: null,
-      pendingCancelPrefrontalPayload: null,
+      pendingCancelThalamusPayload: null,
       pendingBrainTurnPayload: null,
       pendingBrainCancelPayload: null,
       pendingBrainResumePayload: null,
       pendingBrainCompletedPayload: null,
       pendingBrainFailedPayload: null,
       pendingBrainActionPendingPayload: null,
-      pendingPrefrontalConfirmationRequired: null,
-      pendingPrefrontalConfirmationResolved: null,
+      pendingThalamusConfirmationRequired: null,
+      pendingThalamusConfirmationResolved: null,
       pendingBrainConfirmationResponse: null,
       pendingPageChangedPayload: null,
       pendingNavSessionPayload: null,
@@ -2123,8 +2123,8 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
   }
 
   @onDispositionPresent<{ stream: ReadableStream<unknown>; token: string }>('pendingUserStream')
-  private onHearingStreamToPrefrontal(envelope: { stream: ReadableStream<unknown>; token: string }): void {
-    this.pulse(PrefrontalSignalType.USER_STREAM, {
+  private onHearingStreamToThalamus(envelope: { stream: ReadableStream<unknown>; token: string }): void {
+    this.pulse(ThalamusSignalType.USER_STREAM, {
       stream: envelope.stream,
       lang: this.body?.listenLanguage,
     });
@@ -2172,83 +2172,83 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
   }
 
   @onDispositionPresent<Record<string, unknown>>('pendingConfigurePayload')
-  private onConfigureToPrefrontal(payload: Record<string, unknown>): void {
-    this.pulse(PrefrontalSignalType.CONFIGURE, payload);
+  private onConfigureToThalamus(payload: Record<string, unknown>): void {
+    this.pulse(ThalamusSignalType.CONFIGURE, payload);
   }
 
   @onDispositionPresent<Record<string, unknown>>('pendingDownloadPayload')
-  private onDownloadToPrefrontal(payload: Record<string, unknown>): void {
-    this.pulse(PrefrontalSignalType.DOWNLOAD, payload);
+  private onDownloadToThalamus(payload: Record<string, unknown>): void {
+    this.pulse(ThalamusSignalType.DOWNLOAD, payload);
   }
 
   @onDispositionPresent<Record<string, unknown>>('pendingPreparePayload')
-  private onPrepareToPrefrontal(payload: Record<string, unknown>): void {
-    this.pulse(PrefrontalSignalType.PREPARE, payload);
+  private onPrepareToThalamus(payload: Record<string, unknown>): void {
+    this.pulse(ThalamusSignalType.PREPARE, payload);
   }
 
   @onDispositionPresent<Record<string, unknown>>('pendingThinkPayload')
-  private onThinkToPrefrontal(payload: Record<string, unknown>): void {
-    this.pulse(PrefrontalSignalType.THINK, payload);
+  private onThinkToThalamus(payload: Record<string, unknown>): void {
+    this.pulse(ThalamusSignalType.THINK, payload);
   }
 
   @onDispositionPresent<Record<string, unknown>>('pendingRequirementsPayload')
-  private onRequirementsToPrefrontal(payload: Record<string, unknown>): void {
-    this.pulse(PrefrontalSignalType.REQUIREMENTS_SYNCED, payload);
+  private onRequirementsToThalamus(payload: Record<string, unknown>): void {
+    this.pulse(ThalamusSignalType.REQUIREMENTS_SYNCED, payload);
   }
 
   @onDispositionPresent<{ timestamp: number }>('pendingUserSpeechStartPayload')
-  private onUserSpeechStartToPrefrontal(payload: { timestamp: number }): void {
-    this.pulse(PrefrontalSignalType.USER_SPEECH_START, payload);
+  private onUserSpeechStartToThalamus(payload: { timestamp: number }): void {
+    this.pulse(ThalamusSignalType.USER_SPEECH_START, payload);
   }
 
   @onDispositionPresent<{ timestamp: number }>('pendingUserSpeechEndPayload')
-  private onUserSpeechEndToPrefrontal(payload: { timestamp: number }): void {
-    this.pulse(PrefrontalSignalType.USER_SPEECH_END, payload);
+  private onUserSpeechEndToThalamus(payload: { timestamp: number }): void {
+    this.pulse(ThalamusSignalType.USER_SPEECH_END, payload);
   }
 
   @onDispositionPresent<{ timestamp: number }>('pendingSpeechStartedPayload')
-  private onSpeechStartedToPrefrontal(payload: { timestamp: number }): void {
-    this.pulse(PrefrontalSignalType.SPEECH_STARTED, payload);
+  private onSpeechStartedToThalamus(payload: { timestamp: number }): void {
+    this.pulse(ThalamusSignalType.SPEECH_STARTED, payload);
   }
 
   @onDispositionPresent<Record<string, unknown>>('pendingSpeechFinishedPayload')
-  private onSpeechFinishedToPrefrontal(payload: Record<string, unknown>): void {
-    this.pulse(PrefrontalSignalType.SPEECH_FINISHED, payload);
+  private onSpeechFinishedToThalamus(payload: Record<string, unknown>): void {
+    this.pulse(ThalamusSignalType.SPEECH_FINISHED, payload);
   }
 
   @onDispositionPresent<{ timestamp: number }>('pendingSpeechStoppedPayload')
-  private onSpeechStoppedToPrefrontal(payload: { timestamp: number }): void {
-    this.pulse(PrefrontalSignalType.SPEECH_STOPPED, payload);
+  private onSpeechStoppedToThalamus(payload: { timestamp: number }): void {
+    this.pulse(ThalamusSignalType.SPEECH_STOPPED, payload);
   }
 
   @onDispositionPresent<{ error: string; timestamp: number }>('pendingSpeechErrorPayload')
-  private onSpeechErrorToPrefrontal(payload: { error: string; timestamp: number }): void {
-    this.pulse(PrefrontalSignalType.SPEECH_ERROR, payload);
+  private onSpeechErrorToThalamus(payload: { error: string; timestamp: number }): void {
+    this.pulse(ThalamusSignalType.SPEECH_ERROR, payload);
   }
 
   @onDispositionPresent<Record<string, unknown>>('pendingPipOpenedPayload')
-  private onPipOpenedToPrefrontal(payload: Record<string, unknown>): void {
-    this.pulse(PrefrontalSignalType.PIP_OPENED, payload);
+  private onPipOpenedToThalamus(payload: Record<string, unknown>): void {
+    this.pulse(ThalamusSignalType.PIP_OPENED, payload);
   }
 
   @onDispositionPresent<Record<string, unknown>>('pendingPipClosedPayload')
-  private onPipClosedToPrefrontal(payload: Record<string, unknown>): void {
-    this.pulse(PrefrontalSignalType.PIP_CLOSED, payload);
+  private onPipClosedToThalamus(payload: Record<string, unknown>): void {
+    this.pulse(ThalamusSignalType.PIP_CLOSED, payload);
   }
 
   @onDispositionPresent<{ timestamp: number }>('pendingMutedPayload')
-  private onMutedToPrefrontal(payload: { timestamp: number }): void {
-    this.pulse(PrefrontalSignalType.MUTED, payload);
+  private onMutedToThalamus(payload: { timestamp: number }): void {
+    this.pulse(ThalamusSignalType.MUTED, payload);
   }
 
   @onDispositionPresent<{ timestamp: number }>('pendingUnmutedPayload')
-  private onUnmutedToPrefrontal(payload: { timestamp: number }): void {
-    this.pulse(PrefrontalSignalType.UNMUTED, payload);
+  private onUnmutedToThalamus(payload: { timestamp: number }): void {
+    this.pulse(ThalamusSignalType.UNMUTED, payload);
   }
 
-  @onDispositionPresent<Record<string, unknown>>('pendingCancelPrefrontalPayload')
-  private onCancelToPrefrontal(payload: Record<string, unknown>): void {
-    this.pulse(PrefrontalSignalType.CANCEL, payload);
+  @onDispositionPresent<Record<string, unknown>>('pendingCancelThalamusPayload')
+  private onCancelToThalamus(payload: Record<string, unknown>): void {
+    this.pulse(ThalamusSignalType.CANCEL, payload);
   }
 
   @onDispositionPresent<Record<string, unknown>>('pendingBrainTurnPayload')
@@ -2267,36 +2267,36 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
   }
 
   @onDispositionPresent<Record<string, unknown>>('pendingBrainCompletedPayload')
-  private onBrainCompletedToPrefrontal(payload: Record<string, unknown>): void {
-    this.pulse(PrefrontalSignalType.BRAIN_COMPLETED, payload);
+  private onBrainCompletedToThalamus(payload: Record<string, unknown>): void {
+    this.pulse(ThalamusSignalType.BRAIN_COMPLETED, payload);
   }
 
   @onDispositionPresent<Record<string, unknown>>('pendingBrainFailedPayload')
-  private onBrainFailedToPrefrontal(payload: Record<string, unknown>): void {
-    this.pulse(PrefrontalSignalType.BRAIN_FAILED, payload);
+  private onBrainFailedToThalamus(payload: Record<string, unknown>): void {
+    this.pulse(ThalamusSignalType.BRAIN_FAILED, payload);
   }
 
   @onDispositionPresent<Record<string, unknown>>('pendingBrainActionPendingPayload')
-  private onBrainActionPendingToPrefrontal(payload: Record<string, unknown>): void {
-    this.pulse(PrefrontalSignalType.ACTION_PENDING, payload);
+  private onBrainActionPendingToThalamus(payload: Record<string, unknown>): void {
+    this.pulse(ThalamusSignalType.ACTION_PENDING, payload);
   }
 
-  @onDispositionPresent<NonNullable<OffscreenAssistantBody['pendingPrefrontalConfirmationRequired']>>(
-    'pendingPrefrontalConfirmationRequired',
+  @onDispositionPresent<NonNullable<OffscreenAssistantBody['pendingThalamusConfirmationRequired']>>(
+    'pendingThalamusConfirmationRequired',
   )
-  private onConfirmationRequiredToPrefrontal(
-    payload: NonNullable<OffscreenAssistantBody['pendingPrefrontalConfirmationRequired']>,
+  private onConfirmationRequiredToThalamus(
+    payload: NonNullable<OffscreenAssistantBody['pendingThalamusConfirmationRequired']>,
   ): void {
-    this.pulse(PrefrontalSignalType.CONFIRMATION_REQUIRED, payload);
+    this.pulse(ThalamusSignalType.CONFIRMATION_REQUIRED, payload);
   }
 
-  @onDispositionPresent<NonNullable<OffscreenAssistantBody['pendingPrefrontalConfirmationResolved']>>(
-    'pendingPrefrontalConfirmationResolved',
+  @onDispositionPresent<NonNullable<OffscreenAssistantBody['pendingThalamusConfirmationResolved']>>(
+    'pendingThalamusConfirmationResolved',
   )
-  private onConfirmationResolvedToPrefrontal(
-    payload: NonNullable<OffscreenAssistantBody['pendingPrefrontalConfirmationResolved']>,
+  private onConfirmationResolvedToThalamus(
+    payload: NonNullable<OffscreenAssistantBody['pendingThalamusConfirmationResolved']>,
   ): void {
-    this.pulse(PrefrontalSignalType.CONFIRMATION_RESOLVED, payload);
+    this.pulse(ThalamusSignalType.CONFIRMATION_RESOLVED, payload);
   }
 
   @onDispositionPresent<NonNullable<OffscreenAssistantBody['pendingBrainConfirmationResponse']>>(
@@ -2309,24 +2309,24 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
   }
 
   @onDispositionPresent<Record<string, unknown>>('pendingPageChangedPayload')
-  private onPageChangedToPrefrontal(payload: Record<string, unknown>): void {
-    this.pulse(PrefrontalSignalType.PAGE_CHANGED, payload);
+  private onPageChangedToThalamus(payload: Record<string, unknown>): void {
+    this.pulse(ThalamusSignalType.PAGE_CHANGED, payload);
   }
 
   @onDispositionPresent<Record<string, unknown>>('pendingNavSessionPayload')
-  private onNavSessionToPrefrontal(payload: Record<string, unknown>): void {
-    this.pulse(PrefrontalSignalType.NAVIGATION_SESSION_UPDATED, payload);
+  private onNavSessionToThalamus(payload: Record<string, unknown>): void {
+    this.pulse(ThalamusSignalType.NAVIGATION_SESSION_UPDATED, payload);
   }
 
   @onDispositionPresent<{ pausedGoal?: string; reason?: string; timestamp: number }>(
     'pendingBrainCancelledPayload',
   )
-  private onBrainCancelledToPrefrontal(payload: {
+  private onBrainCancelledToThalamus(payload: {
     pausedGoal?: string;
     reason?: string;
     timestamp: number;
   }): void {
-    this.pulse(PrefrontalSignalType.BRAIN_CANCELLED, payload);
+    this.pulse(ThalamusSignalType.BRAIN_CANCELLED, payload);
   }
 
   @onDispositionPresent<Record<string, unknown>>('pendingHippocampusHydratePayload')
@@ -2370,13 +2370,13 @@ export class OffscreenAssistantUca extends Uca<OffscreenAssistantBody> {
   }
 
   @onDispositionPresent<Record<string, unknown>>('pendingPersonalitySyncPayload')
-  private onPersonalitySyncToPrefrontal(payload: Record<string, unknown>): void {
-    this.pulse(PrefrontalSignalType.PERSONALITY_SYNCED, payload);
+  private onPersonalitySyncToThalamus(payload: Record<string, unknown>): void {
+    this.pulse(ThalamusSignalType.PERSONALITY_SYNCED, payload);
   }
 
   @onDispositionPresent<Record<string, unknown>>('pendingEpisodicMemorySyncPayload')
-  private onEpisodicMemorySyncToPrefrontal(payload: Record<string, unknown>): void {
-    this.pulse(PrefrontalSignalType.PERSONALITY_SYNCED, payload);
+  private onEpisodicMemorySyncToThalamus(payload: Record<string, unknown>): void {
+    this.pulse(ThalamusSignalType.PERSONALITY_SYNCED, payload);
   }
 
   @onDispositionPresent<Record<string, unknown>>('pendingBrainMemorySyncPayload')

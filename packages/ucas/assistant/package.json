@@ -19,7 +19,7 @@
     "@nhiko/uca-hearing": "*",
     "@nhiko/uca-hippocampus": "*",
     "@nhiko/uca-navigation": "*",
-    "@nhiko/uca-prefrontal": "*",
+    "@nhiko/uca-thalamus": "*",
     "@nhiko/uca-voice": "*",
     "zod": "*"
   },
@@ -32,7 +32,7 @@
     "@nhiko/uca-hearing": "*",
     "@nhiko/uca-hippocampus": "*",
     "@nhiko/uca-navigation": "*",
-    "@nhiko/uca-prefrontal": "*",
+    "@nhiko/uca-thalamus": "*",
     "@nhiko/uca-voice": "*",
     "zod": "^3.24.0"
   }

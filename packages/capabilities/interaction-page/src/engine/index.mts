@@ -5,7 +5,7 @@ import {
   type Disposition,
   type Signal,
 } from '@christian-marino-alvarez/uca-core';
-import { onStorageChanged } from '@nhiko/capability-communication/decorators';
+import { dispatchStorageChanged, onStorageChanged } from '@nhiko/capability-communication/decorators';
 import {
   DataType as CommunicationDataType,
   SignalType as CommunicationSignalType,
@@ -25,6 +25,7 @@ import {
   INTERACTION_PAGE_POST_ACTION_NAV_PROBE_MS,
   INTERACTION_PAGE_POST_ACTION_NAV_TIMEOUT_MS,
   INTERACTION_PAGE_RUNTIME_EVENT_CHANNEL,
+  INTERACTION_PAGE_RUNTIME_INSPECT_VIEWPORT_CHANNEL,
   INTERACTION_PAGE_SCROLL_RECENTER_THRESHOLD_PX,
   INTERACTION_PAGE_SCROLL_SETTLE_MS,
   INTERACTION_PAGE_SHARD_SCRIPT_PATH,
@@ -49,12 +50,15 @@ import {
   clickAtPayloadSchema,
   dragDropPayloadSchema,
   fillAtPayloadSchema,
+  inspectViewportPayloadSchema,
   interactionPageCallEnvelopeSchema,
   pressKeyPayloadSchema,
   rawShardPageEventSchema,
   scrollPayloadSchema,
+  viewportInspectedResultSchema,
 } from '../schema.mjs';
 import type {
+  InspectViewportPayload,
   InteractionPageBody,
   InteractionPageCallEnvelope,
   InteractionPageError,
@@ -62,6 +66,7 @@ import type {
   InteractionPageResult,
   InteractionPageToolName,
   PageEvent,
+  ViewportInspectedResult,
 } from '../types.mjs';
 
 interface RuntimeBridgeState {
@@ -89,6 +94,7 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
       SignalType.FILL_AT,
       SignalType.SCROLL,
       SignalType.PRESS_KEY,
+      SignalType.INSPECT_VIEWPORT,
       CommunicationSignalType.CHANGED,
     ],
     inputs: [
@@ -133,6 +139,13 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
         handler: EngineInteractionPage.prototype.handlePressKey,
       },
       {
+        signal: SignalType.INSPECT_VIEWPORT,
+        type: DataType.INSPECT_VIEWPORT_PAYLOAD,
+        schema: inspectViewportPayloadSchema,
+        description: 'Inspect live viewportMap, pageControls, and outline for a http(s) tab',
+        handler: EngineInteractionPage.prototype.handleInspectViewport,
+      },
+      {
         signal: CommunicationSignalType.CHANGED,
         type: CommunicationDataType.CHANGED_PAYLOAD,
         description: 'Receive interaction.page.call commands from OffscreenToolDispatcherUca',
@@ -149,6 +162,11 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
         signal: SignalType.EVENT,
         type: DataType.EVENT_PAYLOAD,
         description: 'Unified DOM page event envelope emitted by active tab observer shard',
+      },
+      {
+        signal: SignalType.VIEWPORT_INSPECTED,
+        type: DataType.VIEWPORT_INSPECTED_RESULT,
+        description: 'Live viewport inspection result emitted after inspect-viewport',
       },
       {
         signal: SignalType.ERROR,
@@ -386,8 +404,30 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
     }
   }
 
+  private handleInspectViewport(signal: Signal): void {
+    const sanitized = this.stripNullEntries(signal?.value);
+    const parsed = inspectViewportPayloadSchema.safeParse(sanitized);
+    const rawRequestId =
+      typeof sanitized.requestId === 'string' && sanitized.requestId.trim()
+        ? sanitized.requestId.trim()
+        : '';
+    if (parsed.success) {
+      void this.runInspectViewport(parsed.data);
+    } else if (rawRequestId) {
+      const basePatch = this.buildClearedPendingSlotsPatch();
+      this.updateDisposition({
+        ...basePatch,
+        pendingViewportInspected: {
+          requestId: rawRequestId,
+          ok: false,
+          timestamp: Date.now(),
+        },
+      });
+    }
+  }
+
   private handleCommunicationChanged(signal: Signal): void {
-    this.handleInteractionCallFromStorage(signal as Signal<InteractionPageCallEnvelope>);
+    dispatchStorageChanged(this, signal);
   }
 
   private registerRuntimeEventBridge(): void {
@@ -433,7 +473,9 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
     const isAcceptedTab = Boolean(sender.tab?.active === true || isAssistedActionEvent);
     let patch: Partial<InteractionPageBody> | null = null;
     if (parsed && parsed.success && sender.tab?.id && isAcceptedTab) {
+      const basePatch = this.buildClearedPendingSlotsPatch();
       patch = {
+        ...basePatch,
         pendingEvent: {
           ...parsed.data,
           tabId: sender.tab.id,
@@ -654,6 +696,137 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
     return `${baseSummary}${reasonSuffix}`;
   }
 
+  private isNavigableHttpUrl(url?: string): boolean {
+    const valid = Boolean(url && /^https?:\/\//i.test(url));
+    return valid;
+  }
+
+  private async findActiveHttpTab(): Promise<chrome.tabs.Tab | undefined> {
+    const canQuery = typeof chrome !== 'undefined' && typeof chrome.tabs?.query === 'function';
+    const primaryTabs = canQuery
+      ? await chrome.tabs.query({ active: true, lastFocusedWindow: true })
+      : [];
+    let resolved = primaryTabs.find((item) => Boolean(item.id && this.isNavigableHttpUrl(item.url)));
+    if (!resolved && canQuery) {
+      const fallbackTabs = await chrome.tabs.query({ active: true });
+      resolved = fallbackTabs.find((item) => Boolean(item.id && this.isNavigableHttpUrl(item.url)));
+    }
+    return resolved;
+  }
+
+  private async resolveInspectTargetTab(
+    requestedTabId?: number,
+  ): Promise<chrome.tabs.Tab | undefined> {
+    let tab: chrome.tabs.Tab | undefined;
+    if (typeof requestedTabId === 'number' && requestedTabId > 0) {
+      tab = await this.resolveTabById(requestedTabId);
+    } else {
+      tab = await this.findActiveHttpTab();
+    }
+    return tab;
+  }
+
+  private async sendInspectViewportMessageOnce(tabId: number): Promise<unknown> {
+    let response: unknown = null;
+    if (typeof chrome !== 'undefined' && typeof chrome.tabs?.sendMessage === 'function') {
+      response = await chrome.tabs.sendMessage(tabId, {
+        channel: INTERACTION_PAGE_RUNTIME_INSPECT_VIEWPORT_CHANNEL,
+      });
+    }
+    return response;
+  }
+
+  private async requestShardViewportSnapshot(
+    tabId: number,
+  ): Promise<Record<string, unknown> | null> {
+    let response: unknown = null;
+    try {
+      response = await this.sendInspectViewportMessageOnce(tabId);
+    } catch {
+      try {
+        await this.ensureTabObserver(tabId);
+        response = await this.sendInspectViewportMessageOnce(tabId);
+      } catch {
+        response = null;
+      }
+    }
+    const normalized =
+      response && typeof response === 'object' ? (response as Record<string, unknown>) : null;
+    return normalized;
+  }
+
+  private buildViewportInspectedResult(
+    requestId: string,
+    targetTab: chrome.tabs.Tab | undefined,
+    rawResponse: Record<string, unknown> | null,
+  ): ViewportInspectedResult {
+    const url =
+      typeof rawResponse?.url === 'string' && rawResponse.url ? rawResponse.url : targetTab?.url;
+    const title =
+      typeof rawResponse?.title === 'string' && rawResponse.title
+        ? rawResponse.title
+        : targetTab?.title;
+    const candidate: Record<string, unknown> = {
+      requestId,
+      ok: Boolean(rawResponse?.ok),
+      ...(url ? { url } : {}),
+      ...(title ? { title } : {}),
+      ...(typeof targetTab?.id === 'number' ? { tabId: targetTab.id } : {}),
+      ...(rawResponse?.viewportMap ? { viewportMap: rawResponse.viewportMap } : {}),
+      ...(rawResponse?.pageControls ? { pageControls: rawResponse.pageControls } : {}),
+      ...(rawResponse?.outline ? { outline: rawResponse.outline } : {}),
+      timestamp: Date.now(),
+    };
+    const parsed = viewportInspectedResultSchema.safeParse(candidate);
+    const result: ViewportInspectedResult = parsed.success
+      ? parsed.data
+      : {
+          requestId,
+          ok: false,
+          ...(url ? { url } : {}),
+          ...(title ? { title } : {}),
+          ...(typeof targetTab?.id === 'number' ? { tabId: targetTab.id } : {}),
+          timestamp: Date.now(),
+        };
+    return result;
+  }
+
+  private async runInspectViewport(payload: InspectViewportPayload): Promise<void> {
+    let result: ViewportInspectedResult;
+    try {
+      const targetTab = await this.resolveInspectTargetTab(payload.tabId);
+      const canInspect = Boolean(targetTab?.id && this.isNavigableHttpUrl(targetTab.url));
+      const rawResponse =
+        canInspect && targetTab?.id
+          ? await this.requestShardViewportSnapshot(targetTab.id)
+          : null;
+      result = this.buildViewportInspectedResult(payload.requestId, targetTab, rawResponse);
+    } catch {
+      result = {
+        requestId: payload.requestId,
+        ok: false,
+        timestamp: Date.now(),
+      };
+    }
+    const basePatch = this.buildClearedPendingSlotsPatch();
+    const patch: Partial<InteractionPageBody> = {
+      ...basePatch,
+      pendingViewportInspected: result,
+    };
+    this.updateDisposition(patch);
+  }
+
+  private buildClearedPendingSlotsPatch(): Partial<InteractionPageBody> {
+    return {
+      pendingCallDispatch: null,
+      pendingInspectViewport: null,
+      pendingViewportInspected: null,
+      pendingResult: null,
+      pendingEvent: null,
+      pendingError: null,
+    };
+  }
+
   private buildResultPatch(
     action: InteractionPageToolName,
     callId: string | undefined,
@@ -666,9 +839,9 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
     const summary = this.summarizeActionResult(action, data);
     const url = typeof data.url === 'string' ? data.url : tabUrl;
     const title = typeof data.title === 'string' ? data.title : tabTitle;
+    const basePatch = this.buildClearedPendingSlotsPatch();
     return {
-      pendingCallDispatch: null,
-      pendingEvent: null,
+      ...basePatch,
       pendingResult: {
         ...(callId ? { callId } : {}),
         action,
@@ -701,9 +874,9 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
     tabId: number | undefined,
     message: string,
   ): Partial<InteractionPageBody> {
+    const basePatch = this.buildClearedPendingSlotsPatch();
     return {
-      pendingCallDispatch: null,
-      pendingEvent: null,
+      ...basePatch,
       pendingError: {
         ...(callId ? { callId } : {}),
         ...(action ? { action } : {}),
@@ -730,9 +903,10 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
       : undefined;
     let patch: Partial<InteractionPageBody> | null = null;
     if (!isDuplicateCall && signal) {
+      const basePatch = this.buildClearedPendingSlotsPatch();
       const rawArgs = envelope.args ?? envelope.arguments ?? {};
       patch = {
-        pendingEvent: null,
+        ...basePatch,
         lastProcessedCallId: callId ?? null,
         ...(callId ? { recentCallIds: nextRecent } : {}),
         pendingCallDispatch: {
@@ -750,6 +924,36 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
         undefined,
         `Unsupported interaction-page tool: ${rawTool || '(empty)'}`,
       );
+    }
+    return patch;
+  }
+
+  private buildInspectViewportDispatchPatch(
+    rawPayload: unknown,
+  ): Partial<InteractionPageBody> | null {
+    const sanitized = this.stripNullEntries(rawPayload);
+    const parsed = inspectViewportPayloadSchema.safeParse(sanitized);
+    const rawRequestId =
+      typeof sanitized.requestId === 'string' && sanitized.requestId.trim()
+        ? sanitized.requestId.trim()
+        : '';
+    let patch: Partial<InteractionPageBody> | null = null;
+    if (parsed.success) {
+      const basePatch = this.buildClearedPendingSlotsPatch();
+      patch = {
+        ...basePatch,
+        pendingInspectViewport: parsed.data,
+      };
+    } else if (rawRequestId) {
+      const basePatch = this.buildClearedPendingSlotsPatch();
+      patch = {
+        ...basePatch,
+        pendingViewportInspected: {
+          requestId: rawRequestId,
+          ok: false,
+          timestamp: Date.now(),
+        },
+      };
     }
     return patch;
   }
@@ -855,9 +1059,37 @@ export class EngineInteractionPage extends Capability<InteractionPageBody> {
     }
   }
 
+  @onStorageChanged<InspectViewportPayload>(INTERACTION_PAGE_STORAGE_EVENTS.INSPECT_VIEWPORT)
+  private handleInspectViewportFromStorage(signal: Signal<InspectViewportPayload>): void {
+    const patch = this.buildInspectViewportDispatchPatch(signal?.value);
+    if (patch) {
+      this.updateDisposition(patch);
+    }
+  }
+
   @onDispositionPresent<InteractionPagePendingDispatch>('pendingCallDispatch')
   private onPendingCallDispatchPresent(dispatch: InteractionPagePendingDispatch): void {
     this.pulse(dispatch.signal, dispatch.payload);
+  }
+
+  @onDispositionPresent<InspectViewportPayload>('pendingInspectViewport')
+  private onInspectViewportPresent(payload: InspectViewportPayload): void {
+    queueMicrotask(() => {
+      void this.runInspectViewport(payload);
+    });
+  }
+
+  @onDispositionPresent<ViewportInspectedResult>('pendingViewportInspected')
+  private onViewportInspectedPresent(result: ViewportInspectedResult): void {
+    this.pulse(SignalType.VIEWPORT_INSPECTED, result);
+  }
+
+  @onDispositionPresent<ViewportInspectedResult>('pendingViewportInspected')
+  private onViewportInspectedPublishToStore(result: ViewportInspectedResult): void {
+    this.pulse(CommunicationSignalType.SET, {
+      event: INTERACTION_PAGE_STORAGE_EVENTS.VIEWPORT_INSPECTED,
+      value: result,
+    });
   }
 
   @onDispositionPresent<InteractionPageResult>('pendingResult')

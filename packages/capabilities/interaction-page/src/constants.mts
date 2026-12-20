@@ -20,6 +20,24 @@ export const INTERACTION_PAGE_USER_FOCUS_DEDUPE_MS = 10_000;
 export const INTERACTION_PAGE_USER_FOCUS_BAND_PX = 400;
 export const INTERACTION_PAGE_SHARD_SCRIPT_PATH = 'app/shards/page-events.js';
 export const INTERACTION_PAGE_RUNTIME_EVENT_CHANNEL = 'nhiko.interaction.page.event';
+export const INTERACTION_PAGE_RUNTIME_INSPECT_VIEWPORT_CHANNEL =
+  'nhiko:interaction-page:inspect-viewport';
+export const INTERACTION_PAGE_SENSITIVE_INPUT_TYPES = ['password', 'email', 'tel'] as const;
+export const INTERACTION_PAGE_SENSITIVE_AUTOCOMPLETE_TOKENS = [
+  'email',
+  'tel',
+  'tel-national',
+  'tel-country-code',
+  'street-address',
+  'address-line1',
+  'address-line2',
+  'postal-code',
+  'bday',
+  'username',
+  'new-password',
+  'current-password',
+  'one-time-code',
+] as const;
 export const INTERACTION_PAGE_OUTLINE_MAX_SECTIONS = 16;
 export const INTERACTION_PAGE_OUTLINE_MAX_HEADING_CHARS = 80;
 export const INTERACTION_PAGE_OUTLINE_MIN_DOC_Y_GAP = 40;
@@ -95,9 +113,11 @@ export const SignalType = {
   FILL_AT: 'interaction.page.fill-at',
   SCROLL: 'interaction.page.scroll',
   PRESS_KEY: 'interaction.page.press-key',
+  INSPECT_VIEWPORT: 'interaction.page.inspect-viewport',
 
   RESULT: 'interaction.page.result',
   EVENT: 'interaction.page.event',
+  VIEWPORT_INSPECTED: 'interaction.page.viewport-inspected',
   ERROR: 'interaction.page.error',
 } as const;
 
@@ -107,9 +127,11 @@ export const DataType = {
   FILL_AT_PAYLOAD: 'interaction.page.fill-at.payload',
   SCROLL_PAYLOAD: 'interaction.page.scroll.payload',
   PRESS_KEY_PAYLOAD: 'interaction.page.press-key.payload',
+  INSPECT_VIEWPORT_PAYLOAD: 'interaction.page.inspect-viewport.payload',
 
   RESULT_PAYLOAD: 'interaction.page.result.payload',
   EVENT_PAYLOAD: 'interaction.page.event.payload',
+  VIEWPORT_INSPECTED_RESULT: 'interaction.page.viewport-inspected.result',
   ERROR_RESULT: 'interaction.page.error.result',
 } as const;
 
@@ -117,6 +139,8 @@ export const INTERACTION_PAGE_STORAGE_EVENTS = {
   CALL: 'interaction.page.call',
   RESULT: 'interaction.page.result',
   EVENT: 'interaction.page.event',
+  INSPECT_VIEWPORT: 'interaction.page.inspect-viewport',
+  VIEWPORT_INSPECTED: 'interaction.page.viewport-inspected',
   ERROR: 'interaction.page.error',
   TOOLS: 'interaction.page.tools',
 } as const;
@@ -228,6 +252,8 @@ export const DEFAULT_INTERACTION_PAGE_BODY = {
   lastProcessedCallId: null,
   recentCallIds: [] as string[],
   pendingCallDispatch: null,
+  pendingInspectViewport: null,
+  pendingViewportInspected: null,
   pendingResult: null,
   pendingEvent: null,
   pendingError: null,
